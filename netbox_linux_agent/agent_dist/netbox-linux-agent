@@ -15,6 +15,7 @@ import os
 import platform
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -27,12 +28,12 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
     "NETBOX_URL": "",        # https://<netbox>/api/plugins/linux-agent/agent/
-    "KEY": "",               # token of this server from NetBox, unique for every server
+    "KEY": "",               # token: NetBox makes it when you approve this server, the agent downloads it by itself
     "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
     "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
@@ -577,7 +578,7 @@ class Agent:
         self.conf = conf
         self.url = conf["NETBOX_URL"].rstrip("/") + "/"
         if not re.match(r"^https?://[^/\s]+/", self.url) or not conf["KEY"]:
-            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --setup")
+            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --set-url ADDRESS")
         if self.url.startswith("http://") and not yes(conf["ALLOW_HTTP"]):
             raise SystemExit("plain http is refused, the key would travel unencrypted (ALLOW_HTTP=yes permits it)")
         ctx = ssl.create_default_context()  # the certificate is always checked against the system CA store
@@ -726,11 +727,18 @@ class Agent:
             reason = json.loads(e.read().decode()).get("reason", "")
         except (ValueError, AttributeError):
             raise e
+        if reason == "machine":  # a copied disk / configuration: this machine must ask for its own token
+            self.conf["KEY"] = secrets.token_urlsafe(32)
+            save_conf(self.conf)
+            reason = "unknown"
+        if reason == "unknown":  # ask for approval; the random key is only a temporary name of this agent until NetBox gives it a token
+            reason = self.post("enroll/", {"hostname": socket.gethostname(), "version": VERSION,
+                                           "os": os_release().get("PRETTY_NAME", "")}).get("reason", "")
         self.say({
-            "disabled": "this server is switched off in NetBox",
-            "machine": "this token already belongs to another machine: make a new token for this server in NetBox",
-        }.get(reason, "NetBox does not know this token: copy the token of this server from NetBox, netbox-linux-agent --set-token TOKEN"))
-        return 60
+            "pending": "waiting for approval in NetBox: Linux Agent -> Servers",
+            "rejected": "this server was rejected in NetBox", "disabled": "this server is switched off in NetBox",
+        }.get(reason, "NetBox refused this server: " + str(reason)))
+        return 15 if reason == "pending" else 60
 
     def take_token(self, new):
         """A new token made in NetBox. Both are valid until the new one is used, so it is saved first and then tried."""
@@ -762,7 +770,7 @@ def tail_or_empty(path):
 
 def explain(e):
     if isinstance(e, urllib.error.HTTPError):
-        return "NetBox answered %s%s" % (e.code, {403: " (wrong key or the server is switched off in NetBox)", 404: " (wrong address or plugin not installed)"}.get(e.code, ""))
+        return "NetBox answered %s%s" % (e.code, {403: " (this server is not approved in NetBox)", 404: " (wrong address or plugin not installed)"}.get(e.code, ""))
     return "NetBox not reachable: %s" % e
 
 
@@ -790,27 +798,21 @@ def main():
     ap.add_argument("--print", action="store_true", dest="show_inventory", help="print what would be sent to NetBox (JSON) and exit")
     ap.add_argument("--show", action="store_true", help="show the settings")
     ap.add_argument("--check", action="store_true", help="test the connection and the key, print the version")
-    ap.add_argument("--setup", action="store_true", help="ask for the NetBox address and the token")
     ap.add_argument("--set-url", metavar="URL", help="save the NetBox address")
-    ap.add_argument("--set-token", metavar="TOKEN", help="save the token of this server")
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     a = ap.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("run as root (sudo)")
     conf = load_conf()
     changes = list(a.set or [])
-    if a.setup:
-        changes += [["NETBOX_URL", input("NetBox address [%s]: " % conf["NETBOX_URL"]).strip() or conf["NETBOX_URL"]],
-                    ["KEY", input("Token of this server: ").strip() or conf["KEY"]]]
     if a.set_url:
         changes.append(["NETBOX_URL", a.set_url])
-    if a.set_token:
-        changes.append(["KEY", a.set_token])
     for name, value in changes:
         if name not in DEFAULTS or re.search(r'["\n\\]', value):
             raise SystemExit("unknown setting or bad value: " + name)
         conf[name] = value
     if changes:
+        conf["KEY"] = conf["KEY"] or secrets.token_urlsafe(32)
         save_conf(conf)
         print("saved in " + CONF_FILE)
         if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0 and conf["NETBOX_URL"] and conf["KEY"]:

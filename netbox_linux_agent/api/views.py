@@ -1,6 +1,7 @@
 """Agent API. Everything that comes from an agent is untrusted: checked, shortened and only then stored."""
 import hashlib
 import json
+import re
 import zlib
 from functools import lru_cache
 from pathlib import Path
@@ -13,11 +14,12 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from ..models import Job, Package, Server, Settings
+from ..models import Job, Package, Server, Settings, hash_key
 from ..services import clean_inventory
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
+MAX_PENDING = 100  # anybody in the network can ask, so the queue is limited
 
 
 @lru_cache
@@ -58,6 +60,8 @@ def refusal(server, machine):
     """Why this agent gets nothing ("" = everything is all right)."""
     if server is None:
         return "unknown"
+    if server.status != "approved":
+        return server.status
     if not server.enabled:
         return "disabled"
     return "machine" if server.machine and server.machine != machine else ""
@@ -72,6 +76,8 @@ class AgentView(View):
         self.machine = request.headers.get("X-Agent-Machine", "")[:64]
         reason = refusal(self.server, self.machine)
         if reason:
+            if reason == "pending":
+                self.seen()
             return JsonResponse({"error": "refused", "reason": reason}, status=403)
         try:
             return super().dispatch(request, *args, **kwargs)
@@ -85,6 +91,34 @@ class AgentView(View):
 class IndexView(AgentView):
     def post(self, request):
         return JsonResponse({"server": self.server.name})
+
+
+@method_decorator([csrf_exempt, login_not_required], name="dispatch")
+class EnrollView(View):
+    """A new agent asks for approval, without any token. It gets nothing and stores nothing else until the admin approves it."""
+    http_method_names = ["post"]
+
+    def post(self, request):
+        try:
+            data = read_json(request)
+        except BadRequest as e:
+            return JsonResponse({"error": str(e)}, status=400)
+        key, machine = request.headers.get("X-Agent-Key", ""), request.headers.get("X-Agent-Machine", "")[:64]
+        if not re.match(r"^[A-Za-z0-9_-]{32,100}$", key):
+            return JsonResponse({"error": "bad key"}, status=400)
+        srv = Server.for_key(key)
+        if srv is None:
+            with transaction.atomic():
+                Settings.objects.get_or_create(pk=1)
+                Settings.objects.select_for_update().get(pk=1)  # one registration at a time: limit and names stay right
+                if Server.objects.filter(status="pending").count() >= MAX_PENDING:
+                    return JsonResponse({"reason": "too many servers wait for approval"})
+                host = re.sub(r"[^A-Za-z0-9_.-]", "", str(data.get("hostname", "")))[:80] or "linux"
+                srv = Server.objects.create(
+                    name=Server.free_name(host), status="pending", key_hash=hash_key(key), machine=machine, ip=client_ip(request),
+                    last_seen=timezone.now(), agent_version=str(data.get("version", ""))[:20],
+                    system={"hostname": host, "os": str(data.get("os", "")).replace("\x00", "")[:200]})
+        return JsonResponse({"reason": refusal(srv, machine)})
 
 
 class SelfView(AgentView):

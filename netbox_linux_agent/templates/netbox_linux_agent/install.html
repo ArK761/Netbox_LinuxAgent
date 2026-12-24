@@ -1,0 +1,14 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Pridať server" "Add server" %}{% endblock %}
+{% block content %}
+<div class="card"><h2 class="card-header">{% t "Spusti na Linux serveri" "Run on the Linux server" %}</h2><div class="card-body">
+<pre class="user-select-all" style="white-space:pre-wrap;word-break:break-all">{{ command }}</pre>
+<button type="button" class="btn btn-primary" onclick="laCopy(this)"><i class="mdi mdi-content-copy"></i>&nbsp;<span>{% t "Kopírovať" "Copy" %}</span></button>
+<p class="mt-3 mb-0">{% t "Server sa potom sám objaví v zozname serverov, kde ho potvrdíš. Príkaz je rovnaký pre všetky servery." "The server then appears in the list of servers, where you approve it. The command is the same for every server." %} <a href="{% url 'plugins:netbox_linux_agent:servers' %}">{% t "Zoznam serverov" "List of servers" %}</a></p></div></div>
+<script>
+function laCopy(b){const e=b.parentElement.querySelector('pre'),done=()=>{b.querySelector('span').textContent='✓'};
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(e.textContent).then(done);return}
+const r=document.createRange();r.selectNodeContents(e);const s=getSelection();s.removeAllRanges();s.addRange(r);if(document.execCommand('copy'))done()}
+</script>
+{% endblock %}

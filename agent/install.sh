@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Installer of netbox-linux-agent (systemd service).
-#   curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/<version>/agent/install.sh | sudo bash
-#   then: sudo netbox-linux-agent --set-url <address>   and   sudo netbox-linux-agent --set-token <token of this server>
+#   curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/<version>/agent/install.sh | sudo bash -s -- --url <NetBox agent address>
+#   then approve the server in NetBox
 #   uninstall: sudo bash install.sh --uninstall         (keeps /etc/netbox-linux-agent.conf)
 # It deletes only its own named files, never a directory with content.
 set -eu
 REPO="https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent"
-REF="0.3.0" MODE=install
+REF="0.4.0" MODE=install SETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;
+    --url) SETS+=(--set-url "$2"); shift 2 ;;
+    --allow-http) SETS+=(--set ALLOW_HTTP yes); shift ;;
     --uninstall) MODE=uninstall; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -41,11 +43,14 @@ mv -f "$UNIT.new" "$UNIT"
 systemctl daemon-reload
 systemctl enable netbox-linux-agent >/dev/null 2>&1
 echo "netbox-linux-agent $("$BIN" --version) installed"
-if grep -q '^KEY="..*"' /etc/netbox-linux-agent.conf 2>/dev/null; then
-  systemctl restart netbox-linux-agent
-  echo "running, log: journalctl -u netbox-linux-agent"
-else
-  echo "Now copy from NetBox (Linux Agent -> the server):"
-  echo "  sudo netbox-linux-agent --set-url <address>"
-  echo "  sudo netbox-linux-agent --set-token <token>"
+if [ ${#SETS[@]} -gt 0 ]; then "$BIN" "${SETS[@]}" >/dev/null; fi
+if ! grep -q '^NETBOX_URL="..*"' /etc/netbox-linux-agent.conf 2>/dev/null; then
+  echo "Now set the address from NetBox: sudo netbox-linux-agent --set-url <address>"; exit 0
 fi
+systemctl restart netbox-linux-agent
+out="$("$BIN" --check 2>&1 || true)"
+case "$out" in
+  *"not reachable"*|*"plain http"*|*"answered 404"*|*"answered 5"*) echo "PROBLEM: $out" >&2; exit 1 ;;
+  *"not approved"*) echo "Now approve this server in NetBox: Linux Agent -> Servers" ;;
+  *) echo "connected to NetBox" ;;
+esac

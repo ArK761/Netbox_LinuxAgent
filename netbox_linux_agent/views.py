@@ -31,23 +31,18 @@ def page_of(request, rows, per=100):
     return page
 
 
-def install_commands(request, server):
-    """The same three steps as the ISC DHCP agent: install, address, token."""
+def install_command(request):
+    """One command, the same for every server, no token in it."""
     url = request.build_absolute_uri(reverse("plugins-api:netbox_linux_agent-api:agent"))
-    return [
-        (t("Nainštaluj agenta", "Install the agent"),
-         f"curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{__version__}/agent/install.sh | sudo bash"),
-        (t("Nastav adresu NetBoxu", "Set the NetBox address"),
-         f"sudo netbox-linux-agent --set-url {url}" + (" --set ALLOW_HTTP yes" if url.startswith("http://") else "")),
-        (t("Nastav token tohto servera", "Set the token of this server"), f"sudo netbox-linux-agent --set-token {server.token_to_copy}"),
-    ]
+    return (f"curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{__version__}/agent/install.sh"
+            f" | sudo bash -s -- --url {url}" + (" --allow-http" if url.startswith("http://") else ""))
 
 
 class ServersView(PluginView):
     def get(self, request):
-        rows = list(Server.objects.all())
+        rows = list(Server.objects.filter(status="approved"))
         return render(request, TPL + "servers.html", {
-            "rows": rows,
+            "rows": rows, "waiting": Server.objects.filter(status="pending"), "rejected": Server.objects.filter(status="rejected"),
             "n_old": sum(s.agent_old for s in rows), "version": __version__, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
             "n_reboot": sum(s.reboot_required for s in rows), "n_offline": sum(not s.online for s in rows if s.enabled),
         })
@@ -67,7 +62,7 @@ class ServersView(PluginView):
 
 def queue(server, action, packages, user):
     """(job or None, why not). One active job per server."""
-    if not server.enabled:
+    if server.status != "approved" or not server.enabled:
         return None, t("Server je vypnutý.", "The server is switched off.")
     if action != "refresh" and not server.allow_updates:
         return None, t("Aktualizácie sú na serveri zakázané (ALLOW_UPDATES=no).", "Updates are switched off on the server (ALLOW_UPDATES=no).")
@@ -90,8 +85,6 @@ class ServerView(PluginView):
         srv = get_object_or_404(Server, pk=pk)
         q = request.GET.get("q", "").strip()
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1"}
-        if tab == "overview" and srv.token_to_copy and request.user.has_perm("netbox_linux_agent.change_server"):
-            ctx["commands"] = install_commands(request, srv)
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
         elif tab == "packages":
@@ -105,36 +98,30 @@ class ServerView(PluginView):
                                  key=lambda u: (order[u["level"]], u["uid"]))
         elif tab == "jobs":
             ctx["page"] = page_of(request, srv.jobs.select_related("user").defer("output"), 50)
-        response = render(request, TPL + f"server_{tab}.html", ctx)
-        if "commands" in ctx:
-            response["Cache-Control"] = "no-store"  # the token is on the page
-        return response
+        return render(request, TPL + f"server_{tab}.html", ctx)
+
+
+class InstallView(PluginView):
+    """The install command, nothing else."""
+    perm = "add_server"
+
+    def get(self, request):
+        return render(request, TPL + "install.html", {"command": install_command(request)})
 
 
 class ServerEditView(PluginView):
-    def get_permission_required(self):
-        return ("netbox_linux_agent.change_server" if "pk" in self.kwargs else "netbox_linux_agent.add_server",)
+    perm = "change_server"
 
-    def server(self):
-        return get_object_or_404(Server, pk=self.kwargs["pk"]) if "pk" in self.kwargs else None
+    def get(self, request, pk):
+        return self.page(request, ServerForm(instance=get_object_or_404(Server, pk=pk)))
 
-    def get(self, request, pk=None):
-        return self.page(request, ServerForm(instance=self.server()))
-
-    def post(self, request, pk=None):
-        form = ServerForm(request.POST, instance=self.server())
-        if not form.is_valid():
-            return self.page(request, form)
-        srv = form.save()
-        if pk is None:
-            srv.new_token(reset=True)
-        return redirect(srv.get_absolute_url())
+    def post(self, request, pk):
+        form = ServerForm(request.POST, instance=get_object_or_404(Server, pk=pk))
+        return redirect(form.save().get_absolute_url()) if form.is_valid() else self.page(request, form)
 
     def page(self, request, form):
-        srv = form.instance if form.instance.pk else None
-        return render(request, TPL + "form.html", {
-            "form": form, "title": t("Upraviť server", "Edit server") if srv else t("Pridať server", "Add server"),
-            "back": srv.get_absolute_url() if srv else reverse("plugins:netbox_linux_agent:servers")})
+        return render(request, TPL + "form.html", {"form": form, "title": t("Upraviť server", "Edit server"),
+                                                   "back": reverse("plugins:netbox_linux_agent:server", args=[form.instance.pk])})
 
 
 class ServerDeleteView(PluginView):
@@ -147,17 +134,41 @@ class ServerDeleteView(PluginView):
         return redirect("plugins:netbox_linux_agent:servers")
 
 
-class ServerTokenView(PluginView):
-    """New token. rotate: the agent takes it over by itself. reset: the old one stops at once, the new one is set by hand."""
+class ServerApproveView(PluginView):
+    """New agent: approve = NetBox makes its unique token and the agent downloads it. replace = it is a known server reinstalled."""
     perm = "change_server"
 
     def post(self, request, pk):
-        srv = get_object_or_404(Server, pk=pk)
-        reset = request.POST.get("do") == "reset" or not srv.key_hash
-        srv.new_token(reset=reset)
-        if not reset:
-            messages.success(request, t("Nový token je pripravený, agent si ho prevezme pri najbližšom kontakte.",
-                                        "The new token is ready, the agent takes it over at its next contact."))
+        do = request.POST.get("do")
+        with transaction.atomic():
+            srv = get_object_or_404(Server.objects.select_for_update().exclude(status="approved"), pk=pk)
+            if do == "reject":
+                srv.status = "rejected"
+                srv.save(update_fields=["status"])
+                return redirect("plugins:netbox_linux_agent:servers")
+            if do == "replace" and srv.same_host:
+                new, srv = srv, srv.same_host
+                key_hash, srv.machine, srv.last_inventory = new.key_hash, new.machine, None
+                new.delete()
+                srv.key_hash = key_hash
+            elif do == "approve":
+                srv.status = "approved"
+            else:
+                raise Http404
+            srv.save()
+            srv.new_token()
+        messages.success(request, t(f"Server {srv.name} je potvrdený, token si stiahne sám.", f"Server {srv.name} is approved, it downloads its token by itself."))
+        return redirect("plugins:netbox_linux_agent:servers")
+
+
+class ServerTokenView(PluginView):
+    """New token, the agent downloads it by itself; the old one ends when the new one is used."""
+    perm = "change_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        srv.new_token()
+        messages.success(request, t("Nový token je vygenerovaný, agent si ho stiahne sám.", "The new token is ready, the agent downloads it by itself."))
         return redirect(srv.get_absolute_url())
 
 

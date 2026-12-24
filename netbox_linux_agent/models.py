@@ -32,6 +32,7 @@ class Settings(models.Model):
 
 class Server(models.Model):
     name = models.CharField(max_length=100, unique=True)
+    status = models.CharField(max_length=10, default="approved", editable=False)  # pending, approved, rejected
     enabled = models.BooleanField(default=True)
     device = models.OneToOneField("dcim.Device", on_delete=models.SET_NULL, null=True, blank=True, related_name="linux_agent")
     virtual_machine = models.OneToOneField("virtualization.VirtualMachine", on_delete=models.SET_NULL, null=True, blank=True,
@@ -67,17 +68,23 @@ class Server(models.Model):
     def get_absolute_url(self):
         return reverse("plugins:netbox_linux_agent:server", args=[self.pk])
 
-    def new_token(self, reset=False):
-        """Waits in next_key until the agent uses it. reset: the old token stops at once (reinstalled server, leaked token)."""
+    def new_token(self):
+        """Waits in next_key until the agent downloads it and uses it; then only its hash stays."""
         self.next_key = secrets.token_urlsafe(32)
-        if reset:
-            self.key_hash = self.machine = ""
-        self.save(update_fields=["next_key", "key_hash", "machine"])
+        self.save(update_fields=["next_key"])
+
+    @classmethod
+    def free_name(cls, base):
+        names, n = set(cls.objects.filter(name__startswith=base).values_list("name", flat=True)), 1
+        while (f"{base}-{n}" if n > 1 else base) in names:
+            n += 1
+        return f"{base}-{n}" if n > 1 else base
 
     @property
-    def token_to_copy(self):
-        """Shown in NetBox only while no agent uses a token of this server."""
-        return self.next_key if not self.key_hash else ""
+    def same_host(self):
+        """For a waiting server: an approved one with the same host name (the server was reinstalled)."""
+        host = self.system.get("hostname")
+        return Server.objects.filter(status="approved", system__hostname=host).exclude(pk=self.pk).first() if host else None
 
     @classmethod
     def for_key(cls, key):

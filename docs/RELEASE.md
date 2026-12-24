@@ -1,8 +1,7 @@
-# 0.3.0
+# 0.4.0
 
-- **Vlastný token pre každý server**, vytvorí sa pri pridaní servera. Naviaže sa na daný stroj, inde nefunguje
-- **výmena tokenu z NetBoxu**: agent si nový sám stiahne a použije
-- čistá inštalácia ako pri ISC DHCP: inštalácia, `--set-url`, `--set-token`, každý príkaz s tlačidlom Kopírovať. Bez volieb pre certifikáty a bez spoločného tokenu
-- **bezpečnosť**: agent nemaže žiadne adresáre ani súbory servera, stráži to test. Apt nikdy neodstráni balíček (`--no-remove`)
+- **Inštalácia bez tokenu:** jeden príkaz pre všetky servery, server sa sám objaví v NetBoxe a ty ho potvrdíš
+- **token vzniká až po potvrdení**, jedinečný pre každý server, a agent si ho sám stiahne. Rovnako aj pri výmene tokenu
+- žiadny formulár na pridanie servera, názov si server doplní sám
 
-Nová migrácia 0003: nepotvrdené registrácie z 0.2.0 sa zmažú, pripojené servery fungujú ďalej a agenta aktualizuješ z NetBoxu.
+Nová migrácia 0004.
