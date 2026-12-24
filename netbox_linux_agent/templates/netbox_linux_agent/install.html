@@ -1,0 +1,23 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Pridať server" "Add server" %}{% endblock %}
+{% block content %}
+<div class="card mb-3"><h2 class="card-header">1. {% t "Spusti na Linux serveri" "Run on the Linux server" %}</h2><div class="card-body">
+<pre id="la-cmd" class="user-select-all" style="white-space:pre-wrap">{{ command }}</pre>
+<button type="button" class="btn btn-primary" data-from="la-cmd" onclick="laCopy(this)"><i class="mdi mdi-content-copy"></i> <span>{% t "Kopírovať" "Copy" %}</span></button>
+<p class="mt-3 mb-0 text-secondary">{% t "Rovnaký príkaz platí pre všetky servery: Debian, Ubuntu, Rocky, Alma, RHEL." "The same command works for every server: Debian, Ubuntu, Rocky, Alma, RHEL." %}</p></div></div>
+{% if https %}<div class="card mb-3"><h2 class="card-header">{% t "NetBox má vlastný (self-signed) certifikát?" "Does NetBox have a self-signed certificate?" %}</h2><div class="card-body">
+<p>{% t "Použi tento príkaz. Agent si uloží certifikát NetBoxu a bude veriť iba jemu:" "Use this command. The agent saves the certificate of NetBox and trusts only that one:" %}</p>
+<pre id="la-cmd2" class="user-select-all" style="white-space:pre-wrap">{{ command }} --trust-cert</pre>
+<button type="button" class="btn" data-from="la-cmd2" onclick="laCopy(this)"><i class="mdi mdi-content-copy"></i> <span>{% t "Kopírovať" "Copy" %}</span></button></div></div>
+{% else %}<div class="alert alert-warning">{% t "NetBox máš otvorený cez http: kľúč agenta by šiel po sieti nešifrovane. Lepšie je https." "You opened NetBox over http: the agent key would travel unencrypted. Prefer https." %}</div>{% endif %}
+<div class="card mb-3"><h2 class="card-header">2. {% t "Potvrď ho v NetBoxe" "Approve it in NetBox" %}</h2><div class="card-body">
+<p>{% t "Server sa do minúty objaví medzi čakajúcimi. Porovnaj kontrolný kód a klikni Potvrdiť. Dovtedy nič neposiela ani neprijíma." "The server appears among the waiting ones within a minute. Compare the check code and click Approve. Until then it sends and receives nothing." %}</p>
+<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:servers' %}">{% t "Na zoznam serverov" "To the list of servers" %}</a></div></div>
+<form method="post">{% csrf_token %}<button class="btn" onclick="return confirm(this.dataset.q)" data-q="{% t 'Starý príkaz prestane registrovať nové servery. Pokračovať?' 'The old command stops registering new servers. Continue?' %}">{% t "Vygenerovať nový registračný token" "Generate a new registration token" %}</button></form>
+<script>
+function laCopy(b){const e=document.getElementById(b.dataset.from),done=()=>{b.querySelector('span').textContent='✓'};
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(e.textContent).then(done);return}
+const r=document.createRange();r.selectNodeContents(e);const s=getSelection();s.removeAllRanges();s.addRange(r);if(document.execCommand('copy'))done()}
+</script>
+{% endblock %}

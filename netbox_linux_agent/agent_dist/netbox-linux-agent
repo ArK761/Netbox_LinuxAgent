@@ -9,11 +9,13 @@ import argparse
 import glob
 import gzip
 import grp
+import hashlib
 import json
 import os
 import platform
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -26,19 +28,22 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
     "NETBOX_URL": "",        # https://<netbox>/api/plugins/linux-agent/agent/
-    "KEY": "",               # key of this server, generated in NetBox
+    "KEY": "",               # key of this server: the agent makes it itself, NetBox knows only its hash
+    "ENROLL_TOKEN": "",      # from the install command: allows only to ask for approval in NetBox
     "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
+    "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
     "CA_FILE": "",           # own CA certificate (PEM)
+    "PINNED": "no",          # yes = CA_FILE is the very certificate of NetBox (install.sh --trust-cert), only it is accepted
     "INSECURE": "no",        # yes = do not check the NetBox certificate
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
-ACTIONS = ("refresh", "update_all", "update_security", "update_packages")
+ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -74,6 +79,12 @@ def save_conf(conf):
         for k in DEFAULTS:
             f.write('%s="%s"\n' % (k, conf[k]))
     os.replace(tmp, CONF_FILE)
+
+
+def fingerprint(key):
+    """Short check code, the same in NetBox: compare it before you approve the server."""
+    h = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
 
 
 def yes(value):
@@ -236,6 +247,10 @@ def os_release():
     for line in (read("/etc/os-release") or read("/usr/lib/os-release")).splitlines():
         k, _, v = line.partition("=")
         data[k] = v.strip().strip("\"'")
+    point = read("/etc/debian_version").strip()  # 12.8, os-release has only 12
+    if data.get("ID") == "debian" and re.match(r"^\d+\.\d+$", point):
+        data["PRETTY_NAME"] = data.get("PRETTY_NAME", "").replace("Linux " + data.get("VERSION_ID", "?"), "Linux " + point)
+        data["VERSION_ID"] = point
     return data
 
 
@@ -407,8 +422,20 @@ def level_of(uid, groups, rules):
 
 
 def last_logins():
-    """{uid: unix time} from /var/log/lastlog (newer distributions do not have it)."""
+    """{uid: unix time} from lastlog2 (Debian 13+) or /var/log/lastlog."""
     res, size = {}, struct.calcsize("=i32s256s")
+    db = "/var/lib/lastlog/lastlog2.db"
+    if os.path.isfile(db):
+        try:
+            import sqlite3  # not in python3-minimal
+            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=5)
+            try:
+                names = dict(con.execute("SELECT Name, Time FROM Lastlog2"))
+            finally:
+                con.close()
+            return {u.pw_uid: int(names[u.pw_name]) for u in pwd.getpwall() if names.get(u.pw_name)}
+        except Exception:  # noqa: BLE001 - only an information, never stop the inventory
+            return res
     try:
         with open("/var/log/lastlog", "rb") as f:
             for u in pwd.getpwall():
@@ -555,15 +582,26 @@ class Agent:
         self.conf = conf
         self.url = conf["NETBOX_URL"].rstrip("/") + "/"
         if not re.match(r"^https?://[^/\s]+/", self.url) or not conf["KEY"]:
-            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --setup")
+            raise SystemExit("NETBOX_URL or KEY is not set: run the install command from NetBox")
         if self.url.startswith("http://") and not yes(conf["ALLOW_HTTP"]):
             raise SystemExit("plain http is refused, the key would travel unencrypted (ALLOW_HTTP=yes permits it)")
         ctx = ssl.create_default_context(cafile=conf["CA_FILE"] or None)
+        if yes(conf["PINNED"]) and conf["CA_FILE"]:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False  # exactly this one certificate is trusted, whatever name is in it
+            ctx.verify_flags = (ctx.verify_flags | 0x80000) & ~0x20  # partial chain, not strict
+            ctx.load_verify_locations(conf["CA_FILE"])
         if yes(conf["INSECURE"]):
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         # no proxy from the environment, no redirects
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx), NoRedirect)
+
+    def download(self, path, limit=5 << 20):
+        req = urllib.request.Request(self.url + path, data=b"{}", headers={
+            "Content-Type": "application/json", "X-Agent-Key": self.conf["KEY"], "User-Agent": "netbox-linux-agent/" + VERSION})
+        with self.http.open(req, timeout=60) as r:
+            return r.read(limit)
 
     def post(self, path, data):
         body = gzip.compress(json.dumps(data).encode())
@@ -598,6 +636,36 @@ class Agent:
             saved.update(status="failed", output=tail_or_empty(os.path.join(STATE_DIR, "job.out")) + "\nagent was restarted while the job was running, check the server")
             self.save(path, saved)
         self.post("job/%d/" % job["id"], {"status": saved["status"], "output": saved["output"]})
+        if self.restart:  # the result is delivered: go on as the new version
+            log("starting the new version")
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    restart = False
+
+    def self_update(self, want):
+        """Replace this file by the version bundled in the plugin. It is installed only when the new one can talk to NetBox."""
+        me = os.path.realpath(__file__)
+        raw = self.download("self/")
+        if not re.match(r"^[0-9a-f]{64}$", want or "") or hashlib.sha256(raw).hexdigest() != want:
+            return "failed", "the downloaded agent does not match its checksum, nothing changed"
+        new = me + ".new"
+        with open(new, "wb") as f:
+            f.write(raw)
+        try:
+            os.chmod(new, 0o755)
+            p = subprocess.run([sys.executable, new, "--check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, timeout=120)
+            text = p.stdout.decode("utf-8", "replace")[-2000:]
+            if p.returncode:
+                return "failed", "the new agent does not work here, the old one stays:\n" + text
+            shutil.copy2(me, me + ".old")
+            os.replace(new, me)
+        finally:
+            if os.path.exists(new):
+                os.unlink(new)
+        self.restart = True
+        return "ok", "%s -> %s" % (VERSION, text.strip())
 
     @staticmethod
     def save(path, data):
@@ -621,6 +689,10 @@ class Agent:
             if job["action"] == "refresh":
                 inv = self.send_inventory(force=True)
                 return ("failed" if inv["repo_error"] else "ok"), inv["repo_error"]
+            if job["action"] == "update_agent":
+                if not yes(self.conf["ALLOW_SELF_UPDATE"]) or not yes(self.conf["ALLOW_UPDATES"]):
+                    return "failed", "the update of the agent is switched off on this server"
+                return self.self_update(job.get("sha256"))
             if not yes(self.conf["ALLOW_UPDATES"]):
                 return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
             err = refresh_metadata(force=True)
@@ -639,14 +711,52 @@ class Agent:
 
     def contact(self):
         """One contact with NetBox; returns seconds to the next one."""
-        ans = self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
-                                     "uptime": int(float((read("/proc/uptime") or "0").split()[0]))})
+        try:
+            ans = self.checkin()
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise
+            return self.not_approved(e)
+        self.say("")
         if ans.get("inventory"):
             self.send_inventory()
         if ans.get("job"):
             self.handle(ans["job"])
             return 1  # maybe another job waits
         return min(max(int(ans.get("interval", 60)), 10), 3600)
+
+    said = ""
+
+    def say(self, msg):  # a waiting state is logged once
+        if msg and msg != self.said:
+            log(msg)
+        self.said = msg
+
+    def not_approved(self, e):
+        """NetBox does not know this key yet -> ask for approval; then wait until the admin approves."""
+        try:
+            reason = json.loads(e.read().decode()).get("reason", "")
+        except (ValueError, AttributeError):
+            raise e
+        if reason == "unknown" and self.conf["ENROLL_TOKEN"]:
+            osr = os_release()
+            try:
+                reason = self.post("enroll/", {"token": self.conf["ENROLL_TOKEN"], "hostname": socket.gethostname(), "version": VERSION,
+                                               "os": osr.get("PRETTY_NAME", "")}).get("reason", "")
+            except urllib.error.HTTPError as e2:
+                if e2.code not in (403, 429):
+                    raise
+                self.say("NetBox refused the registration: %s" % {403: "wrong ENROLL_TOKEN, run the current install command from NetBox"}.get(e2.code, "too many servers wait for approval"))
+                return 300
+        self.say({
+            "pending": "waiting for approval in NetBox (Linux Agent -> Servers), check code %s" % fingerprint(self.conf["KEY"]),
+            "rejected": "this server was rejected in NetBox", "disabled": "this server is switched off in NetBox",
+        }.get(reason, "NetBox does not know the key of this server, run the install command from NetBox"))
+        return 15 if reason == "pending" else 300
+
+    def checkin(self):
+        return self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+                                      "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"])})
 
 
 def tail_or_empty(path):
@@ -685,35 +795,57 @@ def main():
     ap.add_argument("--once", action="store_true", help="one contact with NetBox and exit")
     ap.add_argument("--print", action="store_true", dest="show_inventory", help="print what would be sent to NetBox (JSON) and exit")
     ap.add_argument("--show", action="store_true", help="show the settings")
-    ap.add_argument("--setup", action="store_true", help="ask for the NetBox address and the key")
+    ap.add_argument("--check", action="store_true", help="test the connection and the key, print the version")
+    ap.add_argument("--code", action="store_true", help="print the check code shown in NetBox")
+    ap.add_argument("--new-key", action="store_true", help="make a new key; the server must be approved in NetBox again")
+    ap.add_argument("--trust-cert", action="store_true", help="download the certificate of NetBox and trust exactly this one")
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     a = ap.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("run as root (sudo)")
     conf = load_conf()
-    if a.setup:
-        conf["NETBOX_URL"] = input("NetBox agent address [%s]: " % conf["NETBOX_URL"]).strip() or conf["NETBOX_URL"]
-        conf["KEY"] = input("Key of this server (Enter = keep): ").strip() or conf["KEY"]
     for name, value in a.set or []:
         if name not in DEFAULTS or re.search(r'["\n\\]', value):
             raise SystemExit("unknown setting or bad value: " + name)
         conf[name] = value
-    if a.setup or a.set:
+    if a.trust_cert:
+        m = re.match(r"^https://\[?([^/\]:]+(?::[^/\]]*:[^/\]]*)?)\]?(?::(\d+))?/", conf["NETBOX_URL"])
+        if not m:
+            raise SystemExit("--trust-cert needs an https NETBOX_URL")
+        pem = ssl.get_server_certificate((m.group(1), int(m.group(2) or 443)))
+        path = os.path.splitext(CONF_FILE)[0] + ".pem"
+        with open(path, "w") as f:
+            f.write(pem)
+        conf["CA_FILE"], conf["PINNED"] = path, "yes"
+        print("trusted certificate SHA-256: " + hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
+    if a.new_key or (a.set and not conf["KEY"]):
+        conf["KEY"] = secrets.token_urlsafe(32)
+    if a.set or a.new_key or a.trust_cert:
         save_conf(conf)
         print("saved in " + CONF_FILE)
         if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0:
             run(["systemctl", "restart", "netbox-linux-agent"])
             print("service netbox-linux-agent restarted")
         return
+    if a.code:
+        print(fingerprint(conf["KEY"]) if conf["KEY"] else "no key")
+        return
     if a.show:
         for k in DEFAULTS:
-            print("%-14s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k == "KEY" else conf[k]))
+            print("%-18s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k in ("KEY", "ENROLL_TOKEN") else conf[k]))
         return
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     if a.show_inventory:
         print(json.dumps(inventory(), indent=1, ensure_ascii=False))
         return
     agent = Agent(conf)
+    if a.check:
+        try:
+            agent.post("", {})
+        except OSError as e:
+            raise SystemExit(explain(e))
+        print(VERSION)
+        return
     if a.once:
         try:
             agent.contact()

@@ -1,12 +1,6 @@
 {% extends 'netbox_linux_agent/server_base.html' %}
 {% load linux_agent %}
 {% block tab %}
-{% if new_key or not server.last_seen %}<div class="card mb-3"><h2 class="card-header">{% t "Inštalácia agenta" "Agent installation" %}</h2><div class="card-body">
-<p>1. {% t "Na serveri spusti:" "Run on the server:" %}</p><pre class="user-select-all" style="white-space:pre-wrap">{{ command }}</pre>
-{% if new_key %}<p>2. {% t "Keď sa opýta na kľúč, vlož tento. Zobrazí sa iba teraz:" "When it asks for the key, paste this one. It is shown only now:" %}</p><pre class="user-select-all">{{ new_key }}</pre>
-{% else %}<p>2. {% t "Vlož kľúč servera. Ak ho nemáš, vygeneruj nový." "Paste the key of the server. If you do not have it, generate a new one." %}</p>{% endif %}
-<p class="mb-0 text-secondary">{% t "Ak má NetBox vlastný (self-signed) certifikát, pridaj na koniec príkazu --ca /cesta/k/ca.pem, prípadne --insecure. S --read-only sa zo servera iba číta." "If NetBox has a self-signed certificate, append --ca /path/to/ca.pem, or --insecure. With --read-only the server is only read." %}</p>
-</div></div>{% endif %}
 <div class="row"><div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">{% t "Systém" "System" %}</h2><table class="table card-table">
 <tr><th>{% t "Názov servera" "Host name" %}</th><td>{{ server.system.hostname|default:"—" }}</td></tr>
 <tr><th>{% t "Systém" "System" %}</th><td>{{ server.system.os|default:"—" }}</td></tr>
@@ -18,9 +12,10 @@
 </table></div></div>
 <div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">Agent</h2><table class="table card-table">
 <tr><th>{% t "Verzia" "Version" %}</th><td>{{ server.agent_version|default:"—" }}</td></tr>
+<tr><th>{% t "Kontrolný kód" "Check code" %}</th><td><code>{{ server.code }}</code></td></tr>
 <tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie" "Updates" %}</th><td>{% include 'netbox_linux_agent/_updates.html' %}</td></tr>
 <tr><th>NetBox</th><td>{% if server.device %}<a href="{{ server.device.get_absolute_url }}">{{ server.device }}</a>{% elif server.virtual_machine %}<a href="{{ server.virtual_machine.get_absolute_url }}">{{ server.virtual_machine }}</a>{% else %}{% t "neprepojené so zariadením" "not linked to a device" %}{% endif %}</td></tr>
-</table>{% if perms.netbox_linux_agent.change_server %}<div class="card-footer"><form method="post" action="{% url 'plugins:netbox_linux_agent:server_key' server.pk %}">{% csrf_token %}<button class="btn" onclick="return confirm(this.dataset.q)" data-q="{% t 'Starý kľúč hneď prestane platiť. Pokračovať?' 'The old key stops working at once. Continue?' %}">{% t "Vygenerovať nový kľúč" "Generate a new key" %}</button></form></div>{% endif %}</div></div></div>
+</table>{% if server.agent_old and server.allow_self_update and perms.netbox_linux_agent.add_job %}<div class="card-footer"><form method="post" action="{% url 'plugins:netbox_linux_agent:server_run' server.pk %}">{% csrf_token %}<button class="btn btn-primary" name="action" value="update_agent"{% if job %} disabled{% endif %}>{% t "Aktualizovať agenta" "Update the agent" %}</button></form></div>{% endif %}</div></div></div>
 {% endblock %}

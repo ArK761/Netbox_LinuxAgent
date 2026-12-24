@@ -79,7 +79,7 @@ def kind(value):
 def action(value):
     return {"refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
             "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
-            "update_packages": _t("Aktualizovať vybrané", "Update selected")}.get(value, value)
+            "update_packages": _t("Aktualizovať vybrané", "Update selected"), "update_agent": _t("Aktualizovať agenta", "Update the agent")}.get(value, value)
 
 
 @register.filter

@@ -1,5 +1,4 @@
 import hashlib
-import hmac
 import secrets
 from datetime import timedelta
 
@@ -8,6 +7,8 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils import timezone
+
+from .version import __version__
 
 
 def hash_key(key):
@@ -21,8 +22,18 @@ class Settings(models.Model):
     interval = models.PositiveIntegerField(default=60, validators=[MinValueValidator(10), MaxValueValidator(3600)])  # seconds
     inventory_minutes = models.PositiveIntegerField(default=60, validators=[MinValueValidator(5), MaxValueValidator(1440)])
 
+    enroll_token = models.CharField(max_length=64, blank=True, editable=False)  # in the install command; allows only to ask for approval
+
     class Meta:
         verbose_name = verbose_name_plural = "settings"
+
+    @classmethod
+    def get_enroll_token(cls, new=False):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        if new or not obj.enroll_token:
+            obj.enroll_token = secrets.token_urlsafe(24)
+            obj.save(update_fields=["enroll_token"])
+        return obj.enroll_token
 
     @classmethod
     def load(cls):
@@ -31,6 +42,7 @@ class Settings(models.Model):
 
 class Server(models.Model):
     name = models.CharField(max_length=100, unique=True)
+    status = models.CharField(max_length=10, default="approved", editable=False)  # pending, approved, rejected
     enabled = models.BooleanField(default=True)
     device = models.OneToOneField("dcim.Device", on_delete=models.SET_NULL, null=True, blank=True, related_name="linux_agent")
     virtual_machine = models.OneToOneField("virtualization.VirtualMachine", on_delete=models.SET_NULL, null=True, blank=True,
@@ -38,6 +50,7 @@ class Server(models.Model):
     key_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)  # the key itself is never stored
     # reported by the agent
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
+    allow_self_update = models.BooleanField(default=True, editable=False)
     allow_updates = models.BooleanField(default=True, editable=False)
     ip = models.GenericIPAddressField(null=True, blank=True, editable=False)
     last_seen = models.DateTimeField(null=True, blank=True, editable=False)
@@ -62,20 +75,25 @@ class Server(models.Model):
     def get_absolute_url(self):
         return reverse("plugins:netbox_linux_agent:server", args=[self.pk])
 
-    def new_key(self):
-        """New key (shown once); only its hash is saved."""
-        key = secrets.token_urlsafe(32)
-        self.key_hash = hash_key(key)
-        self.save(update_fields=["key_hash"])
-        return key
-
     @classmethod
     def for_key(cls, key):
-        if not key:
-            return None
-        h = hash_key(key)
-        srv = cls.objects.filter(key_hash=h, enabled=True).first()
-        return srv if srv and hmac.compare_digest(srv.key_hash, h) else None
+        """Server of an agent key (any status). The agent makes the key, NetBox stores only its hash."""
+        return cls.objects.filter(key_hash=hash_key(key)).first() if key else None
+
+    @property
+    def code(self):
+        """The same check code as `netbox-linux-agent --code`."""
+        return "-".join(self.key_hash[i:i + 4] for i in range(0, 16, 4)) if self.key_hash else ""
+
+    @property
+    def same_host(self):
+        """For a waiting server: an approved one with the same host name (reinstalled server, new key)."""
+        host = self.system.get("hostname")
+        return Server.objects.filter(status="approved", system__hostname=host).exclude(pk=self.pk).first() if host else None
+
+    @property
+    def agent_old(self):
+        return bool(self.agent_version) and self.agent_version != __version__
 
     @property
     def online(self):
@@ -114,7 +132,7 @@ class Package(models.Model):
 
 class Job(models.Model):
     # THE ONLY actions; the agent has the same list (tests compare them)
-    ACTIONS = ("refresh", "update_all", "update_security", "update_packages")
+    ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent")
     ACTIVE = ("queued", "sent", "running")
 
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="jobs")

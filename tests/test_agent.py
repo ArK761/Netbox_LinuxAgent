@@ -102,6 +102,23 @@ class Jobs(unittest.TestCase):
             a.handle({"id": 8, "action": "update_all"})
             self.assertEqual((runs, a.sent[-1][1]["status"]), ([7], "failed"))
 
+    def test_self_update(self):
+        with tempfile.TemporaryDirectory() as d:
+            me = pathlib.Path(d, "agent")
+            a = self.agent()
+            good, bad = b"print('9.9.9')\n", b"import sys; sys.exit('broken')\n"
+            sha = lambda x: nla.hashlib.sha256(x).hexdigest()  # noqa: E731
+            with mock.patch.object(nla, "__file__", str(me), create=True):
+                for raw, want, result in ((good, sha(bad), "failed"), (good, None, "failed"), (bad, sha(bad), "failed"), (good, sha(good), "ok")):
+                    me.write_bytes(b"old")
+                    a.download = lambda path, raw=raw: raw
+                    self.assertEqual(a.self_update(want)[0], result)
+                    self.assertEqual(me.read_bytes(), good if result == "ok" else b"old")
+                    self.assertEqual(a.restart, result == "ok")
+            self.assertFalse(pathlib.Path(d, "agent.new").exists())
+        for off in ("ALLOW_UPDATES", "ALLOW_SELF_UPDATE"):
+            self.assertEqual(self.agent(**{off: "no"}).execute({"id": 1, "action": "update_agent", "sha256": "x"})[0], "failed")
+
     def test_http_refused(self):
         with self.assertRaises(SystemExit):
             nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="http://nb.example/api/", KEY="k"))
