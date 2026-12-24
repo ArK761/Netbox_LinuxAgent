@@ -4,8 +4,9 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 
 - Goal: see in NetBox what is on every Linux server (packages, available updates, software such as /opt/netbox, users + rights) and update it from there.
 - Agent = `netbox_linux_agent/agent_dist/netbox-linux-agent`, one Python 3.6+ file, stdlib only, root, outbound only. Keep it 3.6 compatible.
-- Agent API: `/api/plugins/linux-agent/agent/` checkin, inventory, job/<id>. Header `X-Agent-Key`, one key per server, made by the AGENT, only its sha256 is stored.
-- Enrollment like Wazuh (owner): install command (same for all, with Settings.enroll_token) -> enroll/ -> Server.status pending -> admin approves (check code = first 16 hex of the key hash) -> data. Not approved = 403 + reason.
+- Agent API: `/api/plugins/linux-agent/agent/` checkin, inventory, self, job/<id>. Headers `X-Agent-Key` (token), `X-Agent-Machine`.
+- Tokens (owner's decision, replaced the 0.2.0 enrollment): like ISC DHCP (install, --set-url, --set-token) but ONE UNIQUE TOKEN PER SERVER. Server.next_key = new token until the agent uses it, then only key_hash. Bound to the machine at the first check-in. Rotation: checkin answer `token`, the agent saves and uses it. NO certificate options anywhere, normal TLS check only.
+- SAFETY (owner): the agent must never delete directories or anything outside its own .new file, no rm / rmtree / shell; the installer deletes only its 3 named files; apt always --no-remove. tests/test_agent.py Safety guards it, never weaken it.
 - update_agent: agent downloads self/, checks sha256, runs the new file with --check, then replaces itself and re-execs. An agent older than the plugin is marked in the list: bump the agent VERSION together with version.py.
 - ACTIONS are a fixed list in the agent AND in models.Job (a test compares them). Never add an action that runs a command text from NetBox.
 - NetBox offers an active job at every check-in until it has the result; the agent saves the job first, so nothing runs twice.
