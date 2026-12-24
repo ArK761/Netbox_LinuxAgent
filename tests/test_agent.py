@@ -85,6 +85,13 @@ class Jobs(unittest.TestCase):
         a.post = lambda path, data: a.sent.append((path, data)) or {}
         return a
 
+    def test_key_header(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k1"))
+        a.http = mock.MagicMock()
+        a.http.open.return_value.__enter__.return_value.read.return_value = b"{}"
+        a.post("checkin/", {})
+        self.assertEqual(a.http.open.call_args[0][0].get_header("Authorization"), "Token k1")  # NetBox_UserPIN needs this form
+
     def test_read_only_and_unknown_action(self):
         a = self.agent(ALLOW_UPDATES="no")
         self.assertEqual(a.execute({"id": 1, "action": "update_all"})[0], "failed")

@@ -1,7 +1,6 @@
-# 0.4.0
+# 0.4.1
 
-- **Inštalácia bez tokenu:** jeden príkaz pre všetky servery, server sa sám objaví v NetBoxe a ty ho potvrdíš
-- **token vzniká až po potvrdení**, jedinečný pre každý server, a agent si ho sám stiahne. Rovnako aj pri výmene tokenu
-- žiadny formulár na pridanie servera, názov si server doplní sám
+- **oprava:** server sa neobjavil v NetBoxe, kde beží aj NetBox_UserPIN. Agent teraz posiela kľúč rovnako ako ISC DHCP agent (`Authorization: Token`)
+- keď požiadavku odmietne niečo pred pluginom, agent aj inštalátor to jasne napíšu
 
-Nová migrácia 0004.
+Bez novej migrácie.

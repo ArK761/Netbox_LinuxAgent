@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
@@ -587,14 +587,14 @@ class Agent:
 
     def download(self, path, limit=5 << 20):
         req = urllib.request.Request(self.url + path, data=b"{}", headers={
-            "Content-Type": "application/json", "X-Agent-Key": self.conf["KEY"], "X-Agent-Machine": machine_id(), "User-Agent": "netbox-linux-agent/" + VERSION})
+            "Content-Type": "application/json", "Authorization": "Token " + self.conf["KEY"], "X-Agent-Machine": machine_id(), "User-Agent": "netbox-linux-agent/" + VERSION})
         with self.http.open(req, timeout=60) as r:
             return r.read(limit)
 
     def post(self, path, data):
         body = gzip.compress(json.dumps(data).encode())
         req = urllib.request.Request(self.url + path, data=body, headers={
-            "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Agent-Key": self.conf["KEY"], "X-Agent-Machine": machine_id(),
+            "Content-Type": "application/json", "Content-Encoding": "gzip", "Authorization": "Token " + self.conf["KEY"], "X-Agent-Machine": machine_id(),
             "User-Agent": "netbox-linux-agent/" + VERSION})
         with self.http.open(req, timeout=60) as r:
             return json.loads(r.read().decode() or "{}")
@@ -724,9 +724,13 @@ class Agent:
 
     def refused(self, e):
         try:
-            reason = json.loads(e.read().decode()).get("reason", "")
+            answer = json.loads(e.read().decode())
+            reason = answer.get("reason", "")
         except (ValueError, AttributeError):
-            raise e
+            answer, reason = {}, ""
+        if not reason:  # not an answer of the plugin: something in front of it refused the request
+            self.say("NetBox refused the request before it reached the plugin (403): " + str(answer.get("detail", "no reason given"))[:200])
+            return 60
         if reason == "machine":  # a copied disk / configuration: this machine must ask for its own token
             self.conf["KEY"] = secrets.token_urlsafe(32)
             save_conf(self.conf)
@@ -831,6 +835,10 @@ def main():
     if a.check:
         try:
             agent.post("", {})
+        except urllib.error.HTTPError as e:
+            if e.code == 403 and b'"reason"' not in e.read(5000):
+                raise SystemExit("NetBox answered 403 before the request reached the plugin (web server or another plugin refuses it)")
+            raise SystemExit(explain(e))
         except OSError as e:
             raise SystemExit(explain(e))
         print(VERSION)

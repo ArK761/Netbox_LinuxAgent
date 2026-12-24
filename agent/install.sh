@@ -6,7 +6,7 @@
 # It deletes only its own named files, never a directory with content.
 set -eu
 REPO="https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent"
-REF="0.4.0" MODE=install SETS=()
+REF="0.4.1" MODE=install SETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;
@@ -50,7 +50,7 @@ fi
 systemctl restart netbox-linux-agent
 out="$("$BIN" --check 2>&1 || true)"
 case "$out" in
-  *"not reachable"*|*"plain http"*|*"answered 404"*|*"answered 5"*) echo "PROBLEM: $out" >&2; exit 1 ;;
+  *"not reachable"*|*"plain http"*|*"answered 404"*|*"before the request"*|*"answered 5"*) echo "PROBLEM: $out" >&2; exit 1 ;;
   *"not approved"*) echo "Now approve this server in NetBox: Linux Agent -> Servers" ;;
   *) echo "connected to NetBox" ;;
 esac

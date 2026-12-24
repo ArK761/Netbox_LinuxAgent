@@ -39,7 +39,7 @@ class Base(TestCase):
 
     def agent(self, path, data, key=None, status=200, extra=None):
         r = self.client.post(API + path, gzip.compress(json.dumps(data).encode()), content_type="application/json",
-                             headers={"X-Agent-Key": key or self.key, "Content-Encoding": "gzip", **(extra or {})})
+                             headers={"Authorization": "Token " + (key or self.key), "Content-Encoding": "gzip", **(extra or {})})
         self.assertEqual(r.status_code, status, r.content[:300])
         return r.json()
 
@@ -50,6 +50,7 @@ class AgentAPI(Base):
         self.assertEqual(self.client.post(API + "checkin/").status_code, 403)
         Server.objects.create(name="nokey")  # an empty key never matches a server without a key
         self.assertEqual(self.client.post(API + "checkin/", headers={"X-Agent-Key": ""}).status_code, 403)
+        self.assertEqual(self.client.post(API + "checkin/", headers={"Authorization": "Token "}).status_code, 403)
         Server.objects.filter(pk=self.srv.pk).update(enabled=False)
         self.agent("checkin/", {}, status=403)
 

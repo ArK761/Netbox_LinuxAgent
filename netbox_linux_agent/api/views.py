@@ -56,6 +56,12 @@ def read_json(request):
     return data
 
 
+def agent_key(request):
+    """Authorization: Token <key>, like the ISC DHCP agent (NetBox_UserPIN lets only such API requests through)."""
+    kind, _, key = request.headers.get("Authorization", "").partition(" ")
+    return key.strip() if kind.lower() == "token" else request.headers.get("X-Agent-Key", "")  # the old header: agents up to 0.4.0
+
+
 def refusal(server, machine):
     """Why this agent gets nothing ("" = everything is all right)."""
     if server is None:
@@ -67,12 +73,12 @@ def refusal(server, machine):
     return "machine" if server.machine and server.machine != machine else ""
 
 
-@method_decorator([csrf_exempt, login_not_required], name="dispatch")  # no session: access = X-Agent-Key
+@method_decorator([csrf_exempt, login_not_required], name="dispatch")  # no session: access = the key in Authorization: Token
 class AgentView(View):
     http_method_names = ["post"]
 
     def dispatch(self, request, *args, **kwargs):
-        self.server = Server.for_key(request.headers.get("X-Agent-Key", ""))
+        self.server = Server.for_key(agent_key(request))
         self.machine = request.headers.get("X-Agent-Machine", "")[:64]
         reason = refusal(self.server, self.machine)
         if reason:
@@ -103,7 +109,7 @@ class EnrollView(View):
             data = read_json(request)
         except BadRequest as e:
             return JsonResponse({"error": str(e)}, status=400)
-        key, machine = request.headers.get("X-Agent-Key", ""), request.headers.get("X-Agent-Machine", "")[:64]
+        key, machine = agent_key(request), request.headers.get("X-Agent-Machine", "")[:64]
         if not re.match(r"^[A-Za-z0-9_-]{32,100}$", key):
             return JsonResponse({"error": "bad key"}, status=400)
         srv = Server.for_key(key)
