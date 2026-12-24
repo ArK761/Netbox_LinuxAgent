@@ -11,6 +11,7 @@ from django.urls import reverse
 
 from .models import Job, Server, Settings, hash_key
 from .services import clean_inventory
+from .version import __version__
 
 API = "/api/plugins/linux-agent/agent/"
 INV = {
@@ -157,6 +158,7 @@ class Pages(Base):
                 r = self.client.get(u)
                 self.assertEqual(r.status_code, 200, u)
                 self.assertNotIn(b"<script>x</script>", r.content)
+                self.assertContains(r, f"Linux Agent v{__version__}", 1)
         self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), "eva")
         self.assertNotContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), "daemon")
         self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "software")), "/opt/netbox")

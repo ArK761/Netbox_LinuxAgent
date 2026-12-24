@@ -20,4 +20,9 @@ jobs:
           test -n "$v"
           head -1 docs/RELEASE.md | grep -qxF "# $v" || { echo "docs/RELEASE.md is not for $v"; exit 1; }
           tail -n +2 docs/RELEASE.md > "$RUNNER_TEMP/notes.md"
-          gh release create "$v" --target "$GITHUB_SHA" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
+          if gh release view "$v" >/dev/null 2>&1; then  # same version again (owner's wish): move the tag to this commit
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$v" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit "$v" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$v" --target "$GITHUB_SHA" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

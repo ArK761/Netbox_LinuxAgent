@@ -5,6 +5,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from ..i18n import t as _t
+from ..version import __version__, git_ref
 
 register = template.Library()
 
@@ -12,6 +13,14 @@ register = template.Library()
 @register.simple_tag
 def t(sk, en):
     return _t(sk, en)
+
+
+@register.simple_tag
+def plugin_version():
+    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin)."""
+    ref = git_ref()
+    return format_html('<span id="linux-agent-version" class="badge text-bg-primary" title="{}">Linux Agent v{}{}</span>',
+                       ref, __version__, "" if ref == "main" else " · " + ref[:7])
 
 
 @register.filter

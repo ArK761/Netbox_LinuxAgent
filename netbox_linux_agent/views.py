@@ -252,5 +252,5 @@ class SettingsView(PluginView):
         return redirect("plugins:netbox_linux_agent:settings")
 
     def page(self, request, form):
-        return render(request, TPL + "form.html", {"form": form, "title": t("Nastavenia", "Settings") + f" · v{__version__}",
+        return render(request, TPL + "form.html", {"form": form, "title": t("Nastavenia", "Settings"),
                                                    "back": reverse("plugins:netbox_linux_agent:servers")})

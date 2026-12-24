@@ -1,2 +1,3 @@
 {% extends 'generic/_base.html' %}
 {% load linux_agent %}
+{% block page-header %}<div class="container-fluid text-end mt-2 d-print-none">{% plugin_version %}</div>{{ block.super }}{% endblock %}
