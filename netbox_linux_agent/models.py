@@ -22,18 +22,8 @@ class Settings(models.Model):
     interval = models.PositiveIntegerField(default=60, validators=[MinValueValidator(10), MaxValueValidator(3600)])  # seconds
     inventory_minutes = models.PositiveIntegerField(default=60, validators=[MinValueValidator(5), MaxValueValidator(1440)])
 
-    enroll_token = models.CharField(max_length=64, blank=True, editable=False)  # in the install command; allows only to ask for approval
-
     class Meta:
         verbose_name = verbose_name_plural = "settings"
-
-    @classmethod
-    def get_enroll_token(cls, new=False):
-        obj, _ = cls.objects.get_or_create(pk=1)
-        if new or not obj.enroll_token:
-            obj.enroll_token = secrets.token_urlsafe(24)
-            obj.save(update_fields=["enroll_token"])
-        return obj.enroll_token
 
     @classmethod
     def load(cls):
@@ -42,12 +32,14 @@ class Settings(models.Model):
 
 class Server(models.Model):
     name = models.CharField(max_length=100, unique=True)
-    status = models.CharField(max_length=10, default="approved", editable=False)  # pending, approved, rejected
     enabled = models.BooleanField(default=True)
     device = models.OneToOneField("dcim.Device", on_delete=models.SET_NULL, null=True, blank=True, related_name="linux_agent")
     virtual_machine = models.OneToOneField("virtualization.VirtualMachine", on_delete=models.SET_NULL, null=True, blank=True,
                                            related_name="linux_agent")
-    key_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)  # the key itself is never stored
+    # token: unique for every server; the one in use is stored only as a hash
+    key_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
+    next_key = models.CharField(max_length=64, blank=True, db_index=True, editable=False)  # new token until the agent uses it
+    machine = models.CharField(max_length=64, blank=True, editable=False)  # the machine the token belongs to
     # reported by the agent
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
     allow_self_update = models.BooleanField(default=True, editable=False)
@@ -75,21 +67,30 @@ class Server(models.Model):
     def get_absolute_url(self):
         return reverse("plugins:netbox_linux_agent:server", args=[self.pk])
 
+    def new_token(self, reset=False):
+        """Waits in next_key until the agent uses it. reset: the old token stops at once (reinstalled server, leaked token)."""
+        self.next_key = secrets.token_urlsafe(32)
+        if reset:
+            self.key_hash = self.machine = ""
+        self.save(update_fields=["next_key", "key_hash", "machine"])
+
+    @property
+    def token_to_copy(self):
+        """Shown in NetBox only while no agent uses a token of this server."""
+        return self.next_key if not self.key_hash else ""
+
     @classmethod
     def for_key(cls, key):
-        """Server of an agent key (any status). The agent makes the key, NetBox stores only its hash."""
-        return cls.objects.filter(key_hash=hash_key(key)).first() if key else None
-
-    @property
-    def code(self):
-        """The same check code as `netbox-linux-agent --code`."""
-        return "-".join(self.key_hash[i:i + 4] for i in range(0, 16, 4)) if self.key_hash else ""
-
-    @property
-    def same_host(self):
-        """For a waiting server: an approved one with the same host name (reinstalled server, new key)."""
-        host = self.system.get("hostname")
-        return Server.objects.filter(status="approved", system__hostname=host).exclude(pk=self.pk).first() if host else None
+        """Server of a token. The first use of a new token makes it the only valid one and wipes it from the database."""
+        if not key:
+            return None
+        srv = cls.objects.filter(key_hash=hash_key(key)).first()
+        if srv is None:
+            srv = cls.objects.filter(next_key=key, enabled=True).first()
+            if srv:
+                srv.key_hash, srv.next_key = hash_key(key), ""
+                cls.objects.filter(pk=srv.pk, next_key=key).update(key_hash=srv.key_hash, next_key="")
+        return srv
 
     @property
     def agent_old(self):

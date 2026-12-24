@@ -1,6 +1,14 @@
 {% extends 'netbox_linux_agent/server_base.html' %}
 {% load linux_agent %}
 {% block tab %}
+{% if commands %}<div class="card mb-3"><h2 class="card-header">{% t "Inštalácia agenta na server" "Install the agent on" %} {{ server.name }}</h2><div class="card-body">
+{% for label, cmd in commands %}<p class="mb-1"><strong>{{ forloop.counter }}. {{ label }}</strong></p><div class="d-flex gap-2 align-items-start mb-3"><pre class="flex-fill mb-0 user-select-all" style="white-space:pre-wrap">{{ cmd }}</pre><button type="button" class="btn" onclick="laCopy(this)"><i class="mdi mdi-content-copy"></i>&nbsp;<span>{% t "Kopírovať" "Copy" %}</span></button></div>
+{% endfor %}<p class="mb-0 text-secondary">{% t "Token platí iba pre tento server. Po prvom pripojení sa naviaže na tento stroj, inde fungovať nebude a tu sa prestane zobrazovať." "The token is only for this server. At the first contact it is bound to that machine, works nowhere else and is no longer shown here." %}</p></div></div>
+<script>
+function laCopy(b){const e=b.parentElement.querySelector('pre'),done=()=>{b.querySelector('span').textContent='✓'};
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(e.textContent).then(done);return}
+const r=document.createRange();r.selectNodeContents(e);const s=getSelection();s.removeAllRanges();s.addRange(r);if(document.execCommand('copy'))done()}
+</script>{% endif %}
 <div class="row"><div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">{% t "Systém" "System" %}</h2><table class="table card-table">
 <tr><th>{% t "Názov servera" "Host name" %}</th><td>{{ server.system.hostname|default:"—" }}</td></tr>
 <tr><th>{% t "Systém" "System" %}</th><td>{{ server.system.os|default:"—" }}</td></tr>
@@ -12,7 +20,8 @@
 </table></div></div>
 <div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">Agent</h2><table class="table card-table">
 <tr><th>{% t "Verzia" "Version" %}</th><td>{{ server.agent_version|default:"—" }}</td></tr>
-<tr><th>{% t "Kontrolný kód" "Check code" %}</th><td><code>{{ server.code }}</code></td></tr>
+<tr><th>Token</th><td>{% if server.token_to_copy %}{% t "čaká na inštaláciu agenta" "waits for the agent installation" %}{% elif server.next_key %}{% t "nový čaká, kým si ho agent prevezme" "a new one waits until the agent takes it over" %}{% elif server.key_hash %}{% t "používa sa" "in use" %}{% else %}—{% endif %}{% if perms.netbox_linux_agent.change_server and server.key_hash %}
+<form method="post" class="btn-list mt-2" action="{% url 'plugins:netbox_linux_agent:server_token' server.pk %}">{% csrf_token %}<button class="btn btn-sm" name="do" value="rotate">{% t "Vygenerovať nový token" "Generate a new token" %}</button><button class="btn btn-sm" name="do" value="reset" onclick="return confirm(this.dataset.q)" data-q="{% t 'Starý token hneď prestane platiť a nový nastavíš na serveri ručne. Pokračovať?' 'The old token stops at once and you set the new one on the server by hand. Continue?' %}">{% t "Server je preinštalovaný" "The server was reinstalled" %}</button></form>{% endif %}</td></tr>
 <tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie" "Updates" %}</th><td>{% include 'netbox_linux_agent/_updates.html' %}</td></tr>

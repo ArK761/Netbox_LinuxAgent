@@ -37,9 +37,9 @@ class Base(TestCase):
         key = secrets.token_urlsafe(32)
         return Server.objects.create(name=name, key_hash=hash_key(key), **kw), key
 
-    def agent(self, path, data, key=None, status=200):
+    def agent(self, path, data, key=None, status=200, extra=None):
         r = self.client.post(API + path, gzip.compress(json.dumps(data).encode()), content_type="application/json",
-                             headers={"X-Agent-Key": key or self.key, "Content-Encoding": "gzip"})
+                             headers={"X-Agent-Key": key or self.key, "Content-Encoding": "gzip", **(extra or {})})
         self.assertEqual(r.status_code, status, r.content[:300])
         return r.json()
 
@@ -53,44 +53,48 @@ class AgentAPI(Base):
         Server.objects.filter(pk=self.srv.pk).update(enabled=False)
         self.agent("checkin/", {}, status=403)
 
-    def test_enroll(self):
-        key, data = secrets.token_urlsafe(32), {"hostname": "new<b>1", "os": "Debian 13", "version": "0.2.0"}
-        self.agent("enroll/", dict(data, token=""), key=key, status=403)  # no token exists yet
-        token = Settings.get_enroll_token()
-        self.agent("enroll/", dict(data, token="x"), key=key, status=403)
-        self.agent("enroll/", dict(data, token=token), key="short", status=403)
-        for _ in range(2):
-            self.assertEqual(self.agent("enroll/", dict(data, token=token), key=key)["reason"], "pending")
-        srv = Server.objects.get(status="pending")
-        self.assertEqual((srv.name, srv.code.replace("-", "")), ("newb1", hash_key(key)[:16]))
-        for path in ("checkin/", "inventory/", "self/", "", f"job/{Job.objects.create(server=srv, action='refresh', status='sent').pk}/"):
-            self.assertEqual(self.agent(path, INV, key=key, status=403)["reason"], "pending")  # nothing before the approval
-        self.assertEqual(srv.packages.count(), 0)
-        url = reverse("plugins:netbox_linux_agent:server_approve", args=[srv.pk])
-        self.client.force_login(get_user_model().objects.create_user("bob"))
-        self.assertEqual(self.client.post(url, {"do": "approve"}).status_code, 403)
+    def test_token(self):
         self.client.force_login(self.admin)
-        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), srv.code)
-        self.client.post(url, {"do": "reject"})
-        self.assertEqual(self.agent("checkin/", {}, key=key, status=403)["reason"], "rejected")
-        self.client.post(url, {"do": "approve"})
-        self.agent("checkin/", {}, key=key)
-        self.assertEqual(self.client.post(url, {"do": "reject"}).status_code, 404)  # approved already
-        old = Settings.get_enroll_token()
-        self.client.post(reverse("plugins:netbox_linux_agent:install"))
-        self.agent("enroll/", dict(data, token=old), key=secrets.token_urlsafe(32), status=403)
-        self.agent("checkin/", {}, key=key)  # connected servers go on
+        r = self.client.post(reverse("plugins:netbox_linux_agent:server_add"), {"name": "new", "enabled": "on"}, follow=True)
+        srv = Server.objects.get(name="new")
+        first, url = srv.next_key, srv.get_absolute_url()
+        self.assertContains(r, f"--set-token {first}")
+        m1, m2 = {"X-Agent-Machine": "a" * 32}, {"X-Agent-Machine": "b" * 32}
+        self.agent("checkin/", {}, key=first, extra=m1)
+        self.assertNotContains(self.client.get(url), first)  # in use: no longer shown nor stored
+        srv.refresh_from_db()
+        self.assertEqual((srv.next_key, srv.key_hash, srv.machine), ("", hash_key(first), "a" * 32))
+        for other in (m2, {}):  # the same token on another machine
+            self.assertEqual(self.agent("checkin/", {}, key=first, extra=other, status=403)["reason"], "machine")
+        # new token: the agent takes it over, the old one is valid until then
+        tok = reverse("plugins:netbox_linux_agent:server_token", args=[srv.pk])
+        self.client.post(tok, {"do": "rotate"})
+        second = self.agent("checkin/", {}, key=first, extra=m1)["token"]
+        self.assertNotIn(second, (None, first))
+        self.assertNotContains(self.client.get(url), second)
+        self.agent("checkin/", {}, key=first, extra=m1)
+        self.assertIsNone(self.agent("checkin/", {}, key=second, extra=m1)["token"])
+        self.agent("checkin/", {}, key=first, extra=m1, status=403)
+        # reinstalled server: the old token stops at once, the new one works on the new machine
+        self.client.post(tok, {"do": "reset"})
+        self.agent("checkin/", {}, key=second, extra=m1, status=403)
+        srv.refresh_from_db()
+        self.assertContains(self.client.get(url), srv.next_key)
+        self.agent("checkin/", {}, key=srv.next_key, extra=m2)
 
-    def test_reinstalled_server(self):
-        self.agent("inventory/", INV)
-        key = secrets.token_urlsafe(32)
-        self.agent("enroll/", {"token": Settings.get_enroll_token(), "hostname": "web1"}, key=key)
-        new = Server.objects.get(name="web1-2")
-        self.client.force_login(self.admin)
-        self.client.post(reverse("plugins:netbox_linux_agent:server_approve", args=[new.pk]), {"do": "replace"})
-        self.agent("checkin/", {}, status=403)
-        self.assertTrue(self.agent("checkin/", {}, key=key)["inventory"])
-        self.assertEqual(Server.objects.get().pk, self.srv.pk)
+    def test_token_only_for_editors(self):
+        from users.models import ObjectPermission
+        from core.models import ObjectType
+
+        self.srv.new_token(reset=True)
+        bob = get_user_model().objects.create_user("bob")
+        perm = ObjectPermission.objects.create(name="v", actions=["view"])
+        perm.object_types.add(ObjectType.objects.get_for_model(Server))
+        perm.users.add(bob)
+        self.client.force_login(bob)
+        r = self.client.get(self.srv.get_absolute_url())
+        self.assertEqual(r.status_code, 200)
+        self.assertNotContains(r, self.srv.next_key)
 
     def test_agent_update(self):
         self.client.force_login(self.admin)
@@ -148,11 +152,10 @@ class Pages(Base):
         self.agent("inventory/", INV)
         job = Job.objects.create(server=self.srv, action="refresh", output="<b>x</b>")
         self.client.force_login(self.admin)
-        for status in ("pending", "rejected"):
-            self.make(status, status=status, system={"hostname": "web1", "os": "<script>x</script>"})
+        Server.objects.create(name="wait").new_token(reset=True)
         for lang in ("sk", "en"):
             Settings.objects.update_or_create(pk=1, defaults={"language": lang})
-            for u in ([self.url(n) for n in ("servers", "packages", "jobs", "settings", "install")] + [self.url("packages") + "?q=ssl&updates=1"]
+            for u in ([self.url(n) for n in ("servers", "packages", "jobs", "settings", "server_add")] + [self.url("packages") + "?q=ssl&updates=1"]
                       + [self.url("server", self.srv.pk), self.url("server_edit", self.srv.pk), self.url("job", job.pk)]
                       + [self.url("server_tab", self.srv.pk, x) for x in ("updates", "packages", "software", "users", "services", "jobs")]):
                 r = self.client.get(u)
@@ -167,7 +170,7 @@ class Pages(Base):
         self.client.force_login(get_user_model().objects.create_user("bob"))
         for u in (self.url("servers"), self.url("server", self.srv.pk), self.url("settings")):
             self.assertEqual(self.client.get(u).status_code, 403)
-        for u in (self.url("server_run", self.srv.pk), self.url("server_delete", self.srv.pk), self.url("server_approve", self.srv.pk), self.url("install"), self.url("servers")):
+        for u in (self.url("server_run", self.srv.pk), self.url("server_delete", self.srv.pk), self.url("server_token", self.srv.pk), self.url("server_add"), self.url("servers")):
             self.assertEqual(self.client.post(u, {"action": "update_all", "pk": self.srv.pk}).status_code, 403)
         self.assertEqual(Job.objects.count(), 0)
 

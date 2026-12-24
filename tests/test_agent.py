@@ -90,6 +90,21 @@ class Jobs(unittest.TestCase):
         self.assertEqual(a.execute({"id": 1, "action": "update_all"})[0], "failed")
         self.assertIn("SECURITY", a.execute({"id": 1, "action": "shell"})[1])
 
+    def test_new_token(self):
+        a, saved = self.agent(), []
+        with mock.patch.object(nla, "save_conf", lambda c: saved.append(c["KEY"])), mock.patch.object(nla, "log"):
+            for bad in ("x", 'a"; rm' + "x" * 40, None):
+                a.take_token(bad)
+            self.assertEqual(saved, [])
+            a.take_token("n" * 43)
+            self.assertEqual((a.conf["KEY"], saved), ("n" * 43, ["n" * 43]))
+
+            def refuse(path, data):
+                raise nla.urllib.error.HTTPError("u", 403, "", None, None)
+            a.post = refuse
+            a.take_token("m" * 43)
+            self.assertEqual((a.conf["KEY"], saved[-1]), ("n" * 43, "n" * 43))
+
     def test_job_runs_once(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log"):
             a, runs = self.agent(), []
@@ -124,11 +139,32 @@ class Jobs(unittest.TestCase):
             nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="http://nb.example/api/", KEY="k"))
 
 
+class Safety(unittest.TestCase):
+    """Owner's rule: the agent deletes no directories and no system files, NetBox cannot make it run a shell."""
+
+    def test_no_dangerous_delete(self):
+        agent = (ROOT / "agent_dist" / "netbox-linux-agent").read_text()
+        for bad in ("rmtree", "removedirs", "rmdir", "os.remove", "os.system", "shell=True", '"rm"', "rm -", "autoremove", "purge"):
+            self.assertNotIn(bad, agent)
+        self.assertEqual(re.findall(r"os\.unlink\((.*?)\)", agent), ["new"])  # only its own unused .new file
+        sh = (ROOT.parent / "agent" / "install.sh").read_text()
+        rms = re.findall(r"^\s*(rm .*)$", sh, re.M)
+        self.assertEqual(rms, ["rm -f /usr/local/sbin/netbox-linux-agent /usr/local/sbin/netbox-linux-agent.old "
+                               "/etc/systemd/system/netbox-linux-agent.service"])
+        self.assertNotRegex(sh, r"rm\s+-\w*r|find .*-delete")
+
+    def test_apt_never_removes_packages(self):
+        with mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "native_arch", return_value="amd64"):
+            for action in ("update_all", "update_security", "update_packages"):
+                self.assertIn("--no-remove", nla.job_command(action, ["jq"], [pkg("jq", security=True)]))
+
+
 class SameAsPlugin(unittest.TestCase):
     def test_actions_and_version(self):
         models = (ROOT / "models.py").read_text()
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models).group(1)), nla.ACTIONS)
         self.assertIn(f'"{nla.VERSION}"', (ROOT / "version.py").read_text())
+        self.assertIn(f'REF="{nla.VERSION}"', (ROOT.parent / "agent" / "install.sh").read_text())
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ import os
 import platform
 import pwd
 import re
-import secrets
 import shutil
 import signal
 import socket
@@ -28,19 +27,15 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
     "NETBOX_URL": "",        # https://<netbox>/api/plugins/linux-agent/agent/
-    "KEY": "",               # key of this server: the agent makes it itself, NetBox knows only its hash
-    "ENROLL_TOKEN": "",      # from the install command: allows only to ask for approval in NetBox
+    "KEY": "",               # token of this server from NetBox, unique for every server
     "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
     "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
-    "CA_FILE": "",           # own CA certificate (PEM)
-    "PINNED": "no",          # yes = CA_FILE is the very certificate of NetBox (install.sh --trust-cert), only it is accepted
-    "INSECURE": "no",        # yes = do not check the NetBox certificate
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent")
@@ -49,7 +44,7 @@ JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
 ENV = dict(os.environ, LC_ALL="C", LANG="C", DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="l",
            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin")
-APT_OPTS = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+APT_OPTS = ["-y", "--no-remove", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
             "-o", "DPkg::Lock::Timeout=300"]
 
 
@@ -81,10 +76,10 @@ def save_conf(conf):
     os.replace(tmp, CONF_FILE)
 
 
-def fingerprint(key):
-    """Short check code, the same in NetBox: compare it before you approve the server."""
-    h = hashlib.sha256(key.encode()).hexdigest()[:16]
-    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+def machine_id():
+    """Hash of /etc/machine-id: NetBox binds the token to this machine, so a copied token does not work elsewhere."""
+    mid = read("/etc/machine-id").strip()
+    return hashlib.sha256(("netbox-linux-agent:" + mid).encode()).hexdigest()[:32] if mid else ""
 
 
 def yes(value):
@@ -582,31 +577,23 @@ class Agent:
         self.conf = conf
         self.url = conf["NETBOX_URL"].rstrip("/") + "/"
         if not re.match(r"^https?://[^/\s]+/", self.url) or not conf["KEY"]:
-            raise SystemExit("NETBOX_URL or KEY is not set: run the install command from NetBox")
+            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --setup")
         if self.url.startswith("http://") and not yes(conf["ALLOW_HTTP"]):
             raise SystemExit("plain http is refused, the key would travel unencrypted (ALLOW_HTTP=yes permits it)")
-        ctx = ssl.create_default_context(cafile=conf["CA_FILE"] or None)
-        if yes(conf["PINNED"]) and conf["CA_FILE"]:
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.check_hostname = False  # exactly this one certificate is trusted, whatever name is in it
-            ctx.verify_flags = (ctx.verify_flags | 0x80000) & ~0x20  # partial chain, not strict
-            ctx.load_verify_locations(conf["CA_FILE"])
-        if yes(conf["INSECURE"]):
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+        ctx = ssl.create_default_context()  # the certificate is always checked against the system CA store
         # no proxy from the environment, no redirects
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx), NoRedirect)
 
     def download(self, path, limit=5 << 20):
         req = urllib.request.Request(self.url + path, data=b"{}", headers={
-            "Content-Type": "application/json", "X-Agent-Key": self.conf["KEY"], "User-Agent": "netbox-linux-agent/" + VERSION})
+            "Content-Type": "application/json", "X-Agent-Key": self.conf["KEY"], "X-Agent-Machine": machine_id(), "User-Agent": "netbox-linux-agent/" + VERSION})
         with self.http.open(req, timeout=60) as r:
             return r.read(limit)
 
     def post(self, path, data):
         body = gzip.compress(json.dumps(data).encode())
         req = urllib.request.Request(self.url + path, data=body, headers={
-            "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Agent-Key": self.conf["KEY"],
+            "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Agent-Key": self.conf["KEY"], "X-Agent-Machine": machine_id(),
             "User-Agent": "netbox-linux-agent/" + VERSION})
         with self.http.open(req, timeout=60) as r:
             return json.loads(r.read().decode() or "{}")
@@ -716,8 +703,10 @@ class Agent:
         except urllib.error.HTTPError as e:
             if e.code != 403:
                 raise
-            return self.not_approved(e)
+            return self.refused(e)
         self.say("")
+        if ans.get("token"):
+            self.take_token(ans["token"])
         if ans.get("inventory"):
             self.send_inventory()
         if ans.get("job"):
@@ -732,27 +721,32 @@ class Agent:
             log(msg)
         self.said = msg
 
-    def not_approved(self, e):
-        """NetBox does not know this key yet -> ask for approval; then wait until the admin approves."""
+    def refused(self, e):
         try:
             reason = json.loads(e.read().decode()).get("reason", "")
         except (ValueError, AttributeError):
             raise e
-        if reason == "unknown" and self.conf["ENROLL_TOKEN"]:
-            osr = os_release()
-            try:
-                reason = self.post("enroll/", {"token": self.conf["ENROLL_TOKEN"], "hostname": socket.gethostname(), "version": VERSION,
-                                               "os": osr.get("PRETTY_NAME", "")}).get("reason", "")
-            except urllib.error.HTTPError as e2:
-                if e2.code not in (403, 429):
-                    raise
-                self.say("NetBox refused the registration: %s" % {403: "wrong ENROLL_TOKEN, run the current install command from NetBox"}.get(e2.code, "too many servers wait for approval"))
-                return 300
         self.say({
-            "pending": "waiting for approval in NetBox (Linux Agent -> Servers), check code %s" % fingerprint(self.conf["KEY"]),
-            "rejected": "this server was rejected in NetBox", "disabled": "this server is switched off in NetBox",
-        }.get(reason, "NetBox does not know the key of this server, run the install command from NetBox"))
-        return 15 if reason == "pending" else 300
+            "disabled": "this server is switched off in NetBox",
+            "machine": "this token already belongs to another machine: make a new token for this server in NetBox",
+        }.get(reason, "NetBox does not know this token: copy the token of this server from NetBox, netbox-linux-agent --set-token TOKEN"))
+        return 60
+
+    def take_token(self, new):
+        """A new token made in NetBox. Both are valid until the new one is used, so it is saved first and then tried."""
+        old = self.conf["KEY"]
+        if not re.match(r"^[A-Za-z0-9_-]{32,100}$", str(new)) or new == old:
+            return
+        self.conf["KEY"] = new
+        save_conf(self.conf)
+        try:
+            self.post("", {})
+            log("new token from NetBox saved and used")
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                self.conf["KEY"] = old
+                save_conf(self.conf)
+                log("the new token was refused, the old one stays")
 
     def checkin(self):
         return self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
@@ -796,43 +790,36 @@ def main():
     ap.add_argument("--print", action="store_true", dest="show_inventory", help="print what would be sent to NetBox (JSON) and exit")
     ap.add_argument("--show", action="store_true", help="show the settings")
     ap.add_argument("--check", action="store_true", help="test the connection and the key, print the version")
-    ap.add_argument("--code", action="store_true", help="print the check code shown in NetBox")
-    ap.add_argument("--new-key", action="store_true", help="make a new key; the server must be approved in NetBox again")
-    ap.add_argument("--trust-cert", action="store_true", help="download the certificate of NetBox and trust exactly this one")
+    ap.add_argument("--setup", action="store_true", help="ask for the NetBox address and the token")
+    ap.add_argument("--set-url", metavar="URL", help="save the NetBox address")
+    ap.add_argument("--set-token", metavar="TOKEN", help="save the token of this server")
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     a = ap.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("run as root (sudo)")
     conf = load_conf()
-    for name, value in a.set or []:
+    changes = list(a.set or [])
+    if a.setup:
+        changes += [["NETBOX_URL", input("NetBox address [%s]: " % conf["NETBOX_URL"]).strip() or conf["NETBOX_URL"]],
+                    ["KEY", input("Token of this server: ").strip() or conf["KEY"]]]
+    if a.set_url:
+        changes.append(["NETBOX_URL", a.set_url])
+    if a.set_token:
+        changes.append(["KEY", a.set_token])
+    for name, value in changes:
         if name not in DEFAULTS or re.search(r'["\n\\]', value):
             raise SystemExit("unknown setting or bad value: " + name)
         conf[name] = value
-    if a.trust_cert:
-        m = re.match(r"^https://\[?([^/\]:]+(?::[^/\]]*:[^/\]]*)?)\]?(?::(\d+))?/", conf["NETBOX_URL"])
-        if not m:
-            raise SystemExit("--trust-cert needs an https NETBOX_URL")
-        pem = ssl.get_server_certificate((m.group(1), int(m.group(2) or 443)))
-        path = os.path.splitext(CONF_FILE)[0] + ".pem"
-        with open(path, "w") as f:
-            f.write(pem)
-        conf["CA_FILE"], conf["PINNED"] = path, "yes"
-        print("trusted certificate SHA-256: " + hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
-    if a.new_key or (a.set and not conf["KEY"]):
-        conf["KEY"] = secrets.token_urlsafe(32)
-    if a.set or a.new_key or a.trust_cert:
+    if changes:
         save_conf(conf)
         print("saved in " + CONF_FILE)
-        if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0:
+        if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0 and conf["NETBOX_URL"] and conf["KEY"]:
             run(["systemctl", "restart", "netbox-linux-agent"])
             print("service netbox-linux-agent restarted")
         return
-    if a.code:
-        print(fingerprint(conf["KEY"]) if conf["KEY"] else "no key")
-        return
     if a.show:
         for k in DEFAULTS:
-            print("%-18s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k in ("KEY", "ENROLL_TOKEN") else conf[k]))
+            print("%-18s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k == "KEY" else conf[k]))
         return
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     if a.show_inventory:

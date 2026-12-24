@@ -1,26 +1,23 @@
 """Agent API. Everything that comes from an agent is untrusted: checked, shortened and only then stored."""
 import hashlib
-import hmac
 import json
-import re
 import zlib
 from functools import lru_cache
 from pathlib import Path
 
 from django.contrib.auth.decorators import login_not_required
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from ..models import Job, Package, Server, Settings, hash_key
+from ..models import Job, Package, Server, Settings
 from ..services import clean_inventory
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
-MAX_PENDING = 200
 
 
 @lru_cache
@@ -57,13 +54,13 @@ def read_json(request):
     return data
 
 
-def refusal(server):
-    """Why this agent gets nothing ("" = it is approved)."""
+def refusal(server, machine):
+    """Why this agent gets nothing ("" = everything is all right)."""
     if server is None:
         return "unknown"
-    if server.status != "approved":
-        return server.status
-    return "" if server.enabled else "disabled"
+    if not server.enabled:
+        return "disabled"
+    return "machine" if server.machine and server.machine != machine else ""
 
 
 @method_decorator([csrf_exempt, login_not_required], name="dispatch")  # no session: access = X-Agent-Key
@@ -72,10 +69,9 @@ class AgentView(View):
 
     def dispatch(self, request, *args, **kwargs):
         self.server = Server.for_key(request.headers.get("X-Agent-Key", ""))
-        reason = refusal(self.server)
+        self.machine = request.headers.get("X-Agent-Machine", "")[:64]
+        reason = refusal(self.server, self.machine)
         if reason:
-            if self.server:
-                self.seen()
             return JsonResponse({"error": "refused", "reason": reason}, status=403)
         try:
             return super().dispatch(request, *args, **kwargs)
@@ -91,44 +87,6 @@ class IndexView(AgentView):
         return JsonResponse({"server": self.server.name})
 
 
-@method_decorator([csrf_exempt, login_not_required], name="dispatch")
-class EnrollView(View):
-    """A new agent asks for approval. It gets nothing until the admin approves it, the token only keeps strangers out."""
-    http_method_names = ["post"]
-
-    def post(self, request):
-        try:
-            data = read_json(request)
-        except BadRequest as e:
-            return JsonResponse({"error": str(e)}, status=400)
-        token, key = Settings.load().enroll_token, request.headers.get("X-Agent-Key", "")
-        if not token or not hmac.compare_digest(token.encode(), str(data.get("token", "")).encode("utf-8", "replace")) or len(key) < 32:
-            return JsonResponse({"error": "wrong token"}, status=403)
-        srv = Server.for_key(key)
-        if srv is None:
-            if Server.objects.filter(status="pending").count() >= MAX_PENDING:
-                return JsonResponse({"error": "too many waiting servers"}, status=429)
-            host = re.sub(r"[^\w.-]", "", str(data.get("hostname", "")))[:80] or "linux"
-            for n in range(1, 1000):
-                name = host if n == 1 else f"{host}-{n}"
-                if Server.objects.filter(name=name).exists():
-                    continue
-                try:
-                    with transaction.atomic():
-                        srv = Server.objects.create(
-                            name=name, status="pending", key_hash=hash_key(key), ip=client_ip(request), last_seen=timezone.now(),
-                            agent_version=str(data.get("version", ""))[:20],
-                            system={"hostname": host, "os": str(data.get("os", "")).replace("\x00", "")[:200]})
-                    break
-                except IntegrityError:  # the same name or key a moment ago
-                    srv = Server.for_key(key)
-                    if srv:
-                        break
-            if srv is None:
-                return JsonResponse({"error": "no free name"}, status=429)
-        return JsonResponse({"reason": refusal(srv)})
-
-
 class SelfView(AgentView):
     def post(self, request):
         return HttpResponse(agent_script()[0], content_type="application/octet-stream")
@@ -138,6 +96,8 @@ class CheckinView(AgentView):
     def post(self, request):
         data = read_json(request)
         st, srv = Settings.load(), self.server
+        if self.machine and not srv.machine:  # first contact: from now on the token works only on this machine
+            Server.objects.filter(pk=srv.pk, machine="").update(machine=self.machine)
         self.seen(agent_version=str(data.get("version", ""))[:20], allow_updates=bool(data.get("allow_updates", True)),
                   allow_self_update=bool(data.get("allow_self_update", False)), ip=client_ip(request))
         # sent / running are offered again until the result is here; the agent never runs the same job twice
@@ -150,6 +110,7 @@ class CheckinView(AgentView):
         return JsonResponse({
             "interval": st.interval,
             "inventory": age is None or age >= st.inventory_minutes,
+            "token": srv.next_key or None,  # a new token made in NetBox: the agent saves it and uses it
             "job": {"id": job.pk, "action": job.action, "packages": job.packages,
                     **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None,
         })

@@ -1,12 +1,8 @@
 {% extends 'netbox_linux_agent/base.html' %}
 {% load linux_agent %}
 {% block title %}{% t "Linux servery" "Linux servers" %}{% endblock %}
-{% block control-buttons %}{% if perms.netbox_linux_agent.add_server %}<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:install' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať server" "Add server" %}</a>{% endif %}{% endblock %}
+{% block control-buttons %}{% if perms.netbox_linux_agent.add_server %}<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:server_add' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať server" "Add server" %}</a>{% endif %}{% endblock %}
 {% block content %}
-{% if waiting %}<div class="card mb-3"><h2 class="card-header"><span class="badge text-bg-orange me-2">{{ waiting|length }}</span> {% t "Čakajú na potvrdenie" "Waiting for approval" %}</h2>
-<div class="table-responsive"><table class="table card-table"><thead><tr><th>{% t "Server" "Server" %}</th><th>{% t "Systém" "System" %}</th><th>IP</th><th>{% t "Kontrolný kód" "Check code" %}</th><th>{% t "Posledný kontakt" "Last contact" %}</th><th></th></tr></thead><tbody>
-{% for s in waiting %}<tr><td><strong>{{ s.name }}</strong></td><td>{{ s.system.os }}</td><td>{{ s.ip }}</td><td><code>{{ s.code }}</code></td><td>{{ s.last_seen|ago }}</td><td>{% if perms.netbox_linux_agent.change_server %}<form method="post" class="btn-list" action="{% url 'plugins:netbox_linux_agent:server_approve' s.pk %}">{% csrf_token %}<button class="btn btn-success" name="do" value="approve">{% t "Potvrdiť" "Approve" %}</button>{% with s.same_host as old %}{% if old %}<button class="btn btn-warning" name="do" value="replace" onclick="return confirm(this.dataset.q)" data-q="{% t 'Je to ten istý server po preinštalovaní? Starý kľúč prestane platiť.' 'Is it the same server reinstalled? The old key stops working.' %}">{% t "Nahradiť" "Replace" %} {{ old.name }}</button>{% endif %}{% endwith %}<button class="btn" name="do" value="reject">{% t "Odmietnuť" "Reject" %}</button></form>{% endif %}</td></tr>{% endfor %}
-</tbody></table></div><div class="card-footer text-secondary">{% t "Kontrolný kód porovnaj s tým, ktorý vypísala inštalácia (alebo netbox-linux-agent --code)." "Compare the check code with the one printed by the installation (or netbox-linux-agent --code)." %}</div></div>{% endif %}
 <div class="mb-3 d-flex gap-4 flex-wrap">
   <span>{% t "Aktualizácie" "Updates" %}: <strong>{{ n_updates }}</strong></span>
   <span>{% t "Bezpečnostné" "Security" %}: <strong{% if n_security %} class="text-red"{% endif %}>{{ n_security }}</strong></span>
@@ -33,6 +29,4 @@
 <button class="btn btn-danger" name="action" value="update_all" onclick="return confirm(this.dataset.q)" data-q="{% t 'Aktualizovať všetko na označených serveroch?' 'Update everything on the ticked servers?' %}">{% t "Označené: aktualizovať všetko" "Ticked: update everything" %}</button>
 {% if n_old %}<button class="btn btn-primary" name="action" value="update_agent">{% t "Označené: aktualizovať agenta na" "Ticked: update the agent to" %} {{ version }}</button>{% endif %}
 </div>{% endif %}</form>
-{% if rejected %}<details class="mt-4"><summary>{% t "Odmietnuté" "Rejected" %} ({{ rejected|length }})</summary><table class="table">
-{% for s in rejected %}<tr><td>{{ s.name }}</td><td>{{ s.ip }}</td><td><code>{{ s.code }}</code></td><td class="btn-list">{% if perms.netbox_linux_agent.change_server %}<form method="post" action="{% url 'plugins:netbox_linux_agent:server_approve' s.pk %}">{% csrf_token %}<button class="btn btn-sm" name="do" value="approve">{% t "Predsa potvrdiť" "Approve after all" %}</button></form>{% endif %}{% if perms.netbox_linux_agent.delete_server %}<form method="post" action="{% url 'plugins:netbox_linux_agent:server_delete' s.pk %}">{% csrf_token %}<button class="btn btn-sm">{% t "Zmazať" "Delete" %}</button></form>{% endif %}</td></tr>{% endfor %}</table></details>{% endif %}
 {% endblock %}
