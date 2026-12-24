@@ -185,6 +185,17 @@ class RunView(PluginView):
             if not packages:
                 messages.warning(request, t("Nie je vybraný žiadny balíček.", "No package is selected."))
                 return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
+        if action in ("dist_check", "dist_upgrade") and (srv.system.get("manager") != "apt" or srv.agent_old):
+            raise Http404
+        if action == "reboot" and (not srv.reboot_required or srv.agent_old):
+            messages.error(request, t("Tento server reštart nepotrebuje.", "This server does not need a reboot."))
+            return redirect(srv.get_absolute_url())
+        if action == "dist_upgrade":  # only what the admin saw in the check: the list comes from the database, not from the form
+            check = srv.jobs.filter(action__in=("dist_check", "dist_upgrade")).order_by("-pk").first()
+            if check is None or check.action != "dist_check" or check.status != "ok" or str(check.pk) != request.POST.get("check"):
+                messages.error(request, t("Najprv spusti novú kontrolu dist-upgrade.", "Run a new dist-upgrade check first."))
+                return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
+            packages = check.packages
         job, why = queue(srv, action, packages, request.user)
         if job is None:
             messages.error(request, why)

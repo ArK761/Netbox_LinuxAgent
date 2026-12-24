@@ -99,6 +99,8 @@ class Server(models.Model):
                 cls.objects.filter(pk=srv.pk, next_key=key).update(key_hash=srv.key_hash, next_key="")
         return srv
 
+    agent_available = __version__
+
     @property
     def agent_old(self):
         return bool(self.agent_version) and self.agent_version != __version__
@@ -140,7 +142,7 @@ class Package(models.Model):
 
 class Job(models.Model):
     # THE ONLY actions; the agent has the same list (tests compare them)
-    ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent")
+    ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot")
     ACTIVE = ("queued", "sent", "running")
 
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="jobs")

@@ -8,6 +8,8 @@ from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from ipam.models import IPAddress
+from virtualization.models import VirtualMachine, VMInterface
 
 from .models import Job, Server, Settings, hash_key
 from .services import clean_inventory
@@ -45,6 +47,74 @@ class Base(TestCase):
 
 
 class AgentAPI(Base):
+    def test_dist_upgrade(self):
+        run = reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk])
+        updates = reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "updates"])
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(run, {"action": "dist_check"}).status_code, 404)  # not known to be apt
+        self.agent("inventory/", {**INV, "system": {**INV["system"], "manager": "apt"}})
+        self.agent("checkin/", {"version": __version__})
+        self.assertContains(self.client.get(updates), "dist_check")
+        self.client.post(run, {"action": "dist_upgrade"})
+        self.assertFalse(Job.objects.exists())  # never without a check
+        self.client.post(run, {"action": "dist_check"})
+        pk = self.agent("checkin/", {"version": __version__})["job"]["id"]
+        self.client.post(run, {"action": "dist_upgrade", "check": pk})
+        self.assertEqual(Job.objects.count(), 1)  # the check is not finished
+        self.agent(f"job/{pk}/", {"status": "ok", "output": "REMOVING (1): old<b>", "removes": ["old<b>"]})
+        page = self.client.get(reverse("plugins:netbox_linux_agent:job", args=[pk]))
+        self.assertContains(page, 'value="dist_upgrade"')
+        self.assertNotContains(page, "old<b>")
+        self.client.post(run, {"action": "dist_upgrade", "check": pk, "package": ["bash"]})
+        job = self.agent("checkin/", {"version": __version__})["job"]
+        self.assertEqual((job["action"], job["packages"]), ("dist_upgrade", ["old<b>"]))
+        self.agent(f"job/{job['id']}/", {"status": "ok", "removes": ["x"]})
+        self.assertEqual(Job.objects.get(pk=job["id"]).packages, ["old<b>"])
+        self.client.post(run, {"action": "dist_upgrade", "check": pk})
+        self.assertEqual(Job.objects.count(), 2)  # one check = one run
+
+    def test_reboot_only_when_needed(self):
+        run = reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk])
+        self.client.force_login(self.admin)
+        self.agent("checkin/", {"version": __version__})
+        self.agent("inventory/", {**INV, "reboot_required": False})
+        self.assertNotContains(self.client.get(self.srv.get_absolute_url()), 'value="reboot"')
+        self.client.post(run, {"action": "reboot"})
+        self.assertFalse(Job.objects.exists())
+        self.agent("inventory/", INV)
+        self.assertContains(self.client.get(self.srv.get_absolute_url()), 'value="reboot"')
+        self.client.post(run, {"action": "reboot"})
+        self.assertEqual(self.agent("checkin/", {"version": __version__})["job"]["action"], "reboot")
+
+    def test_link_to_netbox(self):
+        self.agent("inventory/", INV)
+        self.srv.refresh_from_db()
+        self.assertIsNone(self.srv.virtual_machine)  # nothing in NetBox
+        site = Site.objects.create(name="ls", slug="ls")
+        other = VirtualMachine.objects.create(name="other", site=site)
+        port = VMInterface.objects.create(virtual_machine=other, name="eth0")
+        IPAddress.objects.create(address="192.0.2.1/24", assigned_object=port)
+        self.agent("inventory/", INV)
+        self.srv.refresh_from_db()
+        self.assertEqual(self.srv.virtual_machine, other)  # by its IP
+        vm = VirtualMachine.objects.create(name="WEB1.example.org", site=site)
+        self.agent("inventory/", INV)
+        self.srv.refresh_from_db()
+        self.assertEqual(self.srv.virtual_machine, other)  # a link is never changed
+        Server.objects.filter(pk=self.srv.pk).update(virtual_machine=None)
+        self.agent("inventory/", INV)
+        self.srv.refresh_from_db()
+        self.assertEqual(self.srv.virtual_machine, vm)  # the name goes first
+        two, key = self.make("two")
+        self.agent("inventory/", INV, key=key)
+        two.refresh_from_db()
+        self.assertIsNone(two.virtual_machine)  # taken already
+        VirtualMachine.objects.create(name="web1", site=site)
+        Server.objects.filter(pk=self.srv.pk).update(virtual_machine=None)
+        self.agent("inventory/", INV)
+        self.srv.refresh_from_db()
+        self.assertIsNone(self.srv.virtual_machine)  # two with the same name: no guess
+
     def test_key(self):
         self.agent("checkin/", {}, key="bad", status=403)
         self.assertEqual(self.client.post(API + "checkin/").status_code, 403)
@@ -114,13 +184,13 @@ class AgentAPI(Base):
         self.agent("checkin/", {"version": "0.1.9", "allow_self_update": True})
         self.client.post(run, {"action": "update_agent"})
         job = self.agent("checkin/", {"allow_self_update": True})["job"]
-        r = self.client.post(API + "self/", headers={"X-Agent-Key": self.key})
+        r = self.client.post(API + "self/", headers={"Authorization": "Token " + self.key})
         self.assertEqual(hashlib.sha256(r.content).hexdigest(), job["sha256"])
 
     def test_bad_data(self):
         for body in (b"x", b"[]", gzip.compress(b"0" * (31 * 1024 * 1024))):
             r = self.client.post(API + "inventory/", body, content_type="application/json",
-                                 headers={"X-Agent-Key": self.key, **({"Content-Encoding": "gzip"} if len(body) > 5 else {})})
+                                 headers={"Authorization": "Token " + self.key, **({"Content-Encoding": "gzip"} if len(body) > 5 else {})})
             self.assertEqual(r.status_code, 400)
         self.agent("inventory/", {"system": 1, "packages": [1, {}], "users": [{"level": []}], "software": {}, "ports": None})
         clean_inventory({"users": [{"uid": 1e400, "groups": "x"}], "system": {"disks": [{"pct": "a"}]}})

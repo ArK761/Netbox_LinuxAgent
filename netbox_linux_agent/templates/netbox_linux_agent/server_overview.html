@@ -17,6 +17,6 @@
 <tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie" "Updates" %}</th><td>{% include 'netbox_linux_agent/_updates.html' %}</td></tr>
-<tr><th>NetBox</th><td>{% if server.device %}<a href="{{ server.device.get_absolute_url }}">{{ server.device }}</a>{% elif server.virtual_machine %}<a href="{{ server.virtual_machine.get_absolute_url }}">{{ server.virtual_machine }}</a>{% else %}{% t "neprepojené so zariadením" "not linked to a device" %}{% endif %}</td></tr>
-</table>{% if server.agent_old and server.allow_self_update and perms.netbox_linux_agent.add_job %}<div class="card-footer"><form method="post" action="{% url 'plugins:netbox_linux_agent:server_run' server.pk %}">{% csrf_token %}<button class="btn btn-primary" name="action" value="update_agent"{% if job %} disabled{% endif %}>{% t "Aktualizovať agenta" "Update the agent" %}</button></form></div>{% endif %}</div></div></div>
+<tr><th>{% t "Stroj v NetBoxe" "Machine in NetBox" %}</th><td>{% if server.device %}<a href="{{ server.device.get_absolute_url }}">{{ server.device }}</a>{% elif server.virtual_machine %}<a href="{{ server.virtual_machine.get_absolute_url }}">{{ server.virtual_machine }}</a>{% else %}{% t "v Devices ani Virtual Machines sa nenašiel" "not found in Devices or Virtual Machines" %}{% endif %}</td></tr>
+</table></div></div></div>
 {% endblock %}

@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.1" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.2" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.1
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.2
 ```
 
 ## 2. Agent (každý Linux server)
@@ -44,7 +44,7 @@ Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set AL
 - Pozná len 5 akcií: načítať údaje, aktualizovať všetko, bezpečnostné, vybrané, aktualizovať agenta. Vlastné príkazy z NetBoxu poslať nejde.
 - Nový agent sa nasadí, len ak sedí jeho SHA-256 a otestuje si spojenie s NetBoxom, inak ostáva starý. **Kto ovládne NetBox server, môže takto podvrhnúť agenta.** Na citlivých serveroch to vypni: `netbox-linux-agent --set ALLOW_SELF_UPDATE no`.
 - **Každý server má vlastný token.** Pri prvom pripojení sa naviaže na daný stroj, skopírovaný inde nefunguje. Keď sa začne používať, NetBox si nechá iba jeho odtlačok.
-- **Agent nemaže adresáre ani súbory servera** (žiadne `rm`, `rmtree`), stráži to test. Apt beží s `--no-remove`: aktualizácia, ktorá by chcela nejaký balíček odstrániť, sa zastaví.
+- **Agent nemaže adresáre ani súbory servera** (žiadne `rm`, `rmtree`), stráži to test. Apt beží s `--no-remove`: aktualizácia, ktorá by chcela nejaký balíček odstrániť, sa zastaví. Jediná výnimka je **dist-upgrade**: ukáže, čo sa odstráni, a smie odstrániť iba to, čo si potvrdil.
 - Hashe hesiel ani samotné SSH kľúče sa neposielajú.
 - **Kto má v NetBoxe právo `add_job`, môže aktualizovať servery. Právo `view_server` ukáže používateľov a ich práva.** Prideľuj ich s rozumom.
 - Pri aktualizácii ostávajú upravené konfiguračné súbory zachované (`--force-confold`). Server sa nikdy sám nereštartuje.

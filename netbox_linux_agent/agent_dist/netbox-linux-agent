@@ -6,6 +6,7 @@ NetBox can ask only for the ACTIONS below; package names are accepted only from 
 Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).
 """
 import argparse
+import fcntl
 import glob
 import gzip
 import grp
@@ -28,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
@@ -39,7 +40,7 @@ DEFAULTS = {
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
-ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent")
+ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -233,7 +234,39 @@ def reboot_required():
         return True
     if manager() == "dnf" and have("needs-restarting"):
         return run(["needs-restarting", "-r"])[0] == 1
+    return manager() == "apt" and newer_kernel(os.uname().release, [os.path.basename(p)[8:] for p in glob.glob("/boot/vmlinuz-*")])
+
+
+def newer_kernel(running, installed):
+    """Is a newer kernel of the same kind installed than the running one? (Debian itself does not say it)"""
+    kind = re.compile(r"^(\d[^-]*(?:-\d+)*)-([a-z].*)$")
+    now = kind.match(running)
+    if not now or running not in installed:  # a container or a kernel from elsewhere
+        return False
+    others = [m.group(1) for m in map(kind.match, installed) if m and m.group(2) == now.group(2)]
+    return any(run(["dpkg", "--compare-versions", v, "gt", now.group(1)])[0] == 0 for v in others)
+
+
+def apt_busy():
+    """Does somebody install packages just now?"""
+    try:
+        with open("/var/lib/dpkg/lock-frontend", "a") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
     return False
+
+
+def reboot():
+    """Only when the system really needs it, whatever NetBox says; one minute later, so the result gets to NetBox."""
+    if not reboot_required():
+        return "failed", "this server does not need a reboot, nothing done"
+    if manager() == "apt" and apt_busy():
+        return "failed", "packages are being installed just now, nothing done"
+    code = run(["shutdown", "-r", "+1", "Reboot requested in NetBox"])[0]
+    return ("ok", "the server reboots in one minute") if code == 0 else ("failed", "shutdown failed, exit code %s" % code)
 
 
 # ---------------------------------------------------------------- system
@@ -538,6 +571,31 @@ def job_command(action, names, pkgs):
     return ["dnf", "-y", "upgrade"] + sorted(pick)
 
 
+def dist_plan():
+    """What apt-get dist-upgrade would do, nothing is changed: (packages to remove, readable text)."""
+    code, out = run(["apt-get", "-s", "dist-upgrade"], timeout=300)[:2]
+    if code:
+        raise RuntimeError("apt-get -s dist-upgrade failed, nothing changed")
+    removes, installs, upgrades = [], [], []
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) > 1 and p[0] == "Remv":
+            removes.append(p[1])
+        elif len(p) > 1 and p[0] == "Inst":
+            (upgrades if len(p) > 2 and p[2].startswith("[") else installs).append(p[1])
+    if not removes + installs + upgrades:
+        return [], "nothing to update"
+    return sorted(removes), "\n\n".join("%s (%d): %s" % (title, len(names), " ".join(sorted(names)) or "-") for title, names in (
+        ("REMOVING", removes), ("INSTALLING", installs), ("UPGRADING", upgrades)))
+
+
+def dist_command(plan, approved):
+    """Packages may be removed only when the admin saw and approved exactly these; None = the plan is different now."""
+    if not set(plan) <= set(approved):
+        return None
+    return ["apt-get"] + (APT_OPTS if not plan else [o for o in APT_OPTS if o != "--no-remove"]) + ["dist-upgrade"]
+
+
 def run_job_command(cmd, progress):
     """Run the package manager; progress(output so far) every 10 s, so NetBox sees the server is alive."""
     path = os.path.join(STATE_DIR, "job.out")
@@ -617,19 +675,24 @@ class Agent:
             saved = {"id": job["id"]}
             self.save(path, saved)
             log("job %s: %s %s" % (job["id"], job["action"], " ".join(job.get("packages", []))))
+            self.removes = []
             saved["status"], saved["output"] = self.execute(job)
+            saved["removes"] = self.removes
             self.save(path, saved)
             log("job %s: %s" % (job["id"], saved["status"]))
         elif "status" not in saved:
             saved.update(status="failed", output=tail_or_empty(os.path.join(STATE_DIR, "job.out")) + "\nagent was restarted while the job was running, check the server")
             self.save(path, saved)
-        self.post("job/%d/" % job["id"], {"status": saved["status"], "output": saved["output"]})
+        self.post("job/%d/" % job["id"], {"status": saved["status"], "output": saved["output"],
+                                             **({"removes": saved["removes"]} if saved.get("removes") else {})})
         if self.restart:  # the result is delivered: go on as the new version
             log("starting the new version")
             sys.stdout.flush()
             os.execv(sys.executable, [sys.executable] + sys.argv)
 
     restart = False
+    fresh = False  # send everything at the first contact after the start (the server may have been rebooted by hand)
+    removes = []  # what dist-upgrade would remove, for the approval in NetBox
 
     def self_update(self, want):
         """Replace this file by the version bundled in the plugin. It is installed only when the new one can talk to NetBox."""
@@ -683,8 +746,24 @@ class Agent:
                 return self.self_update(job.get("sha256"))
             if not yes(self.conf["ALLOW_UPDATES"]):
                 return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
+            if job["action"] == "reboot":
+                result = reboot()
+                if result[0] == "failed":
+                    self.send_inventory()  # rebooted by hand meanwhile: NetBox stops offering it
+                return result
             err = refresh_metadata(force=True)
-            cmd = job_command(job["action"], job.get("packages", []), packages())
+            if job["action"] in ("dist_check", "dist_upgrade"):
+                if manager() != "apt":
+                    return "failed", "dist-upgrade is only for Debian and Ubuntu"
+                plan, text = dist_plan()
+                if job["action"] == "dist_check":
+                    self.removes = plan
+                    return "ok", text + ("\n\nWARNING, repositories: %s" % err if err else "")
+                cmd = [] if text == "nothing to update" else dist_command(plan, job.get("packages", []))
+                if cmd is None:
+                    return "failed", "something else would be removed now than you approved, nothing changed. Check it again.\n\n" + text
+            else:
+                cmd = job_command(job["action"], job.get("packages", []), packages())
             if not cmd:
                 return "ok", "nothing to update"
             code, out = run_job_command(cmd, progress)
@@ -708,8 +787,9 @@ class Agent:
         self.say("")
         if ans.get("token"):
             self.take_token(ans["token"])
-        if ans.get("inventory"):
+        if ans.get("inventory") or self.fresh:
             self.send_inventory()
+            self.fresh = False
         if ans.get("job"):
             self.handle(ans["job"])
             return 1  # maybe another job waits
@@ -780,7 +860,7 @@ def explain(e):
 
 def daemon(agent):
     log("netbox-linux-agent %s, NetBox %s" % (VERSION, agent.url))
-    down = ""
+    down, agent.fresh = "", True
     while True:
         try:
             wait = agent.contact()

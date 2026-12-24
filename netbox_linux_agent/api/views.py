@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from django.contrib.auth.decorators import login_not_required
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -15,7 +15,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from ..models import Job, Package, Server, Settings, hash_key
-from ..services import clean_inventory
+from ..services import clean_inventory, link_to_netbox
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
@@ -165,6 +165,12 @@ class InventoryView(AgentView):
             Package.objects.bulk_create([Package(server=self.server, **p) for p in packages], batch_size=1000)
             self.seen(last_inventory=timezone.now(), n_packages=len(packages), n_updates=sum(1 for p in packages if p["new_version"]),
                       n_security=sum(1 for p in packages if p["security"]), **fields)
+        try:
+            with transaction.atomic():
+                self.server.refresh_from_db()
+                link_to_netbox(self.server)
+        except IntegrityError:  # two servers with the same name at the same moment
+            pass
         return JsonResponse({})
 
 
@@ -178,6 +184,10 @@ class JobView(AgentView):
         fields = {"status": status, "output": str(data.get("output", "")).replace("\x00", "")[-MAX_OUTPUT:]}
         if status != "running":
             fields["finished"] = timezone.now()
+        removes = data.get("removes")
+        if status == "ok" and isinstance(removes, list):
+            check = self.server.jobs.filter(pk=pk, action="dist_check", status__in=("sent", "running"))
+            check.update(packages=[str(x)[:200] for x in removes[:2000]])
         # only an active job of this very server; a finished one never changes
         n = self.server.jobs.filter(pk=pk, status__in=("sent", "running")).update(**fields)
         return JsonResponse({"saved": bool(n)})

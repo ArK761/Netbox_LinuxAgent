@@ -165,6 +165,36 @@ class Safety(unittest.TestCase):
             for action in ("update_all", "update_security", "update_packages"):
                 self.assertIn("--no-remove", nla.job_command(action, ["jq"], [pkg("jq", security=True)]))
 
+    def test_dist_upgrade_removes_only_approved(self):
+        sim = "Remv old [1]\nInst jq [1] (2 Debian [amd64])\nInst linux-image-9 (9 Debian [amd64])\nConf jq (2 Debian [amd64])\n"
+        with mock.patch.object(nla, "run", return_value=(0, sim)) as r:
+            plan, text = nla.dist_plan()
+        self.assertIn("-s", r.call_args[0][0])
+        self.assertEqual(plan, ["old"])
+        self.assertIn("INSTALLING (1): linux-image-9", text)
+        self.assertIsNone(nla.dist_command(plan, []))
+        self.assertIsNone(nla.dist_command(["old", "dhcp"], ["old"]))
+        self.assertNotIn("--no-remove", nla.dist_command(plan, ["old"]))
+        self.assertIn("--no-remove", nla.dist_command([], ["old"]))
+
+    def test_reboot_only_when_needed(self):
+        with mock.patch.object(nla, "run", return_value=(0, "")) as r, mock.patch.object(nla, "apt_busy", return_value=False):
+            with mock.patch.object(nla, "reboot_required", return_value=False):
+                self.assertEqual(nla.reboot()[0], "failed")
+            r.assert_not_called()
+            with mock.patch.object(nla, "reboot_required", return_value=True):
+                self.assertEqual(nla.reboot()[0], "ok")
+            self.assertEqual(r.call_args[0][0][:3], ["shutdown", "-r", "+1"])
+
+    @unittest.skipUnless(nla.have("dpkg"), "needs dpkg")
+    def test_newer_kernel(self):
+        a, b = "6.12.121+deb13-amd64", "6.12.122+deb13-amd64"
+        self.assertTrue(nla.newer_kernel(a, [a, b]))
+        self.assertFalse(nla.newer_kernel(b, [a, b]))  # rebooted, also by hand
+        self.assertFalse(nla.newer_kernel(a, [a, "6.12.122+deb13-cloud-amd64"]))
+        self.assertTrue(nla.newer_kernel("6.8.0-9-generic", ["6.8.0-9-generic", "6.8.0-50-generic"]))
+        self.assertFalse(nla.newer_kernel(a, []))
+
 
 class SameAsPlugin(unittest.TestCase):
     def test_actions_and_version(self):

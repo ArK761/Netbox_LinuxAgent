@@ -1,4 +1,5 @@
 """Agent data -> database: only known fields, right types, limited lengths."""
+import ipaddress
 
 
 def _s(value, n=200):
@@ -52,3 +53,50 @@ def clean_inventory(data):
         "repo_error": _s(data.get("repo_error"), 1000),
     }
     return fields, packages
+
+
+def find_in_netbox(server):
+    """The NetBox device or virtual machine of this server: the same name, else the same IP address. Only one clear match counts."""
+    from dcim.models import Device, Interface
+    from django.db.models import Q
+    from ipam.models import IPAddress
+    from virtualization.models import VirtualMachine, VMInterface
+
+    host = server.system.get("hostname", "")
+    if host:
+        short = host.split(".")[0]
+        q = Q(name__iexact=host) | Q(name__iexact=short) | Q(name__istartswith=short + ".")
+        found = [*Device.objects.filter(q)[:2], *VirtualMachine.objects.filter(q)[:2]]
+        if len(found) > 1:
+            return None
+        if found:
+            return found[0]
+    q = Q()
+    for line in server.system.get("ips", []):
+        try:
+            q |= Q(address__net_host=str(ipaddress.ip_interface(line.split()[-1]).ip))
+        except (ValueError, IndexError):
+            pass
+    if not q:
+        return None
+    found = set()
+    for ip in IPAddress.objects.filter(q)[:50]:
+        port = ip.assigned_object
+        if isinstance(port, Interface):
+            found.add(port.device)
+        elif isinstance(port, VMInterface):
+            found.add(port.virtual_machine)
+    return found.pop() if len(found) == 1 else None
+
+
+def link_to_netbox(server):
+    """Fills an empty link only, a link chosen by hand is never changed."""
+    if server.device_id or server.virtual_machine_id:
+        return
+    obj = find_in_netbox(server)
+    if obj is None:
+        return
+    field = "device" if obj._meta.model_name == "device" else "virtual_machine"
+    if not type(server).objects.filter(**{field: obj}).exists():
+        setattr(server, field, obj)
+        server.save(update_fields=[field])
