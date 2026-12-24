@@ -1,0 +1,19 @@
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("servers/", views.ServersView.as_view(), name="servers"),
+    path("servers/add/", views.ServerEditView.as_view(), name="server_add"),
+    path("servers/<int:pk>/", views.ServerView.as_view(), name="server"),
+    path("servers/<int:pk>/edit/", views.ServerEditView.as_view(), name="server_edit"),
+    path("servers/<int:pk>/delete/", views.ServerDeleteView.as_view(), name="server_delete"),
+    path("servers/<int:pk>/key/", views.ServerKeyView.as_view(), name="server_key"),
+    path("servers/<int:pk>/run/", views.RunView.as_view(), name="server_run"),
+    path("servers/<int:pk>/<slug:tab>/", views.ServerView.as_view(), name="server_tab"),
+    path("packages/", views.PackagesView.as_view(), name="packages"),
+    path("jobs/", views.JobsView.as_view(), name="jobs"),
+    path("jobs/<int:pk>/", views.JobView.as_view(), name="job"),
+    path("jobs/<int:pk>/cancel/", views.JobCancelView.as_view(), name="job_cancel"),
+    path("settings/", views.SettingsView.as_view(), name="settings"),
+]

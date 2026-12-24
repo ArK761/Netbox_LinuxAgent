@@ -1,0 +1,23 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{{ server.name }}{% endblock %}
+{% block subtitle %}<div class="text-secondary">{% online server %} {{ server.system.os }}{% if server.last_inventory %} · {% t "údaje" "data" %} {{ server.last_inventory|ago }}{% endif %}</div>{% endblock %}
+{% block control-buttons %}
+{% if perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:server_run' server.pk %}">{% csrf_token %}<button class="btn" name="action" value="refresh"{% if job %} disabled{% endif %}><i class="mdi mdi-refresh"></i> {% t "Načítať znova" "Refresh" %}</button></form>{% endif %}
+{% if perms.netbox_linux_agent.change_server %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:server_edit' server.pk %}">{% t "Upraviť" "Edit" %}</a>{% endif %}
+{% if perms.netbox_linux_agent.delete_server %}<form method="post" action="{% url 'plugins:netbox_linux_agent:server_delete' server.pk %}">{% csrf_token %}<button class="btn btn-danger" onclick="return confirm(this.dataset.q)" data-q="{% t 'Zmazať server aj s jeho úlohami z NetBoxu?' 'Delete the server and its jobs from NetBox?' %}">{% t "Zmazať" "Delete" %}</button></form>{% endif %}
+{% endblock %}
+{% block tabs %}<ul class="nav nav-tabs">
+<li class="nav-item"><a class="nav-link{% if tab == 'overview' %} active{% endif %}" href="{{ server.get_absolute_url }}">{% t "Prehľad" "Overview" %}</a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'updates' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'updates' %}">{% t "Aktualizácie" "Updates" %} <span class="badge text-bg-{% if server.n_security %}red{% elif server.n_updates %}yellow{% else %}secondary{% endif %}">{{ server.n_updates }}</span></a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'packages' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'packages' %}">{% t "Balíčky" "Packages" %} <span class="badge text-bg-secondary">{{ server.n_packages }}</span></a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'software' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'software' %}">{% t "Softvér mimo balíčkov" "Software outside packages" %} <span class="badge text-bg-secondary">{{ server.software|length }}</span></a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'users' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'users' %}">{% t "Používatelia" "Users" %} <span class="badge text-bg-secondary">{{ server.people|length }}</span></a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'services' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'services' %}">{% t "Služby a porty" "Services and ports" %}</a></li>
+<li class="nav-item"><a class="nav-link{% if tab == 'jobs' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'jobs' %}">{% t "Úlohy" "Jobs" %}</a></li>
+</ul>{% endblock %}
+{% block content %}
+{% if job %}<div class="alert alert-info">{{ job.action|action }}: {{ job.status|status }} <a href="{% url 'plugins:netbox_linux_agent:job' job.pk %}">{% t "Zobraziť" "Show" %}</a></div>{% endif %}
+{% if server.repo_error %}<div class="alert alert-warning"><div><strong>{% t "Repozitáre balíčkov hlásia chybu, zoznam aktualizácií nemusí byť úplný:" "The package repositories report an error, the list of updates may be incomplete:" %}</strong><pre class="mb-0">{{ server.repo_error }}</pre></div></div>{% endif %}
+{% block tab %}{% endblock %}
+{% endblock %}

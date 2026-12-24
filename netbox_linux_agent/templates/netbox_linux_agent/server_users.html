@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}
+{% block tab %}
+<p>{% if all %}<a href="?">{% t "Skryť systémové účty" "Hide system accounts" %}</a>{% else %}<a href="?all=1">{% t "Zobraziť aj systémové účty" "Show system accounts too" %} ({{ server.users|length }})</a>{% endif %}</p>
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Používateľ" "User" %}</th><th>{% t "Práva" "Rights" %}</th><th>{% t "Skupiny" "Groups" %}</th><th>sudo</th><th>{% t "Prihlásenie" "Login" %}</th><th>{% t "Heslo" "Password" %}</th><th>{% t "SSH kľúče" "SSH keys" %}</th></tr></thead><tbody>
+{% for u in rows %}<tr><td><strong>{{ u.name }}</strong> <small class="text-secondary">{{ u.uid }}</small>{% if u.gecos and u.gecos != u.name %}<br><small class="text-secondary">{{ u.gecos }}</small>{% endif %}</td><td>{{ u.level|level }}</td><td>{{ u.groups|join:", " }}</td><td>{% for r in u.sudo %}<code>{{ r }}</code><br>{% empty %}—{% endfor %}</td><td>{% if u.login %}{{ u.shell }}{% else %}<span class="text-secondary">{% t "bez shellu" "no shell" %}</span>{% endif %}{% if u.last_login %}<br><small class="text-secondary">{{ u.last_login|unixtime }}</small>{% endif %}</td><td{% if u.password == 'none' %} class="text-red"{% endif %}>{{ u.password|password }}</td><td>{% for k in u.ssh_keys %}{{ k }}<br>{% empty %}—{% endfor %}</td></tr>
+{% empty %}<tr><td colspan="7" class="text-secondary">{% t "Agent ešte neposlal údaje." "The agent has not sent any data yet." %}</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}

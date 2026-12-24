@@ -1,0 +1,727 @@
+#!/usr/bin/env python3
+"""netbox-linux-agent - inventory and package updates of a Linux server for the NetBox plugin netbox_linux_agent.
+
+Runs as root (systemd). It only connects OUT to NetBox, nothing listens on this server.
+NetBox can ask only for the ACTIONS below; package names are accepted only from the agent's own list of available updates.
+Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).
+"""
+import argparse
+import glob
+import gzip
+import grp
+import json
+import os
+import platform
+import pwd
+import re
+import shutil
+import signal
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+VERSION = "0.1.0"
+CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
+STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
+DEFAULTS = {
+    "NETBOX_URL": "",        # https://<netbox>/api/plugins/linux-agent/agent/
+    "KEY": "",               # key of this server, generated in NetBox
+    "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
+    "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
+    "CA_FILE": "",           # own CA certificate (PEM)
+    "INSECURE": "no",        # yes = do not check the NetBox certificate
+}
+# THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
+ACTIONS = ("refresh", "update_all", "update_security", "update_packages")
+OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
+JOB_TIMEOUT = 2 * 3600
+METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
+ENV = dict(os.environ, LC_ALL="C", LANG="C", DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="l",
+           PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin")
+APT_OPTS = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+            "-o", "DPkg::Lock::Timeout=300"]
+
+
+def log(msg):
+    print(msg, flush=True)  # systemd journal
+
+
+# ---------------------------------------------------------------- config
+
+def load_conf():
+    conf = dict(DEFAULTS)
+    try:
+        with open(CONF_FILE) as f:
+            for line in f:
+                m = re.match(r'^\s*([A-Z_]+)\s*=\s*"?(.*?)"?\s*$', line)
+                if m and m.group(1) in conf:
+                    conf[m.group(1)] = m.group(2)
+    except FileNotFoundError:
+        pass
+    return conf
+
+
+def save_conf(conf):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF_FILE) or ".")  # mkstemp = 0600
+    with os.fdopen(fd, "w") as f:
+        f.write("# netbox-linux-agent (root only: it holds the key). Change: netbox-linux-agent --set NAME value\n")
+        for k in DEFAULTS:
+            f.write('%s="%s"\n' % (k, conf[k]))
+    os.replace(tmp, CONF_FILE)
+
+
+def yes(value):
+    return str(value).lower() in ("yes", "1", "true", "on")
+
+
+# ---------------------------------------------------------------- helpers
+
+def run(cmd, timeout=120):
+    """(exit code, stdout); never raises. No shell, ever."""
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                           env=ENV, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+
+
+def have(cmd):
+    return shutil.which(cmd, path=ENV["PATH"]) is not None
+
+
+def read(path, limit=65536):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(limit)
+    except (OSError, ValueError):
+        return ""
+
+
+# ---------------------------------------------------------------- packages
+
+def manager():
+    if have("apt-get") and have("dpkg-query"):
+        return "apt"
+    if have("dnf") and have("rpm"):
+        return "dnf"
+    return ""
+
+
+def parse_dpkg(out, manual=()):
+    rows = []
+    for line in out.splitlines():
+        p = line.split("\t")
+        if len(p) == 5 and p[0].startswith(("ii", "hi")):
+            rows.append({"name": p[1], "version": p[2], "arch": p[3], "summary": p[4], "manual": p[1] in manual})
+    return rows
+
+
+def parse_rpm(out):
+    rows = []
+    for line in out.splitlines():
+        p = line.split("\t")
+        if len(p) == 4 and p[0] != "gpg-pubkey":
+            ver = p[1][len("(none):"):] if p[1].startswith("(none):") else p[1]
+            rows.append({"name": p[0], "version": ver, "arch": p[2], "summary": p[3], "manual": False})
+    return rows
+
+
+def parse_apt_upgradable(out):
+    """apt list --upgradable -> {(name, arch): (new version, security)}"""
+    res = {}
+    for line in out.splitlines():
+        m = re.match(r"^([^/\s]+)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from: ", line)
+        if m:
+            res[(m.group(1), m.group(4))] = (m.group(3), "-security" in m.group(2))
+    return res
+
+
+def parse_dnf_updates(out, security=""):
+    """dnf check-update -> {(name, arch): (new version, security)}; security = dnf updateinfo list security"""
+    sec = set(re.findall(r"(\S+)\s*$", security, re.M))
+    res = {}
+    for line in out.splitlines():
+        if line.startswith("Obsoleting"):
+            break
+        p = line.split()
+        if len(p) == 3 and "." in p[0] and re.match(r"^[\d:]*\w", p[1]):
+            name, arch = p[0].rsplit(".", 1)
+            res[(name, arch)] = (p[1], "%s-%s.%s" % (name, p[1].split(":", 1)[-1], arch) in sec)
+    return res
+
+
+def refresh_metadata(force=False):
+    """Refresh the repository lists when old. Returns an error text ('' = OK)."""
+    stamp = os.path.join(STATE_DIR, "metadata")
+    try:
+        fresh = 0 <= time.time() - os.path.getmtime(stamp) < METADATA_AGE
+    except OSError:
+        fresh = False
+    if fresh and not force:
+        return read(stamp)
+    cmd = {"apt": ["apt-get", "-q", "-o", "DPkg::Lock::Timeout=120", "update"], "dnf": ["dnf", "-q", "makecache"]}.get(manager())
+    if not cmd:
+        return "no supported package manager (apt, dnf)"
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, timeout=900)
+        text = p.stdout.decode("utf-8", "replace")
+        bad = [x for x in text.splitlines() if x.startswith(("E:", "W: Failed", "Err:", "Error"))]
+        err = "\n".join(bad or text.splitlines()[-3:])[:1000] if p.returncode or bad else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = str(e)[:1000]
+    with open(stamp, "w") as f:
+        f.write(err)
+    return err
+
+
+def packages():
+    """Every installed package; 'new' = version available in the repositories, 'security' = security update."""
+    if manager() == "apt":
+        fmt = "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${binary:Summary}\n"
+        manual = {x.split(":")[0] for x in run(["apt-mark", "showmanual"])[1].split()}
+        rows = parse_dpkg(run(["dpkg-query", "-W", "-f", fmt])[1], manual)
+        updates = parse_apt_upgradable(run(["apt", "list", "--upgradable"])[1])
+    elif manager() == "dnf":
+        rows = parse_rpm(run(["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SUMMARY}\n"])[1])
+        code, out = run(["dnf", "-q", "check-update"], 600)
+        updates = {}
+        if code == 100:
+            sec = run(["dnf", "-q", "updateinfo", "list", "--security"], 600)[1]
+            if not sec.strip():
+                sec = run(["dnf", "-q", "updateinfo", "list", "security"], 600)[1]
+            updates = parse_dnf_updates(out, sec)
+    else:
+        return []
+    seen = set()
+    for r in rows:
+        key = (r["name"], r["arch"])
+        # "all" packages are listed by apt with the native architecture on some releases
+        new = updates.get(key) or (updates.get((r["name"], native_arch())) if r["arch"] == "all" else None)
+        if new and key in seen:
+            new = None  # several installed versions (kernel): one update row is enough
+        seen.add(key)
+        r["new"], r["security"] = new if new else ("", False)
+        r["summary"] = r["summary"][:200]
+    return sorted(rows, key=lambda r: (r["name"], r["arch"]))
+
+
+_arch = []
+
+
+def native_arch():
+    if not _arch:
+        _arch.append(run(["dpkg", "--print-architecture"])[1].strip())
+    return _arch[0]
+
+
+def reboot_required():
+    if os.path.exists("/run/reboot-required") or os.path.exists("/var/run/reboot-required"):
+        return True
+    if manager() == "dnf" and have("needs-restarting"):
+        return run(["needs-restarting", "-r"])[0] == 1
+    return False
+
+
+# ---------------------------------------------------------------- system
+
+def os_release():
+    data = {}
+    for line in (read("/etc/os-release") or read("/usr/lib/os-release")).splitlines():
+        k, _, v = line.partition("=")
+        data[k] = v.strip().strip("\"'")
+    return data
+
+
+def system():
+    osr = os_release()
+    mem = dict(re.findall(r"^(\w+):\s+(\d+)", read("/proc/meminfo"), re.M))
+    disks = []
+    seen = set()
+    for line in read("/proc/mounts").splitlines():
+        p = line.split()
+        if len(p) < 3 or not p[0].startswith("/dev/") or p[0].startswith("/dev/loop") or p[0] in seen:
+            continue
+        mnt = p[1].replace("\\040", " ")
+        if not os.path.isdir(mnt):
+            continue  # a single file bind-mounted (containers)
+        seen.add(p[0])
+        try:
+            s = os.statvfs(mnt)
+        except OSError:
+            continue
+        if s.f_flag & os.ST_RDONLY:
+            continue  # images (snap, squashfs, cdrom) are always full
+        total, used = s.f_blocks * s.f_frsize, (s.f_blocks - s.f_bfree) * s.f_frsize
+        if total:
+            disks.append({"mount": mnt, "total": total, "pct": round(100 * used / (used + s.f_bavail * s.f_frsize or 1))})
+    up = read("/proc/uptime").split()
+    ips = re.findall(r"^\d+:\s+(\S+)\s+inet6?\s+(\S+)", run(["ip", "-o", "addr", "show", "scope", "global"])[1], re.M)
+    return {
+        "hostname": socket.gethostname(), "os": osr.get("PRETTY_NAME", ""), "os_id": osr.get("ID", ""),
+        "os_version": osr.get("VERSION_ID", ""), "kernel": platform.release(), "arch": platform.machine(),
+        "cpus": os.cpu_count() or 0, "mem_total": int(mem.get("MemTotal", 0)) * 1024,
+        "mem_available": int(mem.get("MemAvailable", 0)) * 1024, "disks": disks,
+        "uptime": int(float(up[0])) if up else 0, "ips": ["%s %s" % x for x in ips][:50], "manager": manager(),
+    }
+
+
+# ---------------------------------------------------------------- software outside packages
+
+VERSION_FILES = (  # (file, regex); the first match wins
+    ("release.yaml", r'^version:\s*["\']?([^"\'\s]+)'),
+    ("netbox/release.yaml", r'^version:\s*["\']?([^"\'\s]+)'),       # /opt/netbox
+    ("package.json", r'"version"\s*:\s*"([^"]+)"'),
+    ("pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
+    ("product-info.json", r'"version"\s*:\s*"([^"]+)"'),
+    ("version.php", r"\$OC_VersionString\s*=\s*'([^']+)'"),          # Nextcloud
+    ("wp-includes/version.php", r"\$wp_version\s*=\s*'([^']+)'"),    # WordPress
+    ("VERSION", r"^v?(\d[\w.+-]*)\s*$"),
+    ("version", r"^v?(\d[\w.+-]*)\s*$"),
+    ("version.txt", r"^v?(\d[\w.+-]*)\s*$"),
+    ("RELEASE", r"^v?(\d[\w.+-]*)\s*$"),
+)
+
+
+def dir_version(path):
+    for name, rx in VERSION_FILES:
+        f = os.path.join(path, name)
+        if os.path.isfile(f):
+            m = re.search(rx, read(f), re.M)
+            if m:
+                return m.group(1)[:60]
+    m = re.search(r"[-_]v?(\d+(?:\.\d+)+[\w.+-]*)$", os.path.basename(os.path.realpath(path)))  # app-1.2.3 / symlink to it
+    if m:
+        return m.group(1)
+    head = read(os.path.join(path, ".git", "HEAD")).strip()
+    if head:
+        return "git " + (head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else head[:10])
+    return ""
+
+
+def owner_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def package_of(path):
+    if manager() == "apt":
+        out = run(["dpkg", "-S", path])[1]
+        return out.split(":")[0].strip() if out else ""
+    if manager() == "dnf":
+        code, out = run(["rpm", "-qf", "--qf", "%{NAME}\n", path])
+        return out.split("\n")[0] if code == 0 else ""
+    return ""
+
+
+def software():
+    rows = []
+
+    def add(kind, name, version="", path="", owner="", info=""):
+        rows.append({"kind": kind, "name": name[:200], "version": version[:100], "path": path[:300], "owner": owner[:100], "info": info[:300]})
+
+    for base in ("/opt", "/srv", "/var/www", "/usr/local"):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in names[:200]:
+            p = os.path.join(base, n)
+            if n.startswith(".") or not os.path.isdir(p):
+                continue
+            if base == "/usr/local" and n in ("bin", "sbin", "lib", "lib64", "libexec", "share", "man", "etc", "include", "src", "games"):
+                continue
+            real = os.path.realpath(p)
+            pkg = package_of(p)
+            info = " · ".join(x for x in ("-> " + real if real != p else "", "package " + pkg if pkg else "",
+                                          "git" if os.path.isdir(os.path.join(p, ".git")) else "") if x)
+            add("dir", n, dir_version(p), p, owner_name(os.stat(p).st_uid), info)
+    for base in ("/usr/local/bin", "/usr/local/sbin"):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in names[:200]:
+            p = os.path.join(base, n)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                real = os.path.realpath(p)
+                add("bin", n, "", p, owner_name(os.stat(p).st_uid), "-> " + real if real != p else "")
+    if have("snap"):
+        for line in run(["snap", "list"], 30)[1].splitlines()[1:]:
+            p = line.split()
+            if len(p) >= 4:
+                add("snap", p[0], p[1], "", "", p[3])
+    if have("flatpak"):
+        for line in run(["flatpak", "list", "--app", "--columns=application,version"], 30)[1].splitlines():
+            p = line.split("\t")
+            add("flatpak", p[0], p[1] if len(p) > 1 else "")
+    for tool in ("docker", "podman"):
+        if have(tool):
+            for line in run([tool, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"], 30)[1].splitlines():
+                p = line.split("\t")
+                if len(p) == 3:
+                    img, _, tag = p[1].rpartition(":")
+                    add(tool, p[0], tag if img and "/" not in tag else "", "", "", "%s · %s" % (p[1], p[2]))
+    return rows
+
+
+# ---------------------------------------------------------------- users and rights
+
+ROOT_GROUPS = {"docker", "lxd", "incus-admin", "libvirt", "disk", "shadow"}  # membership is (close to) root without sudo
+
+
+def parse_sudo(out):
+    """sudo -l -U <user> -> its rules, e.g. ['(ALL : ALL) ALL']"""
+    m = re.search(r"may run the following commands[^\n]*:\n(.*)", out, re.S)
+    if not m:
+        return []
+    rules = []
+    for line in m.group(1).splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("(") or not rules:
+            rules.append(s)
+        else:
+            rules[-1] += " " + s  # a wrapped long rule
+    return rules
+
+
+def level_of(uid, groups, rules):
+    if uid == 0:
+        return "root"
+    for r in rules:
+        if re.match(r"^\((ALL|root)\b[^)]*\)\s*(\w+:\s*)*ALL(,|$)", r):
+            return "admin"
+    if ROOT_GROUPS & set(groups):
+        return "root_group"
+    return "limited" if rules else "user"
+
+
+def last_logins():
+    """{uid: unix time} from /var/log/lastlog (newer distributions do not have it)."""
+    res, size = {}, struct.calcsize("=i32s256s")
+    try:
+        with open("/var/log/lastlog", "rb") as f:
+            for u in pwd.getpwall():
+                f.seek(u.pw_uid * size)
+                rec = f.read(size)
+                if len(rec) == size:
+                    ts = struct.unpack("=i32s256s", rec)[0]
+                    if ts:
+                        res[u.pw_uid] = ts
+    except (OSError, OverflowError):
+        pass
+    return res
+
+
+def ssh_keys(home):
+    """Type and comment of the authorized keys (never the key itself)."""
+    keys = []
+    for name in ("authorized_keys", "authorized_keys2"):
+        path = os.path.join(home, ".ssh", name)
+        if not os.path.isfile(path):  # a user could put a pipe here: never open anything else than a file
+            continue
+        for line in read(path).splitlines():
+            m = re.search(r"((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+)\s+[A-Za-z0-9+/=]{20,}\s*(.*)$", line.strip())
+            if m and not line.strip().startswith("#"):
+                keys.append((m.group(1) + " " + m.group(2)).strip()[:120])
+    return keys[:50]
+
+
+def users():
+    shadow = {}
+    for line in read("/etc/shadow", 1 << 20).splitlines():
+        p = line.split(":")
+        if len(p) > 1:  # only the state leaves this server, never the hash
+            shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
+    logins, sudo = last_logins(), have("sudo")
+    allgroups = grp.getgrall()
+    rows = []
+    for u in pwd.getpwall()[:1000]:
+        groups = sorted({g.gr_name for g in allgroups if u.pw_name in g.gr_mem or g.gr_gid == u.pw_gid})
+        rules = parse_sudo(run(["sudo", "-n", "-l", "-U", u.pw_name], 20)[1]) if sudo and u.pw_uid else []
+        shell_ok = not u.pw_shell.endswith(("nologin", "false", "/sync", "/shutdown", "/halt"))
+        rows.append({
+            "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
+            "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
+            "login": shell_ok, "human": u.pw_uid == 0 or (shell_ok and 1000 <= u.pw_uid != 65534), "password": shadow.get(u.pw_name, ""),
+            "ssh_keys": ssh_keys(u.pw_dir), "last_login": logins.get(u.pw_uid, 0),
+        })
+    return rows
+
+
+# ---------------------------------------------------------------- services and ports
+
+def services():
+    rows = []
+    if not os.path.isdir("/run/systemd/system"):
+        return rows
+    out = run(["systemctl", "list-units", "--type=service", "--state=running,failed", "--no-legend", "--plain", "--no-pager"])[1]
+    for line in out.splitlines():
+        p = line.split(None, 4)
+        if len(p) >= 4:
+            rows.append({"name": p[0], "state": p[3], "info": (p[4] if len(p) > 4 else "")[:200]})
+    return rows
+
+
+def ports():
+    rows = set()
+    for line in run(["ss", "-tulpnH"])[1].splitlines():
+        p = line.split(None, 6)
+        if len(p) >= 5:
+            addr, _, port = p[4].rpartition(":")
+            m = re.search(r'\(\("([^"]+)"', p[6] if len(p) > 6 else "")
+            rows.add((p[0], addr, port, m.group(1) if m else ""))
+    return [dict(zip(("proto", "addr", "port", "process"), r))
+            for r in sorted(rows, key=lambda r: (int(r[2]) if r[2].isdigit() else 0, r))]
+
+
+def inventory(force=False):
+    err = refresh_metadata(force)
+    return {"system": system(), "packages": packages(), "software": software(), "users": users(), "services": services(),
+            "ports": ports(), "reboot_required": reboot_required(), "repo_error": err}
+
+
+# ---------------------------------------------------------------- jobs
+
+def job_command(action, names, pkgs):
+    """The command of an update job. names from NetBox are used only when they are in OUR list of updates."""
+    can = {p["name"] + ("" if manager() != "apt" or p["arch"] in ("all", native_arch()) else ":" + p["arch"]): p
+           for p in pkgs if p["new"]}
+    if action == "update_all":
+        if manager() == "apt":
+            return ["apt-get"] + APT_OPTS + ["--with-new-pkgs", "upgrade"]
+        return ["dnf", "-y", "upgrade"]
+    if action == "update_security":
+        pick = [n for n, p in can.items() if p["security"]]
+    elif action == "update_packages":
+        wanted = set(names)
+        pick = [n for n, p in can.items() if n in wanted or p["name"] in wanted]
+    else:
+        raise ValueError("action not allowed: %s" % action)
+    if not pick:
+        return []
+    if manager() == "apt":
+        return ["apt-get"] + APT_OPTS + ["--only-upgrade", "install"] + sorted(pick)
+    return ["dnf", "-y", "upgrade"] + sorted(pick)
+
+
+def run_job_command(cmd, progress):
+    """Run the package manager; progress(output so far) every 10 s, so NetBox sees the server is alive."""
+    path = os.path.join(STATE_DIR, "job.out")
+    with open(path, "w") as out:
+        out.write("$ %s\n" % " ".join(cmd))
+        out.flush()
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, start_new_session=True)
+        end, last = time.time() + JOB_TIMEOUT, time.time()
+        while p.poll() is None:
+            time.sleep(0.5)
+            if time.time() > end:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait()
+                out.write("\nstopped: longer than %d s\n" % JOB_TIMEOUT)
+                break
+            if time.time() - last > 10:
+                last = time.time()
+                progress(tail(path))
+    return p.returncode, tail(path)
+
+
+def tail(path):
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - OUTPUT_MAX))
+        return f.read().decode("utf-8", "replace").replace("\x00", "")
+
+
+# ---------------------------------------------------------------- NetBox
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the key never follows a redirect to another address
+
+
+class Agent:
+    def __init__(self, conf):
+        self.conf = conf
+        self.url = conf["NETBOX_URL"].rstrip("/") + "/"
+        if not re.match(r"^https?://[^/\s]+/", self.url) or not conf["KEY"]:
+            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --setup")
+        if self.url.startswith("http://") and not yes(conf["ALLOW_HTTP"]):
+            raise SystemExit("plain http is refused, the key would travel unencrypted (ALLOW_HTTP=yes permits it)")
+        ctx = ssl.create_default_context(cafile=conf["CA_FILE"] or None)
+        if yes(conf["INSECURE"]):
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        # no proxy from the environment, no redirects
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx), NoRedirect)
+
+    def post(self, path, data):
+        body = gzip.compress(json.dumps(data).encode())
+        req = urllib.request.Request(self.url + path, data=body, headers={
+            "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Agent-Key": self.conf["KEY"],
+            "User-Agent": "netbox-linux-agent/" + VERSION})
+        with self.http.open(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "{}")
+
+    def send_inventory(self, force=False):
+        inv = inventory(force)
+        self.post("inventory/", inv)
+        log("inventory sent: %d packages, %d updates" % (len(inv["packages"]), sum(1 for p in inv["packages"] if p["new"])))
+        return inv
+
+    # A job is saved before it runs. NetBox offers it again until it has the result, so after a restart or a network
+    # failure the saved result is sent and nothing ever runs twice.
+    def handle(self, job):
+        path = os.path.join(STATE_DIR, "job.json")
+        try:
+            saved = json.loads(read(path, 1 << 22) or "{}")
+        except ValueError:
+            saved = {}
+        if saved.get("id") != job["id"]:
+            saved = {"id": job["id"]}
+            self.save(path, saved)
+            log("job %s: %s %s" % (job["id"], job["action"], " ".join(job.get("packages", []))))
+            saved["status"], saved["output"] = self.execute(job)
+            self.save(path, saved)
+            log("job %s: %s" % (job["id"], saved["status"]))
+        elif "status" not in saved:
+            saved.update(status="failed", output=tail_or_empty(os.path.join(STATE_DIR, "job.out")) + "\nagent was restarted while the job was running, check the server")
+            self.save(path, saved)
+        self.post("job/%d/" % job["id"], {"status": saved["status"], "output": saved["output"]})
+
+    @staticmethod
+    def save(path, data):
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+
+    def execute(self, job):
+        def progress(text):
+            try:
+                self.post("job/%d/" % job["id"], {"status": "running", "output": text})
+            except (OSError, ValueError):
+                pass  # the update goes on without NetBox
+
+        if job["action"] not in ACTIONS:
+            return "failed", "SECURITY: action not allowed: %s" % job["action"]
+        progress("")
+        try:
+            if job["action"] == "refresh":
+                inv = self.send_inventory(force=True)
+                return ("failed" if inv["repo_error"] else "ok"), inv["repo_error"]
+            if not yes(self.conf["ALLOW_UPDATES"]):
+                return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
+            err = refresh_metadata(force=True)
+            cmd = job_command(job["action"], job.get("packages", []), packages())
+            if not cmd:
+                return "ok", "nothing to update"
+            code, out = run_job_command(cmd, progress)
+            out = ("repositories: %s\n" % err if err else "") + out
+            try:
+                self.send_inventory()
+            except (OSError, ValueError) as e:
+                log("inventory after the job failed: %s" % e)
+            return ("ok" if code == 0 else "failed"), out + ("" if code == 0 else "\nexit code %s" % code)
+        except Exception as e:  # noqa: BLE001 - the result must always reach NetBox
+            return "failed", "%s: %s" % (type(e).__name__, e)
+
+    def contact(self):
+        """One contact with NetBox; returns seconds to the next one."""
+        ans = self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+                                     "uptime": int(float((read("/proc/uptime") or "0").split()[0]))})
+        if ans.get("inventory"):
+            self.send_inventory()
+        if ans.get("job"):
+            self.handle(ans["job"])
+            return 1  # maybe another job waits
+        return min(max(int(ans.get("interval", 60)), 10), 3600)
+
+
+def tail_or_empty(path):
+    try:
+        return tail(path)
+    except OSError:
+        return ""
+
+
+def explain(e):
+    if isinstance(e, urllib.error.HTTPError):
+        return "NetBox answered %s%s" % (e.code, {403: " (wrong key or the server is switched off in NetBox)", 404: " (wrong address or plugin not installed)"}.get(e.code, ""))
+    return "NetBox not reachable: %s" % e
+
+
+def daemon(agent):
+    log("netbox-linux-agent %s, NetBox %s" % (VERSION, agent.url))
+    down = ""
+    while True:
+        try:
+            wait = agent.contact()
+            if down:
+                log("NetBox is reachable again")
+            down = ""
+        except Exception as e:  # noqa: BLE001 - the daemon must survive everything
+            msg = explain(e) if isinstance(e, OSError) else "%s: %s" % (type(e).__name__, e)
+            if msg != down:  # logged once, not every minute
+                log(msg)
+            down, wait = msg, 60
+        time.sleep(wait)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="NetBox Linux agent " + VERSION)
+    ap.add_argument("--version", action="version", version=VERSION)
+    ap.add_argument("--once", action="store_true", help="one contact with NetBox and exit")
+    ap.add_argument("--print", action="store_true", dest="show_inventory", help="print what would be sent to NetBox (JSON) and exit")
+    ap.add_argument("--show", action="store_true", help="show the settings")
+    ap.add_argument("--setup", action="store_true", help="ask for the NetBox address and the key")
+    ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit("run as root (sudo)")
+    conf = load_conf()
+    if a.setup:
+        conf["NETBOX_URL"] = input("NetBox agent address [%s]: " % conf["NETBOX_URL"]).strip() or conf["NETBOX_URL"]
+        conf["KEY"] = input("Key of this server (Enter = keep): ").strip() or conf["KEY"]
+    for name, value in a.set or []:
+        if name not in DEFAULTS or re.search(r'["\n\\]', value):
+            raise SystemExit("unknown setting or bad value: " + name)
+        conf[name] = value
+    if a.setup or a.set:
+        save_conf(conf)
+        print("saved in " + CONF_FILE)
+        if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0:
+            run(["systemctl", "restart", "netbox-linux-agent"])
+            print("service netbox-linux-agent restarted")
+        return
+    if a.show:
+        for k in DEFAULTS:
+            print("%-14s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k == "KEY" else conf[k]))
+        return
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    if a.show_inventory:
+        print(json.dumps(inventory(), indent=1, ensure_ascii=False))
+        return
+    agent = Agent(conf)
+    if a.once:
+        try:
+            agent.contact()
+        except OSError as e:
+            raise SystemExit(explain(e))
+        return
+    daemon(agent)
+
+
+if __name__ == "__main__":
+    main()

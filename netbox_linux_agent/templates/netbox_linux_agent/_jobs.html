@@ -1,0 +1,5 @@
+{% load linux_agent %}
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>#</th><th>{% t "Server" "Server" %}</th><th>{% t "Úloha" "Job" %}</th><th>{% t "Stav" "State" %}</th><th>{% t "Zadal" "Requested by" %}</th><th>{% t "Zadané" "Requested" %}</th><th>{% t "Dokončené" "Finished" %}</th></tr></thead><tbody>
+{% for j in page %}<tr><td><a href="{% url 'plugins:netbox_linux_agent:job' j.pk %}">{{ j.pk }}</a></td><td>{{ j.server.name }}</td><td><a href="{% url 'plugins:netbox_linux_agent:job' j.pk %}">{{ j.action|action }}</a>{% if j.packages %} <small class="text-secondary">{{ j.packages|join:", "|truncatechars:80 }}</small>{% endif %}</td><td>{{ j.status|status }}</td><td>{{ j.user|default:"—" }}</td><td>{{ j.created|date:"d.m.Y H:i" }}</td><td>{{ j.finished|date:"d.m.Y H:i"|default:"—" }}</td></tr>
+{% empty %}<tr><td colspan="7" class="text-secondary">{% t "Zatiaľ žiadna úloha." "No jobs yet." %}</td></tr>{% endfor %}
+</tbody></table></div>{% include 'netbox_linux_agent/_pages.html' %}</div>

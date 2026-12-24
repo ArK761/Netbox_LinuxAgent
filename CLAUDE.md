@@ -1,0 +1,14 @@
+# NetBox Linux Agent: project notes (read first)
+
+Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time). NetBox Community 4.7.7. Sister plugin: ArK761/NetBox_ISC-DHCP.
+
+- Goal: see in NetBox what is on every Linux server (packages, available updates, software such as /opt/netbox, users + rights) and update it from there.
+- Agent = `netbox_linux_agent/agent_dist/netbox-linux-agent`, one Python 3.6+ file, stdlib only, root, outbound only. Keep it 3.6 compatible.
+- Agent API: `/api/plugins/linux-agent/agent/` checkin, inventory, job/<id>. Header `X-Agent-Key`, one key per server, only its sha256 is stored.
+- ACTIONS are a fixed list in the agent AND in models.Job (a test compares them). Never add an action that runs a command text from NetBox.
+- NetBox offers an active job at every check-in until it has the result; the agent saves the job first, so nothing runs twice.
+- Data from agents is untrusted: goes through `services.clean_inventory`, templates never use `safe`.
+- Texts: `{% t "sk" "en" %}` / `t("sk", "en")`, Slovak default.
+- Migrations are committed, depend on old fixed names (never `__latest__`), never makemigrations on the server.
+- Release: bump `version.py` AND `VERSION` in the agent AND the version in README, run both test suites, tag = version without "v" (install commands use the tag).
+- Not done yet: update of the agent itself from NetBox (now: run the install command again), reboot from NetBox, apk / zypper / pacman.

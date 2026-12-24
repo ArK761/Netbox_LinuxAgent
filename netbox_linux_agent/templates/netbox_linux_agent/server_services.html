@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}
+{% block tab %}
+<div class="row"><div class="col-lg-7"><div class="card mb-3"><h2 class="card-header">{% t "Služby (bežiace a chybné)" "Services (running and failed)" %}</h2><table class="table card-table"><tbody>
+{% for s in server.services %}<tr><td><strong>{{ s.name }}</strong><br><small class="text-secondary">{{ s.info }}</small></td><td><span class="badge text-bg-{% if s.state == 'running' %}green{% else %}red{% endif %}">{{ s.state }}</span></td></tr>{% empty %}<tr><td class="text-secondary">—</td></tr>{% endfor %}
+</tbody></table></div></div><div class="col-lg-5"><div class="card mb-3"><h2 class="card-header">{% t "Otvorené porty" "Listening ports" %}</h2><table class="table card-table"><tbody>
+{% for p in server.ports %}<tr><td><strong>{{ p.port }}</strong>/{{ p.proto }}</td><td>{{ p.addr }}</td><td>{{ p.process }}</td></tr>{% empty %}<tr><td class="text-secondary">—</td></tr>{% endfor %}
+</tbody></table></div></div></div>
+{% endblock %}

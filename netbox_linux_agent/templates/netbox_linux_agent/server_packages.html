@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}
+{% block tab %}
+<form class="mb-3 d-flex gap-3 align-items-center" method="get"><input class="form-control w-auto" type="search" name="q" value="{{ q }}" placeholder="{% t 'Názov balíčka' 'Package name' %}" aria-label="{% t 'Názov balíčka' 'Package name' %}"><label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="manual" value="1"{% if manual %} checked{% endif %}> {% t "iba ručne nainštalované" "installed on request only" %}</label><button class="btn">{% t "Hľadať" "Search" %}</button></form>
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Balíček" "Package" %}</th><th>{% t "Verzia" "Version" %}</th><th>{% t "Dostupná" "Available" %}</th><th>{% t "Popis" "Description" %}</th></tr></thead><tbody>
+{% for p in page %}<tr><td><strong>{{ p.name }}</strong> <small class="text-secondary">{{ p.arch }}</small></td><td>{{ p.version }}</td><td>{% if p.new_version %}<span class="badge text-bg-{% if p.security %}red{% else %}yellow{% endif %}">{{ p.new_version }}</span>{% endif %}</td><td class="text-secondary">{{ p.summary }}</td></tr>
+{% empty %}<tr><td colspan="4" class="text-secondary">{% t "Nič sa nenašlo." "Nothing found." %}</td></tr>{% endfor %}
+</tbody></table></div>{% include 'netbox_linux_agent/_pages.html' %}</div>
+{% endblock %}

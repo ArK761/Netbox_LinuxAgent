@@ -1,0 +1,11 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block head %}{{ block.super }}{% if active %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block title %}{{ job.action|action }} #{{ job.pk }}{% endblock %}
+{% block control-buttons %}<a class="btn" href="{{ job.server.get_absolute_url }}">{{ job.server.name }}</a>{% if active and perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:job_cancel' job.pk %}">{% csrf_token %}<button class="btn">{% t "Zrušiť úlohu" "Cancel job" %}</button></form>{% endif %}{% endblock %}
+{% block content %}
+<p>{{ job.status|status }} {% t "Zadal" "Requested by" %} {{ job.user|default:"—" }}, {{ job.created|date:"d.m.Y H:i:s" }}{% if job.finished %} · {% t "dokončené" "finished" %} {{ job.finished|date:"d.m.Y H:i:s" }}{% endif %}</p>
+{% if job.packages %}<p>{{ job.packages|join:", " }}</p>{% endif %}
+{% if job.status == 'queued' %}<p class="text-secondary">{% t "Agent si úlohu vyzdvihne pri najbližšom kontakte." "The agent takes the job at its next contact." %}</p>{% endif %}
+{% if job.output %}<div class="card"><pre class="m-0 p-3" style="white-space:pre-wrap">{{ job.output }}</pre></div>{% endif %}
+{% endblock %}

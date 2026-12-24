@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netbox-linux-agent"
+dynamic = ["version"]
+description = "NetBox plugin and agent: packages, updates, software and users of Linux servers"
+readme = "README.md"
+requires-python = ">=3.12"
+
+[tool.setuptools.dynamic]
+version = { attr = "netbox_linux_agent.version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["netbox_linux_agent*"]
+
+[tool.setuptools.package-data]
+netbox_linux_agent = ["templates/**/*.html", "agent_dist/*"]

@@ -1,0 +1,94 @@
+import datetime
+
+from django import template
+from django.utils import timezone
+from django.utils.html import format_html
+
+from ..i18n import t as _t
+
+register = template.Library()
+
+
+@register.simple_tag
+def t(sk, en):
+    return _t(sk, en)
+
+
+@register.filter
+def ago(when):
+    if not when:
+        return _t("nikdy", "never")
+    s = int((timezone.now() - when).total_seconds())
+    for size, sk, en in ((86400, "d", "d"), (3600, "h", "h"), (60, "min", "min")):
+        if s >= size:
+            return _t(f"pred {s // size} {sk}", f"{s // size} {en} ago")
+    return _t("teraz", "now")
+
+
+@register.filter
+def unixtime(ts):
+    return timezone.localtime(datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)).strftime("%d.%m.%Y %H:%M") if ts else ""
+
+
+@register.filter
+def duration(seconds):
+    d, h = divmod(int(seconds or 0) // 3600, 24)
+    return f"{d} d {h} h"
+
+
+@register.filter
+def gib(n):
+    return f"{(n or 0) / 1024 ** 3:.1f} GB"
+
+
+def _badge(color, text):
+    return format_html('<span class="badge text-bg-{}">{}</span>', color, text)
+
+
+@register.simple_tag
+def online(server):
+    if not server.enabled:
+        return _badge("secondary", _t("vypnutý", "disabled"))
+    if not server.last_seen:
+        return _badge("secondary", _t("bez agenta", "no agent"))
+    return _badge("green", "online") if server.online else _badge("red", "offline")
+
+
+@register.filter
+def level(value):
+    return _badge(*{
+        "root": ("red", "root"),
+        "admin": ("red", _t("správca (sudo všetko)", "administrator (full sudo)")),
+        "root_group": ("orange", _t("root cez skupinu", "root through a group")),
+        "limited": ("yellow", _t("obmedzené sudo", "limited sudo")),
+        "user": ("secondary", _t("bežný", "regular")),
+    }.get(value, ("secondary", value)))
+
+
+@register.filter
+def password(value):
+    return {"set": _t("nastavené", "set"), "locked": _t("zamknuté", "locked"), "none": _t("BEZ HESLA", "NO PASSWORD")}.get(value, "?")
+
+
+@register.filter
+def kind(value):
+    return {"dir": _t("adresár", "directory"), "bin": _t("program", "program")}.get(value, value)
+
+
+@register.filter
+def action(value):
+    return {"refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
+            "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
+            "update_packages": _t("Aktualizovať vybrané", "Update selected")}.get(value, value)
+
+
+@register.filter
+def status(value):
+    return _badge(*{"queued": ("secondary", _t("čaká na agenta", "waiting for the agent")), "sent": ("blue", _t("odoslaná", "sent")),
+                    "running": ("blue", _t("beží", "running")), "ok": ("green", "OK"), "failed": ("red", _t("chyba", "failed")),
+                    "cancelled": ("secondary", _t("zrušená", "cancelled"))}.get(value, ("secondary", value)))
+
+
+@register.filter
+def disk_color(pct):
+    return "red" if pct >= 85 else "yellow" if pct >= 60 else "green"

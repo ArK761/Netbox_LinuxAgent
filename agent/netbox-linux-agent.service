@@ -1,0 +1,15 @@
+[Unit]
+Description=NetBox Linux agent (inventory and package updates)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/netbox-linux-agent
+Restart=always
+RestartSec=30
+# a restart of the agent must never kill a running apt / dnf
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

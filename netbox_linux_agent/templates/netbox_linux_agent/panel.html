@@ -1,0 +1,7 @@
+{% load linux_agent %}
+<div class="card"><h2 class="card-header">Linux Agent</h2><table class="table card-table">
+<tr><th>{% t "Server" "Server" %}</th><td><a href="{{ server.get_absolute_url }}">{{ server.name }}</a> {% online server %}</td></tr>
+<tr><th>{% t "Systém" "System" %}</th><td>{{ server.system.os|default:"—" }}</td></tr>
+<tr><th>{% t "Aktualizácie" "Updates" %}</th><td><a href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'updates' %}">{% include 'netbox_linux_agent/_updates.html' %}</a></td></tr>
+{% if server.reboot_required %}<tr><th></th><td><span class="badge text-bg-orange">{% t "treba reštart" "reboot required" %}</span></td></tr>{% endif %}
+</table></div>

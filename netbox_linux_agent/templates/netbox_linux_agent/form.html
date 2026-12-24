@@ -1,0 +1,7 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent form_helpers %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<form method="post" class="card"><div class="card-body">{% csrf_token %}{% render_form form %}</div>
+<div class="card-footer btn-list"><button class="btn btn-primary">{% t "Uložiť" "Save" %}</button><a class="btn" href="{{ back }}">{% t "Späť" "Back" %}</a></div></form>
+{% endblock %}

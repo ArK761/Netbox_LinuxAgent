@@ -1,0 +1,31 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Linux servery" "Linux servers" %}{% endblock %}
+{% block control-buttons %}{% if perms.netbox_linux_agent.add_server %}<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:server_add' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať server" "Add server" %}</a>{% endif %}{% endblock %}
+{% block content %}
+<div class="mb-3 d-flex gap-4 flex-wrap">
+  <span>{% t "Aktualizácie" "Updates" %}: <strong>{{ n_updates }}</strong></span>
+  <span>{% t "Bezpečnostné" "Security" %}: <strong{% if n_security %} class="text-red"{% endif %}>{{ n_security }}</strong></span>
+  <span>{% t "Treba reštart" "Reboot required" %}: <strong>{{ n_reboot }}</strong></span>
+  <span>Offline: <strong{% if n_offline %} class="text-red"{% endif %}>{{ n_offline }}</strong></span>
+</div>
+<form method="post">{% csrf_token %}
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table">
+<thead><tr><th></th><th>{% t "Server" "Server" %}</th><th>{% t "Stav" "State" %}</th><th>{% t "Systém" "System" %}</th><th>{% t "Aktualizácie" "Updates" %}</th><th>{% t "Balíčky" "Packages" %}</th><th>{% t "Softvér mimo balíčkov" "Software outside packages" %}</th><th>{% t "Správcovia" "Administrators" %}</th><th>{% t "Posledný kontakt" "Last contact" %}</th></tr></thead>
+<tbody>{% for s in rows %}<tr>
+<td><input class="form-check-input" type="checkbox" name="pk" value="{{ s.pk }}" aria-label="{{ s.name }}"></td>
+<td><a href="{{ s.get_absolute_url }}"><strong>{{ s.name }}</strong></a>{% if s.system.hostname and s.system.hostname != s.name %}<br><small class="text-secondary">{{ s.system.hostname }}</small>{% endif %}</td>
+<td>{% online s %}{% if s.reboot_required %} <span class="badge text-bg-orange">{% t "treba reštart" "reboot required" %}</span>{% endif %}</td>
+<td>{{ s.system.os|default:"—" }}</td>
+<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'updates' %}">{% include 'netbox_linux_agent/_updates.html' with server=s %}</a></td>
+<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'packages' %}">{{ s.n_packages }}</a></td>
+<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'software' %}">{{ s.software|length }}</a></td>
+<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'users' %}">{% for u in s.admins %}{{ u.name }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</a></td>
+<td>{{ s.last_seen|ago }}</td></tr>
+{% empty %}<tr><td colspan="9" class="text-secondary">{% t "Zatiaľ žiadny server. Začni tlačidlom Pridať server." "No server yet. Start with the Add server button." %}</td></tr>{% endfor %}</tbody></table></div></div>
+{% if rows and perms.netbox_linux_agent.add_job %}<div class="mt-3 btn-list">
+<button class="btn" name="action" value="refresh">{% t "Označené: načítať znova" "Ticked: refresh" %}</button>
+<button class="btn btn-warning" name="action" value="update_security" onclick="return confirm(this.dataset.q)" data-q="{% t 'Nainštalovať bezpečnostné aktualizácie na označené servery?' 'Install security updates on the ticked servers?' %}">{% t "Označené: bezpečnostné aktualizácie" "Ticked: security updates" %}</button>
+<button class="btn btn-danger" name="action" value="update_all" onclick="return confirm(this.dataset.q)" data-q="{% t 'Aktualizovať všetko na označených serveroch?' 'Update everything on the ticked servers?' %}">{% t "Označené: aktualizovať všetko" "Ticked: update everything" %}</button>
+</div>{% endif %}</form>
+{% endblock %}

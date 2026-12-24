@@ -1,0 +1,11 @@
+from django.urls import path
+
+from . import views
+
+app_name = "netbox_linux_agent-api"
+urlpatterns = [  # used only by the agent, access = key of the server
+    path("agent/", views.IndexView.as_view(), name="agent"),
+    path("agent/checkin/", views.CheckinView.as_view(), name="agent_checkin"),
+    path("agent/inventory/", views.InventoryView.as_view(), name="agent_inventory"),
+    path("agent/job/<int:pk>/", views.JobView.as_view(), name="agent_job"),
+]

@@ -1,0 +1,4 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Úlohy" "Jobs" %}{% endblock %}
+{% block content %}{% include 'netbox_linux_agent/_jobs.html' %}{% endblock %}
