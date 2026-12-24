@@ -1,0 +1,23 @@
+# Release + tag of the version in netbox_linux_agent/version.py. Runs only when docs/RELEASE.md (the notes) changes on main.
+name: release
+on:
+  push:
+    branches: [main]
+    paths: [docs/RELEASE.md]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          python3 -m unittest tests.test_agent
+          v=$(sed -n 's/^__version__ = "\([0-9.]*\)"$/\1/p' netbox_linux_agent/version.py)
+          test -n "$v"
+          head -1 docs/RELEASE.md | grep -qxF "# $v" || { echo "docs/RELEASE.md is not for $v"; exit 1; }
+          tail -n +2 docs/RELEASE.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$v" --target "$GITHUB_SHA" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
