@@ -1,10 +1,9 @@
-# 0.1.0
+# 0.2.0
 
-Prvá verzia. Plugin pre NetBox 4.7 a agent pre Linux servery:
+- **Registrácia ako pri Wazuhu:** jeden inštalačný príkaz pre všetky servery (tlačidlo Kopírovať), agent sa objaví v NetBoxe a pracuje až po potvrdení
+- každý agent si vytvorí vlastný kľúč, kontrolný kód na porovnanie, odmietnutie servera, nahradenie po preinštalovaní
+- **aktualizácia agenta z NetBoxu**, aj na viacerých serveroch naraz
+- self-signed certifikát NetBoxu: `--trust-cert`, agent verí iba jemu
+- presná verzia Debianu (napr. 12.15), posledné prihlásenia aj na Debiane 13
 
-- balíčky, dostupné a bezpečnostné aktualizácie, spúšťanie aktualizácií z NetBoxu (apt, dnf)
-- softvér mimo balíčkov (`/opt/netbox`…, snap, docker)
-- používatelia a ich práva (sudo, skupiny, SSH kľúče)
-- služby, otvorené porty, disky, potreba reštartu
-
-Otestované na NetBoxe 4.7.7, Ubuntu 24.04 a Rocky Linux 9 (dnf iba s testovacími balíčkami). Debian zatiaľ netestovaný. Inštalácia je v README.
+Nová migrácia 0002. Otestované na NetBoxe 4.7.7, Debiane 12 a 13 a Ubuntu 24.04. Agent 0.1.0 treba nainštalovať znova príkazom z NetBoxu.
