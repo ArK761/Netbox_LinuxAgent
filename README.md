@@ -15,7 +15,7 @@ Podporované: Debian, Ubuntu (apt), RHEL, Rocky, Alma, Fedora (dnf). Na serveri 
 
 ## 1. Plugin (NetBox server)
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.1.0"'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@main"'
 ```
 Do `/opt/netbox/netbox/netbox/configuration.py` pridaj `"netbox_linux_agent"` do `PLUGINS` (ostatné pluginy nechaj):
 ```python
@@ -26,7 +26,7 @@ sudo bash -c 'source /opt/netbox/venv/bin/activate && cd /opt/netbox/netbox && p
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, pridaj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.1.0
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@main
 ```
 
 ## 2. Agent (každý Linux server)

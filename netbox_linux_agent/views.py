@@ -11,7 +11,7 @@ from django.views import View
 from .forms import ServerForm, SettingsForm
 from .i18n import t
 from .models import Job, Package, Server, Settings
-from .version import __version__
+from .version import __version__, git_ref
 
 TPL = "netbox_linux_agent/"
 
@@ -34,8 +34,9 @@ def page_of(request, rows, per=100):
 def install_command(request, server):
     """The ready install command. The key is not in it: the installer asks for it, so it does not stay in the shell history."""
     url = request.build_absolute_uri(reverse("plugins-api:netbox_linux_agent-api:agent"))
-    raw = f"https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{__version__}/agent/install.sh"
-    opts = f"--ref {__version__} --url {url}" + (" --allow-http" if url.startswith("http://") else "")
+    ref = git_ref()
+    raw = f"https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{ref}/agent/install.sh"
+    opts = f"--ref {ref} --url {url}" + (" --allow-http" if url.startswith("http://") else "")
     return f"curl -fsSL {raw} | sudo bash -s -- {opts}"
 
 

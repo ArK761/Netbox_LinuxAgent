@@ -10,5 +10,5 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - Data from agents is untrusted: goes through `services.clean_inventory`, templates never use `safe`.
 - Texts: `{% t "sk" "en" %}` / `t("sk", "en")`, Slovak default.
 - Migrations are committed, depend on old fixed names (never `__latest__`), never makemigrations on the server.
-- Release: bump `version.py` AND `VERSION` in the agent AND the version in README, run both test suites, tag = version without "v" (install commands use the tag).
+- Release: bump `version.py` AND `VERSION` in the agent and run both test suites. Install commands use @main / the installed commit, no tag needed (cloud sessions cannot create tags or releases, the owner does).
 - Not done yet: update of the agent itself from NetBox (now: run the install command again), reboot from NetBox, apk / zypper / pacman.
