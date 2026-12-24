@@ -14,19 +14,17 @@ Plugin pre **NetBox 4.7** a malý agent pre Linux servery. V NetBoxe vidíš, č
 Podporované: Debian, Ubuntu (apt), RHEL, Rocky, Alma, Fedora (dnf). Na serveri treba systemd a Python 3.6+.
 
 ## 1. Plugin (NetBox server)
-```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@main"'
-```
-Do `/opt/netbox/netbox/netbox/configuration.py` pridaj `"netbox_linux_agent"` do `PLUGINS` (ostatné pluginy nechaj):
+Pri prvej inštalácii najprv pridaj `"netbox_linux_agent"` do `PLUGINS` v `/opt/netbox/netbox/netbox/configuration.py` (ostatné pluginy nechaj):
 ```python
 PLUGINS = ["netbox_linux_agent"]
 ```
+Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.1.0" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
-Aby plugin ostal aj po aktualizácii NetBoxu, pridaj do `/opt/netbox/local_requirements.txt`:
+Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@main
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.1.0
 ```
 
 ## 2. Agent (každý Linux server)

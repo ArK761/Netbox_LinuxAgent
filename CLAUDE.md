@@ -10,5 +10,9 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - Data from agents is untrusted: goes through `services.clean_inventory`, templates never use `safe`.
 - Texts: `{% t "sk" "en" %}` / `t("sk", "en")`, Slovak default.
 - Migrations are committed, depend on old fixed names (never `__latest__`), never makemigrations on the server.
-- Release: bump `version.py` AND `VERSION` in the agent and run both test suites. Install commands use @main / the installed commit, no tag needed. Release: ONLY when the owner says so, rewrite docs/RELEASE.md (first line "# <version>") and push to main; .github/workflows/release.yml creates the tag + release (approved by the owner; cloud sessions cannot do it directly).
+- Release: bump `version.py` AND `VERSION` in the agent and run both test suites. The agent command in NetBox uses the installed commit; bump the version in README too. Release: ONLY when the owner says so, rewrite docs/RELEASE.md (first line "# <version>") and push to main; .github/workflows/release.yml creates the tag + release (approved by the owner; cloud sessions cannot do it directly).
 - Not done yet: update of the agent itself from NetBox (now: run the install command again), reboot from NetBox, apk / zypper / pacman.
+- INSTALL / UPGRADE INSTRUCTIONS (owner's fixed form, ALWAYS with every release): ONE command (pip + migrate + restart) with the version tag, and ALWAYS remind him to update the line in `/opt/netbox/local_requirements.txt`:
+  `sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'`
+  `netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>`
+  First install only: `"netbox_linux_agent"` must be in PLUGINS before the command (migrate needs it).
