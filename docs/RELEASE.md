@@ -1,6 +1,6 @@
-# 0.4.3
+# 0.4.4
 
-- po kliknutí na **Reštartovať** je namiesto tlačidla **Reštartuje sa…** a na serveri sa nedá spustiť nič ďalšie. Hneď vidno, že agent príkaz prijal a server sa reštartuje. Úloha skončí, až keď sa server vráti a agent reštart potvrdí
-- ak sa server do 10 minút nereštartuje, úloha skončí chybou
+- **oprava zoznamu používateľov:** chýbali účty s UID pod 1000, ktoré sa dajú použiť na prihlásenie, napr. `librenms` alebo `postgres`
+- zobrazia sa aj doménoví používatelia (AD, LDAP), ktorí majú na serveri domovský adresár alebo sú v miestnej skupine
 
 Bez novej migrácie.

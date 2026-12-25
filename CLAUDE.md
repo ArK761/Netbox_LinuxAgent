@@ -10,6 +10,7 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - Link to NetBox (owner: must be automatic): services.link_to_netbox after every inventory, by name, else by IP, one clear match only, never changes an existing link.
 - Reboot (owner): the button exists ONLY when the server needs a reboot, never a plain reboot button; the agent checks it again itself. After its start the agent always sends a full inventory, so a manual reboot is seen at once. Debian does not flag a new kernel, newer_kernel() does.
 - The reboot job stays running until the agent is back after a new boot (boot_id), meanwhile "Reštartuje sa…" and no other job.
+- Users shown by default = everybody who has a login shell, also UID < 1000 (librenms, postgres), and domain users found by their home directory.
 - update_agent: agent downloads self/, checks sha256, runs the new file with --check, then replaces itself and re-execs. An agent older than the plugin is marked in the list: bump the agent VERSION together with version.py.
 - ACTIONS are a fixed list in the agent AND in models.Job (a test compares them). Never add an action that runs a command text from NetBox.
 - NetBox offers an active job at every check-in until it has the result; the agent saves the job first, so nothing runs twice.

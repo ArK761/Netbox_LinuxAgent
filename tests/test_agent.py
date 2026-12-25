@@ -146,6 +146,23 @@ class Jobs(unittest.TestCase):
             nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="http://nb.example/api/", KEY="k"))
 
 
+class Users(unittest.TestCase):
+    def test_service_and_domain_accounts(self):
+        U = nla.pwd.struct_passwd
+        local = [U(("root", "x", 0, 0, "", "/root", "/bin/bash")), U(("librenms", "x", 999, 999, "", "/opt/librenms", "/bin/bash")),
+                 U(("www-data", "x", 33, 33, "", "/var/www", "/usr/sbin/nologin"))]
+        eva, adam = U(("eva@corp", "*", 70001, 70001, "", "/home/corp/eva", "/bin/bash")), U(("adam@corp", "*", 70002, 70002, "", "/home/x", "/bin/bash"))
+        with mock.patch.object(nla.pwd, "getpwall", return_value=local), mock.patch.object(nla.pwd, "getpwuid", return_value=eva), \
+                mock.patch.object(nla.pwd, "getpwnam", side_effect=lambda n: {"adam@corp": adam}[n]), \
+                mock.patch.object(nla.grp, "getgrall", return_value=[nla.grp.struct_group(("sudo", "x", 27, ["adam@corp", "deleted"]))]), \
+                mock.patch.object(nla.glob, "glob", side_effect=[["/home/corp"], []]), mock.patch.object(nla.os.path, "isdir", return_value=True), \
+                mock.patch.object(nla.os, "stat", return_value=mock.Mock(st_uid=70001)), mock.patch.object(nla, "have", return_value=False), \
+                mock.patch.object(nla, "ssh_keys", return_value=[]), mock.patch.object(nla, "read", return_value=""), \
+                mock.patch.object(nla, "groups_of", return_value=[]), mock.patch.object(nla, "last_logins", return_value={}):
+            rows = {u["name"]: u["human"] for u in nla.users()}
+        self.assertEqual(rows, {"root": True, "librenms": True, "www-data": False, "eva@corp": True, "adam@corp": True})
+
+
 class Safety(unittest.TestCase):
     """Owner's rule: the agent deletes no directories and no system files, NetBox cannot make it run a shell."""
 

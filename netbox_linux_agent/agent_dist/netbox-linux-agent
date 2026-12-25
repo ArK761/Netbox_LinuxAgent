@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
@@ -463,7 +463,43 @@ def level_of(uid, groups, rules):
     return "limited" if rules else "user"
 
 
-def last_logins():
+def accounts():
+    """All local accounts and the domain ones (AD, LDAP) that have a home directory or are named in a local group."""
+    found = {u.pw_name: u for u in pwd.getpwall()[:1000]}
+    ids = set()
+    for path in glob.glob("/home/*") + glob.glob("/home/*/*"):  # also /home/DOMAIN/user
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                ids.add(os.stat(path).st_uid)
+        except OSError:
+            pass
+    ids -= {u.pw_uid for u in found.values()}
+    names = {n for g in grp.getgrall() for n in g.gr_mem} - set(found)
+    for get, keys in ((pwd.getpwuid, ids), (pwd.getpwnam, names)):
+        for key in sorted(keys)[:500]:
+            try:
+                u = get(key)
+                found.setdefault(u.pw_name, u)
+            except KeyError:
+                pass  # deleted account
+    return list(found.values())
+
+
+def groups_of(u):
+    names = set()
+    try:
+        ids = os.getgrouplist(u.pw_name, u.pw_gid)
+    except OSError:
+        ids = [u.pw_gid]
+    for gid in ids:
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            pass
+    return sorted(names)
+
+
+def last_logins(people):
     """{uid: unix time} from lastlog2 (Debian 13+) or /var/log/lastlog."""
     res, size = {}, struct.calcsize("=i32s256s")
     db = "/var/lib/lastlog/lastlog2.db"
@@ -475,12 +511,12 @@ def last_logins():
                 names = dict(con.execute("SELECT Name, Time FROM Lastlog2"))
             finally:
                 con.close()
-            return {u.pw_uid: int(names[u.pw_name]) for u in pwd.getpwall() if names.get(u.pw_name)}
+            return {u.pw_uid: int(names[u.pw_name]) for u in people if names.get(u.pw_name)}
         except Exception:  # noqa: BLE001 - only an information, never stop the inventory
             return res
     try:
         with open("/var/log/lastlog", "rb") as f:
-            for u in pwd.getpwall():
+            for u in people:
                 f.seek(u.pw_uid * size)
                 rec = f.read(size)
                 if len(rec) == size:
@@ -512,17 +548,17 @@ def users():
         p = line.split(":")
         if len(p) > 1:  # only the state leaves this server, never the hash
             shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
-    logins, sudo = last_logins(), have("sudo")
-    allgroups = grp.getgrall()
+    people, sudo = accounts(), have("sudo")
+    logins = last_logins(people)
     rows = []
-    for u in pwd.getpwall()[:1000]:
-        groups = sorted({g.gr_name for g in allgroups if u.pw_name in g.gr_mem or g.gr_gid == u.pw_gid})
+    for u in people:
+        groups = groups_of(u)
         rules = parse_sudo(run(["sudo", "-n", "-l", "-U", u.pw_name], 20)[1]) if sudo and u.pw_uid else []
         shell_ok = not u.pw_shell.endswith(("nologin", "false", "/sync", "/shutdown", "/halt"))
         rows.append({
             "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
             "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
-            "login": shell_ok, "human": u.pw_uid == 0 or (shell_ok and 1000 <= u.pw_uid != 65534), "password": shadow.get(u.pw_name, ""),
+            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok, "password": shadow.get(u.pw_name, ""),
             "ssh_keys": ssh_keys(u.pw_dir), "last_login": logins.get(u.pw_uid, 0),
         })
     return rows
