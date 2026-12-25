@@ -16,5 +16,6 @@ urlpatterns = [
     path("jobs/", views.JobsView.as_view(), name="jobs"),
     path("jobs/<int:pk>/", views.JobView.as_view(), name="job"),
     path("jobs/<int:pk>/cancel/", views.JobCancelView.as_view(), name="job_cancel"),
+    path("agent/fetch/", views.AgentFetchView.as_view(), name="agent_fetch"),
     path("settings/", views.SettingsView.as_view(), name="settings"),
 ]

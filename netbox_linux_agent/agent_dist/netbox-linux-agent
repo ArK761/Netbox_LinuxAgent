@@ -29,7 +29,8 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.4"
+VERSION = "0.5.0"
+MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {

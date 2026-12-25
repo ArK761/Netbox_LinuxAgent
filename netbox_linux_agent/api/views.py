@@ -1,10 +1,7 @@
 """Agent API. Everything that comes from an agent is untrusted: checked, shortened and only then stored."""
-import hashlib
 import json
 import re
 import zlib
-from functools import lru_cache
-from pathlib import Path
 
 from django.contrib.auth.decorators import login_not_required
 from django.db import IntegrityError, transaction
@@ -14,19 +11,13 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from ..agent_file import agent_script
 from ..models import Job, Package, Server, Settings, hash_key
 from ..services import clean_inventory, link_to_netbox
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
 MAX_PENDING = 100  # anybody in the network can ask, so the queue is limited
-
-
-@lru_cache
-def agent_script():
-    """(bytes, sha256) of the agent bundled with this plugin version."""
-    raw = (Path(__file__).parent.parent / "agent_dist" / "netbox-linux-agent").read_bytes()
-    return raw, hashlib.sha256(raw).hexdigest()
 
 
 def client_ip(request):

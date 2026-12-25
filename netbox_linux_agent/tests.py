@@ -2,7 +2,9 @@
 import gzip
 import hashlib
 import json
+import re
 import secrets
+from unittest import mock
 
 from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
 from django.contrib.auth import get_user_model
@@ -11,6 +13,7 @@ from django.urls import reverse
 from ipam.models import IPAddress
 from virtualization.models import VirtualMachine, VMInterface
 
+from . import agent_file
 from .models import Job, Server, Settings, hash_key
 from .services import clean_inventory
 from .version import __version__
@@ -99,6 +102,41 @@ class AgentAPI(Base):
         page = self.client.get(self.srv.get_absolute_url())
         self.assertNotContains(page, "spinner-border")
         self.assertNotContains(page, 'value="reboot"')
+
+    def test_fetch_newer_agent(self):
+        source = agent_file.bundled().decode()
+        new = source.replace(f'VERSION = "{__version__}"', 'VERSION = "99.0.0"', 1)
+        url, servers = reverse("plugins:netbox_linux_agent:agent_fetch"), reverse("plugins:netbox_linux_agent:servers")
+
+        def fetch(tag, text):
+            def get(url, **kw):
+                self.assertTrue(url.startswith("https://"))
+                return mock.Mock(status_code=200, content=text.encode(), json=lambda: {"tag_name": tag})
+            with mock.patch("requests.get", get):
+                self.assertRedirects(self.client.post(url), servers)
+            return Settings.load().agent_available
+
+        self.client.force_login(get_user_model().objects.create_user("bob"))
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.agent("checkin/", {"version": __version__, "allow_self_update": True})
+        self.assertEqual(self.client.get(url).status_code, 405)
+        for tag, text in ((__version__, new), ("99.0.0", source), ("99.0.0", new + "\n((("), ("../x", new), ("0.0.1", new),
+                          ("99.0.0", re.sub('MIN_PLUGIN = "[^"]+"', 'MIN_PLUGIN = "99.0.0"', new)), ("99.0.0", new.replace("MIN_PLUGIN", "X"))):
+            self.assertEqual(fetch(tag, text), __version__)
+        self.assertEqual(fetch("99.0.0", new), "99.0.0")
+        self.assertContains(self.client.get(self.srv.get_absolute_url()), 'value="update_agent"')
+        self.assertContains(self.client.get(servers), "99.0.0")
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:install")), "/99.0.0/agent/install.sh")
+        self.assertFalse(Job.objects.exists())  # nothing is sent by itself
+        self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "update_agent"})
+        job = self.agent("checkin/", {"version": __version__, "allow_self_update": True})["job"]
+        self.assertEqual(job["sha256"], hashlib.sha256(new.encode()).hexdigest())
+        raw = self.client.post(API + "self/", headers={"Authorization": "Token " + self.key}).content
+        self.assertEqual(raw, new.encode())
+        # saving the settings keeps it
+        self.client.post(reverse("plugins:netbox_linux_agent:settings"), {"language": "sk", "interval": 30, "inventory_minutes": 60})
+        self.assertEqual(agent_file.agent_script()[0], new.encode())
 
     def test_link_to_netbox(self):
         self.agent("inventory/", INV)

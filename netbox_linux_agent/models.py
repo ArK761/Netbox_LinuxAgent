@@ -7,12 +7,17 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.functional import cached_property
 
 from .version import __version__
 
 
 def hash_key(key):
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def version_key(version):
+    return tuple(int(x) for x in version.split(".")) if version.replace(".", "").isdigit() and ".." not in "." + version + "." else ()
 
 
 class Settings(models.Model):
@@ -22,12 +27,20 @@ class Settings(models.Model):
     interval = models.PositiveIntegerField(default=60, validators=[MinValueValidator(10), MaxValueValidator(3600)])  # seconds
     inventory_minutes = models.PositiveIntegerField(default=60, validators=[MinValueValidator(5), MaxValueValidator(1440)])
 
+    agent_version = models.CharField(max_length=20, blank=True, default="", editable=False)  # a newer agent fetched from GitHub
+    agent_source = models.TextField(blank=True, default="", editable=False)
+
     class Meta:
         verbose_name = verbose_name_plural = "settings"
 
     @classmethod
     def load(cls):
-        return cls.objects.filter(pk=1).first() or cls(pk=1)
+        return cls.objects.defer("agent_source").filter(pk=1).first() or cls(pk=1)
+
+    @property
+    def agent_available(self):
+        """Version of the agent offered to the servers."""
+        return max(self.agent_version, __version__, key=version_key)
 
 
 class Server(models.Model):
@@ -99,7 +112,9 @@ class Server(models.Model):
                 cls.objects.filter(pk=srv.pk, next_key=key).update(key_hash=srv.key_hash, next_key="")
         return srv
 
-    agent_available = __version__
+    @cached_property
+    def agent_available(self):
+        return Settings.load().agent_available
 
     @property
     def rebooting(self):
@@ -107,7 +122,12 @@ class Server(models.Model):
 
     @property
     def agent_old(self):
-        return bool(self.agent_version) and self.agent_version != __version__
+        return bool(self.agent_version) and version_key(self.agent_version) < version_key(self.agent_available)
+
+    @property
+    def agent_can_all(self):
+        """Knows dist-upgrade and reboot."""
+        return version_key(self.agent_version) >= (0, 4, 3)
 
     @property
     def online(self):

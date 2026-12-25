@@ -1,6 +1,7 @@
-# 0.4.4
+# 0.5.0
 
-- **oprava zoznamu používateľov:** chýbali účty s UID pod 1000, ktoré sa dajú použiť na prihlásenie, napr. `librenms` alebo `postgres`
-- zobrazia sa aj doménoví používatelia (AD, LDAP), ktorí majú na serveri domovský adresár alebo sú v miestnej skupine
+- **agenta aktualizuješ bez aktualizácie pluginu:** tlačidlo **Skontrolovať novú verziu agenta** v zozname serverov. NetBox si z GitHubu stiahne iba agenta, overí ho a ponúkne serverom
+- nič sa neinštaluje samo, na servery ide agent až po kliknutí
+- keď nový agent potrebuje aj novší plugin, NetBox to napíše
 
-Bez novej migrácie.
+Nová migrácia 0005.

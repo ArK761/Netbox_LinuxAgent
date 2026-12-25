@@ -8,10 +8,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views import View
 
+from .agent_file import FetchError, fetch_latest
 from .forms import ServerForm, SettingsForm
 from .i18n import t
 from .models import Job, Package, Server, Settings
-from .version import __version__
 
 TPL = "netbox_linux_agent/"
 
@@ -31,19 +31,21 @@ def page_of(request, rows, per=100):
     return page
 
 
-def install_command(request):
+def install_command(request, version):
     """One command, the same for every server, no token in it."""
     url = request.build_absolute_uri(reverse("plugins-api:netbox_linux_agent-api:agent"))
-    return (f"curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{__version__}/agent/install.sh"
+    return (f"curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{version}/agent/install.sh"
             f" | sudo bash -s -- --url {url}" + (" --allow-http" if url.startswith("http://") else ""))
 
 
 class ServersView(PluginView):
     def get(self, request):
-        rows = list(Server.objects.filter(status="approved"))
+        rows, available = list(Server.objects.filter(status="approved")), Settings.load().agent_available
+        for s in rows:
+            s.agent_available = available
         return render(request, TPL + "servers.html", {
             "rows": rows, "waiting": Server.objects.filter(status="pending"), "rejected": Server.objects.filter(status="rejected"),
-            "n_old": sum(s.agent_old for s in rows), "version": __version__, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
+            "n_old": sum(s.agent_old for s in rows), "version": available, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
             "n_reboot": sum(s.reboot_required for s in rows), "n_offline": sum(not s.online for s in rows if s.enabled),
         })
 
@@ -106,7 +108,7 @@ class InstallView(PluginView):
     perm = "add_server"
 
     def get(self, request):
-        return render(request, TPL + "install.html", {"command": install_command(request)})
+        return render(request, TPL + "install.html", {"command": install_command(request, Settings.load().agent_available)})
 
 
 class ServerEditView(PluginView):
@@ -185,9 +187,9 @@ class RunView(PluginView):
             if not packages:
                 messages.warning(request, t("Nie je vybraný žiadny balíček.", "No package is selected."))
                 return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
-        if action in ("dist_check", "dist_upgrade") and (srv.system.get("manager") != "apt" or srv.agent_old):
+        if action in ("dist_check", "dist_upgrade") and (srv.system.get("manager") != "apt" or not srv.agent_can_all):
             raise Http404
-        if action == "reboot" and (not srv.reboot_required or srv.agent_old):
+        if action == "reboot" and (not srv.reboot_required or not srv.agent_can_all):
             messages.error(request, t("Tento server reštart nepotrebuje.", "This server does not need a reboot."))
             return redirect(srv.get_absolute_url())
         if action == "dist_upgrade":  # only what the admin saw in the check: the list comes from the database, not from the form
@@ -243,6 +245,25 @@ class JobCancelView(PluginView):
         if not Job.objects.filter(pk=pk, status__in=active).update(status="cancelled", finished=timezone.now()):
             messages.error(request, t("Úlohu už prevzal agent, nedá sa zrušiť.", "The agent already took the job, it cannot be cancelled."))
         return redirect("plugins:netbox_linux_agent:job", pk=pk)
+
+
+class AgentFetchView(PluginView):
+    """Ask GitHub for a newer agent. The servers get it only after "Update the agent"."""
+    perm = "change_settings"
+    http_method_names = ["post"]
+
+    def post(self, request):
+        try:
+            version = fetch_latest()
+        except FetchError as e:
+            messages.error(request, str(e))
+        else:
+            if version:
+                messages.success(request, t(f"Agent {version} je stiahnutý. Označ servery a klikni Aktualizovať agenta.",
+                                            f"Agent {version} is downloaded. Tick the servers and click Update the agent."))
+            else:
+                messages.info(request, t("Novšia verzia agenta nie je.", "There is no newer agent."))
+        return redirect("plugins:netbox_linux_agent:servers")
 
 
 class SettingsView(PluginView):

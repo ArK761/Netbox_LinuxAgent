@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.4" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.5.0" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.4
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.5.0
 ```
 
 ## 2. Agent (každý Linux server)
@@ -34,7 +34,7 @@ netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.4.4
 
 **Výmena tokenu:** pri serveri **Vygenerovať nový token**, agent si ho sám stiahne a starý prestane platiť.
 Preinštalovaný server sa objaví znova, tlačidlom **Je to preinštalovaný …** si nechá históriu.
-Nové verzie agenta idú z NetBoxu tlačidlom **Aktualizovať agenta** (po aktualizácii pluginu).
+**Nová verzia agenta:** v zozname serverov klikni **Skontrolovať novú verziu agenta**. NetBox si ju stiahne z GitHubu, potom označ servery a klikni **aktualizovať agenta**. Plugin treba aktualizovať, iba keď si to nová verzia vyžaduje, NetBox to napíše.
 
 Na serveri: `netbox-linux-agent --show` (nastavenia), `--print` (čo presne sa posiela), `--set NAZOV hodnota`, `journalctl -u netbox-linux-agent` (log).
 Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set ALLOW_UPDATES no`. Odinštalovanie: `install.sh --uninstall`.
