@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
 DEFAULTS = {
@@ -259,14 +259,27 @@ def apt_busy():
     return False
 
 
-def reboot():
-    """Only when the system really needs it, whatever NetBox says; one minute later, so the result gets to NetBox."""
+def boot_id():
+    """Different after every boot, in a container too (there boot_id belongs to the host, so the start of PID 1 is added)."""
+    return read("/proc/sys/kernel/random/boot_id").strip() + ":" + (read("/proc/1/stat").rpartition(")")[2].split() + [""] * 20)[19]
+
+
+def after_reboot(saved):
+    """The reboot job ends when the server is really back: (status, output)."""
+    if saved["boot"] != boot_id():
+        return "ok", "the server was rebooted and is back"
+    if time.time() - saved["time"] > 600:
+        return "failed", "the server did not reboot in 10 minutes, was the reboot cancelled?"
+    return "running", "the server is rebooting now"
+
+
+def may_reboot():
+    """Only when the system really needs it, whatever NetBox says."""
     if not reboot_required():
         return "failed", "this server does not need a reboot, nothing done"
     if manager() == "apt" and apt_busy():
         return "failed", "packages are being installed just now, nothing done"
-    code = run(["shutdown", "-r", "+1", "Reboot requested in NetBox"])[0]
-    return ("ok", "the server reboots in one minute") if code == 0 else ("failed", "shutdown failed, exit code %s" % code)
+    return "rebooting", "the server is rebooting now"
 
 
 # ---------------------------------------------------------------- system
@@ -671,6 +684,10 @@ class Agent:
             saved = json.loads(read(path, 1 << 22) or "{}")
         except ValueError:
             saved = {}
+        if saved.get("id") == job["id"] and "boot" in saved:
+            status, text = after_reboot(saved)
+            self.post("job/%d/" % job["id"], {"status": status, "output": text})
+            return 10 if status == "running" else 1
         if saved.get("id") != job["id"]:
             saved = {"id": job["id"]}
             self.save(path, saved)
@@ -678,6 +695,17 @@ class Agent:
             self.removes = []
             saved["status"], saved["output"] = self.execute(job)
             saved["removes"] = self.removes
+            if saved["status"] == "rebooting":
+                self.save(path, {"id": job["id"], "boot": boot_id(), "time": time.time()})
+                try:  # NetBox sees at once that it is being done, then the server goes down
+                    self.post("job/%d/" % job["id"], {"status": "running", "output": saved["output"]})
+                except (OSError, ValueError):
+                    pass
+                log("rebooting, requested in NetBox")
+                code = run(["systemctl", "reboot"])[0]
+                if code == 0:
+                    return 10
+                saved.update(status="failed", output="reboot failed, exit code %s" % code)
             self.save(path, saved)
             log("job %s: %s" % (job["id"], saved["status"]))
         elif "status" not in saved:
@@ -747,7 +775,7 @@ class Agent:
             if not yes(self.conf["ALLOW_UPDATES"]):
                 return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
             if job["action"] == "reboot":
-                result = reboot()
+                result = may_reboot()
                 if result[0] == "failed":
                     self.send_inventory()  # rebooted by hand meanwhile: NetBox stops offering it
                 return result
@@ -791,8 +819,7 @@ class Agent:
             self.send_inventory()
             self.fresh = False
         if ans.get("job"):
-            self.handle(ans["job"])
-            return 1  # maybe another job waits
+            return self.handle(ans["job"]) or 1  # maybe another job waits
         return min(max(int(ans.get("interval", 60)), 10), 3600)
 
     said = ""

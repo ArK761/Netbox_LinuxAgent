@@ -180,11 +180,29 @@ class Safety(unittest.TestCase):
     def test_reboot_only_when_needed(self):
         with mock.patch.object(nla, "run", return_value=(0, "")) as r, mock.patch.object(nla, "apt_busy", return_value=False):
             with mock.patch.object(nla, "reboot_required", return_value=False):
-                self.assertEqual(nla.reboot()[0], "failed")
-            r.assert_not_called()
+                self.assertEqual(nla.may_reboot()[0], "failed")
             with mock.patch.object(nla, "reboot_required", return_value=True):
-                self.assertEqual(nla.reboot()[0], "ok")
-            self.assertEqual(r.call_args[0][0][:3], ["shutdown", "-r", "+1"])
+                self.assertEqual(nla.may_reboot()[0], "rebooting")
+            r.assert_not_called()
+
+    def test_reboot_job_ends_after_the_boot(self):
+        self.assertRegex(nla.boot_id(), r"^[0-9a-f-]{36}:\d+$")
+        a, job = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k")), {"id": 9, "action": "reboot"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log"), \
+                mock.patch.object(a, "post") as post, mock.patch.object(nla, "boot_id", return_value="one") as boot, \
+                mock.patch.object(nla, "run", return_value=(0, "")) as r, \
+                mock.patch.object(a, "execute", return_value=("rebooting", "x")) as ex:
+            last = lambda: post.call_args[0][1]["status"]  # noqa: E731
+            for _ in range(2):  # before the reboot, also when the agent restarts
+                self.assertEqual((a.handle(job), last()), (10, "running"))
+            boot.return_value = "two"
+            a.handle(job)
+            self.assertEqual((last(), ex.call_count), ("ok", 1))
+            r.assert_called_once_with(["systemctl", "reboot"])
+            boot.return_value = "one"
+            with mock.patch.object(nla.time, "time", return_value=nla.time.time() + 700):
+                a.handle(job)
+            self.assertEqual(last(), "failed")
 
     @unittest.skipUnless(nla.have("dpkg"), "needs dpkg")
     def test_newer_kernel(self):

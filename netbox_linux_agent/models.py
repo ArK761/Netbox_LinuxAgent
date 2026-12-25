@@ -102,6 +102,10 @@ class Server(models.Model):
     agent_available = __version__
 
     @property
+    def rebooting(self):
+        return self.reboot_required and self.jobs.filter(action="reboot", status__in=Job.ACTIVE).exists()
+
+    @property
     def agent_old(self):
         return bool(self.agent_version) and self.agent_version != __version__
 

@@ -19,7 +19,7 @@
 <tbody>{% for s in rows %}<tr>
 <td><input class="form-check-input" type="checkbox" name="pk" value="{{ s.pk }}" aria-label="{{ s.name }}"></td>
 <td><a href="{{ s.get_absolute_url }}"><strong>{{ s.name }}</strong></a>{% if s.system.hostname and s.system.hostname != s.name %}<br><small class="text-secondary">{{ s.system.hostname }}</small>{% endif %}</td>
-<td>{% online s %}{% if s.reboot_required %} <span class="badge text-bg-orange">{% t "treba reštart" "reboot required" %}</span>{% endif %}</td>
+<td>{% online s %}{% if s.reboot_required and not s.rebooting %} <span class="badge text-bg-orange">{% t "treba reštart" "reboot required" %}</span>{% endif %}</td>
 <td>{{ s.system.os|default:"—" }}</td>
 <td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'updates' %}">{% include 'netbox_linux_agent/_updates.html' with server=s %}</a></td>
 <td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'packages' %}">{{ s.n_packages }}</a></td>

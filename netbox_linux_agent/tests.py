@@ -85,6 +85,20 @@ class AgentAPI(Base):
         self.assertContains(self.client.get(self.srv.get_absolute_url()), 'value="reboot"')
         self.client.post(run, {"action": "reboot"})
         self.assertEqual(self.agent("checkin/", {"version": __version__})["job"]["action"], "reboot")
+        # until the server is back nothing can be clicked again
+        job = Job.objects.get()
+        self.agent(f"job/{job.pk}/", {"status": "running"})
+        page = self.client.get(self.srv.get_absolute_url())
+        self.assertContains(page, "spinner-border")
+        self.assertContains(page, "alert-warning")
+        self.assertNotContains(page, 'value="reboot"')
+        self.client.post(run, {"action": "reboot"})
+        self.assertEqual(Job.objects.count(), 1)
+        self.agent("inventory/", {**INV, "reboot_required": False})
+        self.agent(f"job/{job.pk}/", {"status": "ok"})
+        page = self.client.get(self.srv.get_absolute_url())
+        self.assertNotContains(page, "spinner-border")
+        self.assertNotContains(page, 'value="reboot"')
 
     def test_link_to_netbox(self):
         self.agent("inventory/", INV)

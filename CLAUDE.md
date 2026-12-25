@@ -9,6 +9,7 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - SAFETY (owner): the agent must never delete directories or anything outside its own .new file, no rm / rmtree / shell; the installer deletes only its 3 named files; apt always --no-remove, the only exception is dist_upgrade (owner asked for it): dist_check shows what would be removed, the admin approves, the agent simulates again and removes only approved packages. tests/test_agent.py Safety guards it, never weaken it.
 - Link to NetBox (owner: must be automatic): services.link_to_netbox after every inventory, by name, else by IP, one clear match only, never changes an existing link.
 - Reboot (owner): the button exists ONLY when the server needs a reboot, never a plain reboot button; the agent checks it again itself. After its start the agent always sends a full inventory, so a manual reboot is seen at once. Debian does not flag a new kernel, newer_kernel() does.
+- The reboot job stays running until the agent is back after a new boot (boot_id), meanwhile "Reštartuje sa…" and no other job.
 - update_agent: agent downloads self/, checks sha256, runs the new file with --check, then replaces itself and re-execs. An agent older than the plugin is marked in the list: bump the agent VERSION together with version.py.
 - ACTIONS are a fixed list in the agent AND in models.Job (a test compares them). Never add an action that runs a command text from NetBox.
 - NetBox offers an active job at every check-in until it has the result; the agent saves the job first, so nothing runs twice.

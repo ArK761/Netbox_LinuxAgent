@@ -60,6 +60,8 @@ def online(server):
         return _badge("secondary", _t("vypnutý", "disabled"))
     if not server.last_seen:
         return _badge("secondary", _t("bez agenta", "no agent"))
+    if server.rebooting:
+        return _badge("blue", _t("reštartuje sa", "rebooting"))
     return _badge("green", "online") if server.online else _badge("red", "offline")
 
 

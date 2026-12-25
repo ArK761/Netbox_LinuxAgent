@@ -200,7 +200,7 @@ class RunView(PluginView):
         if job is None:
             messages.error(request, why)
             return redirect(srv.get_absolute_url())
-        if not request.user.has_perm("netbox_linux_agent.view_job"):
+        if action == "reboot" or not request.user.has_perm("netbox_linux_agent.view_job"):
             return redirect(srv.get_absolute_url())
         return redirect("plugins:netbox_linux_agent:job", pk=job.pk)
 

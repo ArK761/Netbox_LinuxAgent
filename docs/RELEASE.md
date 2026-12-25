@@ -1,9 +1,6 @@
-# 0.4.2
+# 0.4.3
 
-- server sa **sám prepojí** so svojím strojom v NetBoxe (Devices alebo Virtual Machines) podľa názvu, inak podľa IP adresy. Ručne zvolené prepojenie sa nemení
-- **dist-upgrade** (Debian, Ubuntu): najprv ukáže, čo sa odstráni, nainštaluje a aktualizuje, spustí sa až po potvrdení. Odstrániť smie iba balíčky, ktoré si potvrdil
-- **Reštartovať**: tlačidlo je tam iba vtedy, keď server reštart naozaj potrebuje, agent si to pred reštartom ešte raz overí. Nové jadro sa zistí aj na Debiane
-- po ručnom reštarte to agent hneď oznámi a tlačidlo zmizne
-- verzia agenta a **Aktualizovať agenta** sú hneď hore pri serveri
+- po kliknutí na **Reštartovať** je namiesto tlačidla **Reštartuje sa…** a na serveri sa nedá spustiť nič ďalšie. Hneď vidno, že agent príkaz prijal a server sa reštartuje. Úloha skončí, až keď sa server vráti a agent reštart potvrdí
+- ak sa server do 10 minút nereštartuje, úloha skončí chybou
 
 Bez novej migrácie.
