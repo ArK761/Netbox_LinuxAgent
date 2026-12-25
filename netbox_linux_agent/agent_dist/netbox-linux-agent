@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -559,7 +559,7 @@ def users():
         rows.append({
             "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
             "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
-            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok, "password": shadow.get(u.pw_name, ""),
+            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000, "password": shadow.get(u.pw_name, ""),
             "ssh_keys": ssh_keys(u.pw_dir), "last_login": logins.get(u.pw_uid, 0),
         })
     return rows

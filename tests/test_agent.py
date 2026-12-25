@@ -150,7 +150,8 @@ class Users(unittest.TestCase):
     def test_service_and_domain_accounts(self):
         U = nla.pwd.struct_passwd
         local = [U(("root", "x", 0, 0, "", "/root", "/bin/bash")), U(("librenms", "x", 999, 999, "", "/opt/librenms", "/bin/bash")),
-                 U(("www-data", "x", 33, 33, "", "/var/www", "/usr/sbin/nologin"))]
+                 U(("www-data", "x", 33, 33, "", "/var/www", "/usr/sbin/nologin")), U(("app", "x", 1014, 5014, "", "/opt/app", "/usr/sbin/nologin")),
+                 U(("nobody", "x", 65534, 65534, "", "/nonexistent", "/usr/sbin/nologin"))]
         eva, adam = U(("eva@corp", "*", 70001, 70001, "", "/home/corp/eva", "/bin/bash")), U(("adam@corp", "*", 70002, 70002, "", "/home/x", "/bin/bash"))
         with mock.patch.object(nla.pwd, "getpwall", return_value=local), mock.patch.object(nla.pwd, "getpwuid", return_value=eva), \
                 mock.patch.object(nla.pwd, "getpwnam", side_effect=lambda n: {"adam@corp": adam}[n]), \
@@ -160,7 +161,7 @@ class Users(unittest.TestCase):
                 mock.patch.object(nla, "ssh_keys", return_value=[]), mock.patch.object(nla, "read", return_value=""), \
                 mock.patch.object(nla, "groups_of", return_value=[]), mock.patch.object(nla, "last_logins", return_value={}):
             rows = {u["name"]: u["human"] for u in nla.users()}
-        self.assertEqual(rows, {"root": True, "librenms": True, "www-data": False, "eva@corp": True, "adam@corp": True})
+        self.assertEqual(rows, {"root": True, "librenms": True, "www-data": False, "app": True, "nobody": False, "eva@corp": True, "adam@corp": True})
 
 
 class Safety(unittest.TestCase):

@@ -1,7 +1,5 @@
-# 0.5.0
+# 0.5.1
 
-- **agenta aktualizuješ bez aktualizácie pluginu:** tlačidlo **Skontrolovať novú verziu agenta** v zozname serverov. NetBox si z GitHubu stiahne iba agenta, overí ho a ponúkne serverom
-- nič sa neinštaluje samo, na servery ide agent až po kliknutí
-- keď nový agent potrebuje aj novší plugin, NetBox to napíše
+- zobrazia sa aj ručne vytvorené účty služieb (UID od 1000), na ktoré sa nedá prihlásiť (`nologin`)
 
-Nová migrácia 0005.
+Mení sa iba agent: stačí **Skontrolovať novú verziu agenta**, plugin 0.5.0 netreba aktualizovať.
