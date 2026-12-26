@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -41,8 +42,9 @@ def install_command(request, version):
 class ServersView(PluginView):
     def get(self, request):
         rows, available = list(Server.objects.filter(status="approved")), Settings.load().agent_available
-        for s in rows:
-            s.agent_available = available
+        held = dict(Package.objects.filter(held=True).order_by().values_list("server").annotate(Count("pk")))
+        for s in rows:  # one query for all, not one for every server
+            s.agent_available, s.n_held = available, held.get(s.pk, 0)
         return render(request, TPL + "servers.html", {
             "rows": rows, "waiting": Server.objects.filter(status="pending"), "rejected": Server.objects.filter(status="rejected"),
             "n_old": sum(s.agent_old for s in rows), "version": available, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
@@ -57,7 +59,8 @@ class ServersView(PluginView):
         if action not in ("refresh", "update_all", "update_security", "update_agent"):
             raise Http404
         ids = [int(x) for x in request.POST.getlist("pk") if x.isdigit()]
-        n = sum(1 for s in Server.objects.filter(pk__in=ids, enabled=True) if queue(s, action, [], request.user)[0])
+        rows = [s for s in Server.objects.filter(pk__in=ids, enabled=True) if action != "update_agent" or s.agent_old]
+        n = sum(1 for s in rows if queue(s, action, [], request.user)[0])
         messages.success(request, t(f"Úlohy zaradené: {n} z {len(ids)}", f"Jobs queued: {n} of {len(ids)}"))
         return redirect("plugins:netbox_linux_agent:servers")
 
@@ -91,7 +94,7 @@ class ServerView(PluginView):
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
             ctx["held"] = srv.packages.filter(held=True)
         elif tab == "packages":
-            rows = srv.packages.all()
+            rows = srv.packages.exclude(version="")
             if request.GET.get("manual") == "1":
                 ctx["manual"], rows = True, rows.filter(manual=True)
             ctx["page"] = page_of(request, rows.filter(name__icontains=q) if q else rows)
@@ -215,7 +218,7 @@ class PackagesView(PluginView):
         q, upd = request.GET.get("q", "").strip(), request.GET.get("updates") == "1"
         rows = Package.objects.none()
         if q or upd:
-            rows = Package.objects.select_related("server").order_by("name", "server__name", "pk")
+            rows = Package.objects.exclude(version="").select_related("server").order_by("name", "server__name", "pk")
             rows = rows.filter(name__icontains=q) if q else rows
             rows = rows.exclude(new_version="") if upd else rows
         return render(request, TPL + "packages.html", {"q": q, "updates": upd, "page": page_of(request, rows)})

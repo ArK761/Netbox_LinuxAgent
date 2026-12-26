@@ -140,13 +140,17 @@ class AgentAPI(Base):
 
     def test_held_package(self):
         held = {"name": "filebeat", "version": "8.1", "arch": "amd64", "new": "", "held": True, "held_new": "8.2"}
-        self.agent("inventory/", {**INV, "packages": [held]})
+        self.agent("inventory/", {**INV, "packages": [held, {"name": "apparmor", "version": "", "held": True}]})
         self.srv.refresh_from_db()
-        self.assertEqual((self.srv.n_updates, self.srv.n_security), (0, 0))
+        self.assertEqual((self.srv.n_updates, self.srv.n_security, self.srv.n_packages, self.srv.n_held), (0, 0, 1, 2))
         self.client.force_login(self.admin)
         page = self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "updates"]))
         self.assertContains(page, "filebeat")
         self.assertContains(page, "8.2")
+        self.assertContains(page, "apparmor")
+        self.assertContains(page, "nie je nainštalovaný")
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "2 hold")
+        self.assertNotContains(self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "packages"])), "apparmor")
         self.assertNotContains(page, 'value="filebeat"')  # cannot be ticked
         self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "update_packages", "package": ["filebeat"]})
         self.assertFalse(Job.objects.exists())

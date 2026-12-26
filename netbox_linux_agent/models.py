@@ -113,6 +113,10 @@ class Server(models.Model):
         return srv
 
     @cached_property
+    def n_held(self):
+        return self.packages.filter(held=True).count()
+
+    @cached_property
     def agent_available(self):
         return Settings.load().agent_available
 

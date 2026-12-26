@@ -177,10 +177,12 @@ class Held(unittest.TestCase):
     def test_never_offered(self):
         def run(cmd, *a):
             return 0, {"dpkg-query": "hi \tfilebeat\t8.1\tamd64\tx\nii \tjq\t1\tamd64\tx\n", "apt": "filebeat/s-security 8.2 amd64 [upgradable from: 8.1]\n"
-                       "jq/s 2 amd64 [upgradable from: 1]\n"}.get(cmd[0], "")
+                       "jq/s 2 amd64 [upgradable from: 1]\n", "apt-mark": "apparmor\nfilebeat\n" if "showhold" in cmd else ""}.get(cmd[0], "")
         with mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "native_arch", return_value="amd64"), \
                 mock.patch.object(nla, "run", run):
             rows = nla.packages()
+            absent = rows.pop(0)
+            self.assertEqual((absent["name"], absent["version"], absent["held"], absent["new"]), ("apparmor", "", True, ""))
             held = rows[0]
             self.assertEqual((held["name"], held["new"], held["security"], held["held_new"]), ("filebeat", "", False, "8.2"))
             self.assertEqual(rows[1]["new"], "2")

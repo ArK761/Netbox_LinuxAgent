@@ -1,5 +1,6 @@
-# 0.6.0
+# 0.6.1
 
-- balíčky pozastavené cez `apt-mark hold` sa **neponúkajú ani nepočítajú medzi aktualizácie**. V karte Aktualizácie sú zvlášť ako pozastavené, aj s verziou, ktorá čaká v repozitári
+- pozastavené balíčky sú presne podľa `apt-mark showhold`, teda aj tie, ktoré nie sú nainštalované. Vidno ich aj na serveri bez aktualizácií a ich počet je v zozname serverov
+- zoznam serverov: **označiť všetky** jedným kliknutím
 
-Aktualizuj plugin aj agenta. Nová migrácia 0006.
+Aktualizuj plugin aj agenta. Bez novej migrácie.

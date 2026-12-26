@@ -154,7 +154,7 @@ class InventoryView(AgentView):
             Server.objects.select_for_update().get(pk=self.server.pk)
             self.server.packages.all().delete()
             Package.objects.bulk_create([Package(server=self.server, **p) for p in packages], batch_size=1000)
-            self.seen(last_inventory=timezone.now(), n_packages=len(packages), n_updates=sum(1 for p in packages if p["new_version"]),
+            self.seen(last_inventory=timezone.now(), n_packages=sum(1 for p in packages if p["version"]), n_updates=sum(1 for p in packages if p["new_version"]),
                       n_security=sum(1 for p in packages if p["security"]), **fields)
         try:
             with transaction.atomic():

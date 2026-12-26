@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -197,6 +197,13 @@ def packages():
         fmt = "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${binary:Summary}\n"
         manual = {x.split(":")[0] for x in run(["apt-mark", "showmanual"])[1].split()}
         rows = parse_dpkg(run(["dpkg-query", "-W", "-f", fmt])[1], manual)
+        for name in run(["apt-mark", "showhold"])[1].split():
+            name, _, arch = name.partition(":")
+            mine = [r for r in rows if r["name"] == name and arch in ("", r["arch"])]
+            for r in mine:
+                r["held"] = True
+            if not mine:  # held, but not installed (nobody can install it by mistake): shown too
+                rows.append({"name": name, "version": "", "arch": arch, "summary": "", "manual": False, "held": True})
         updates = parse_apt_upgradable(run(["apt", "list", "--upgradable"])[1])
     elif manager() == "dnf":
         rows = parse_rpm(run(["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SUMMARY}\n"])[1])
