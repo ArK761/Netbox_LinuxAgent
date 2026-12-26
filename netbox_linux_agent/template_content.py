@@ -1,5 +1,6 @@
 from netbox.plugins import PluginTemplateExtension
 
+from .accounts import can_view
 from .models import Server
 
 
@@ -8,7 +9,7 @@ class LinuxPanel(PluginTemplateExtension):
     models = ["dcim.device", "virtualization.virtualmachine"]
 
     def right_page(self):
-        if not self.context["request"].user.has_perm("netbox_linux_agent.view_server"):
+        if not can_view(self.context["request"].user):
             return ""
         obj = self.context["object"]
         field = "device" if obj._meta.model_name == "device" else "virtual_machine"

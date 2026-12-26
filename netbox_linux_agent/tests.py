@@ -6,15 +6,17 @@ import re
 import secrets
 from unittest import mock
 
+from core.models import ObjectType
 from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 from ipam.models import IPAddress
+from users.models import ObjectPermission
 from virtualization.models import VirtualMachine, VMInterface
 
 from . import agent_file
-from .models import Job, Server, Settings, hash_key
+from .models import AuditEvent, Job, Server, Settings, hash_key
 from .services import clean_inventory
 from .version import __version__
 
@@ -280,7 +282,7 @@ class AgentAPI(Base):
         self.assertEqual(Job.objects.count(), 1)  # one active job per server
         for _ in range(2):  # offered again until the result
             ans = self.agent("checkin/", {})
-            self.assertEqual(ans["job"], {"id": job.pk, "action": "update_packages", "packages": ["vim"]})
+            self.assertEqual(ans["job"], {"id": job.pk, "action": "update_packages", "packages": ["vim"], "params": {}})
             self.assertFalse(ans["inventory"])
         other = self.make("other")[1]
         self.assertFalse(self.agent(f"job/{job.pk}/", {"status": "ok"}, key=other)["saved"])
@@ -334,3 +336,97 @@ class Pages(Base):
         dev.delete()
         self.srv.refresh_from_db()
         self.assertIsNone(self.srv.device)
+
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f eva@pc"
+
+
+class Accounts(Base):
+    def setUp(self):
+        super().setUp()
+        self.users = [{"name": n, "uid": uid, "level": lv, "human": True, "local": True, "login": True, "disabled": False, "keys": [], "groups": [], "sudo": [], "password": "set"}
+                      for n, uid, lv in (("root", 0, "root"), ("eva", 1000, "admin"))]
+        self.users[1]["keys"] = [{"type": "ssh-rsa", "fp": "SHA256:abc", "comment": "eva@old", "bits": 1024}]
+        self.agent("inventory/", {**INV, "users": self.users})
+        Server.objects.filter(pk=self.srv.pk).update(allow_accounts=True)
+        self.add = reverse("plugins:netbox_linux_agent:account", args=["key_add"])
+        self.target = f"{self.srv.pk}:eva"
+
+    def on(self):
+        Settings.objects.update_or_create(pk=1, defaults={"pin_integration": True, "accounts_enabled": True, "language": "en"})
+        self.enterContext(mock.patch("netbox_linux_agent.accounts.gate", return_value=None))
+        self.enterContext(mock.patch("netbox_linux_agent.accounts.entry_gate", return_value=None))
+
+    def test_off_and_without_pin(self):
+        self.client.force_login(self.admin)
+        self.client.post(self.add, {"target": self.target, "key": KEY})
+        self.assertEqual(Job.objects.count(), 0)  # switched off
+        Settings.objects.update_or_create(pk=1, defaults={"pin_integration": True, "accounts_enabled": True})
+        r = self.client.post(self.add, {"target": self.target, "key": KEY})
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/user-pin/", r.url)
+        self.assertEqual(Job.objects.count(), 0)  # no PIN, no change
+
+    def test_only_administrator(self):
+        self.on()
+        Job.objects.create(server=self.srv, action="user_lock", params={"user": "eva"})
+        bob = get_user_model().objects.create_user("bob")
+        perm = ObjectPermission.objects.create(name="p", actions=["view", "add", "change", "delete"])
+        perm.object_types.set(ObjectType.objects.filter(app_label="netbox_linux_agent"))
+        perm.users.add(bob)
+        self.client.force_login(bob)
+        for u in (self.add, reverse("plugins:netbox_linux_agent:keys"), reverse("plugins:netbox_linux_agent:audit")):
+            self.assertEqual(self.client.get(u).status_code, 403)
+        self.assertEqual(self.client.post(self.add, {"target": self.target, "key": KEY}).status_code, 403)
+        self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])).status_code, 404)
+        self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "user_lock"})
+        self.assertEqual(Job.objects.count(), 1)
+        self.assertEqual(list(Job.seen_by(bob)), [])
+
+    def test_actions(self):
+        self.on()
+        self.client.force_login(self.admin)
+        for bad in ("", "x", "-----BEGIN OPENSSH PRIVATE KEY-----", KEY + "\n" + KEY, 'command="id" ' + KEY):
+            self.client.post(self.add, {"target": self.target, "key": bad})
+        self.client.post(self.add, {"target": f"{self.srv.pk}:nobody", "key": KEY})
+        self.client.post(self.add, {"key": KEY})
+        self.assertEqual(Job.objects.count(), 0)
+        self.client.post(self.add, {"target": self.target, "key": KEY + "\n"})
+        job = Job.objects.get()
+        self.assertEqual((job.action, job.params), ("key_add", {"user": "eva", "key": KEY}))
+        self.assertEqual(self.agent("checkin/", {})["job"]["params"], job.params)
+        self.agent(f"job/{job.pk}/", {"status": "ok", "output": "eva: the key was added"})
+        lock = reverse("plugins:netbox_linux_agent:account", args=["user_lock"])
+        self.client.post(lock, {"target": f"{self.srv.pk}:root"})
+        self.assertEqual(Job.objects.count(), 1)  # never root
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:keys")), "SHA256:abc")
+        self.assertEqual(self.client.get(self.add).status_code, 200)
+        r = self.client.get(reverse("plugins:netbox_linux_agent:audit"))
+        self.assertContains(r, "the key was added")
+        self.assertContains(r, self.admin.username)
+
+    def test_changes_on_server_are_logged(self):
+        self.users[1].update(level="user", keys=[{"type": "ssh-ed25519", "fp": "SHA256:new", "comment": "x", "bits": 0}], disabled=True)
+        self.agent("inventory/", {**INV, "users": self.users + [{**self.users[0], "name": "mallory", "uid": 0}]})
+        codes = set(AuditEvent.objects.values_list("code", flat=True))
+        self.assertLessEqual({"seen_user_new", "seen_rights", "seen_locked", "seen_key_new", "seen_key_gone"}, codes)
+        n = AuditEvent.objects.count()
+        self.agent("inventory/", {**INV, "users": self.users + [{**self.users[0], "name": "mallory", "uid": 0}]})
+        self.assertEqual(AuditEvent.objects.count(), n)
+
+    def test_integration_switch(self):
+        self.client.force_login(self.admin)
+        url, data = reverse("plugins:netbox_linux_agent:settings"), {"language": "en", "interval": 60, "inventory_minutes": 60}
+        self.client.post(url, {**data, "accounts_enabled": "on"})
+        self.assertFalse(Settings.load().accounts_enabled)  # not without the integration
+        r = self.client.post(url, {**data, "pin_integration": "on"})
+        self.assertIn("/user-pin/", r.url)
+        self.assertFalse(Settings.load().pin_integration)  # not without the PIN
+        with mock.patch("netbox_linux_agent.accounts.gate", return_value=None):
+            self.client.post(url, {**data, "pin_integration": "on", "accounts_enabled": "on"})
+        self.assertTrue(Settings.load().pin_integration)
+        r = self.client.get(reverse("plugins:netbox_linux_agent:servers"))
+        self.assertIn("/user-pin/", r.url)  # every page needs the PIN
+        self.agent("checkin/", {})  # agents go on
+        self.client.force_login(get_user_model().objects.create_user("bob"))
+        self.assertNotContains(self.client.get(reverse("plugins:netbox_linux_agent:servers"), follow=True), "web1", status_code=403)

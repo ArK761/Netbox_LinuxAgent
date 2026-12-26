@@ -12,7 +12,9 @@ menu = PluginMenu(
     groups=(("Linux Agent", (
         _item("servers", "Servery", "Servers", "view_server"),
         _item("packages", "Hľadať balíčky", "Find packages", "view_server"),
+        _item("keys", "SSH kľúče", "SSH keys", "manage_server"),
         _item("jobs", "Úlohy", "Jobs", "view_job"),
+        _item("audit", "Audit", "Audit log", "manage_server"),
         _item("settings", "Nastavenia", "Settings", "change_settings"),
     )),),
     icon_class="mdi mdi-penguin",

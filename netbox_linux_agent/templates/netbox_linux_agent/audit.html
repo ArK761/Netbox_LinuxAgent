@@ -1,0 +1,10 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}Audit{% endblock %}
+{% block content %}
+<form class="mb-3 d-flex gap-3 align-items-center flex-wrap" method="get"><input class="form-control w-auto" type="search" name="q" value="{{ q }}" placeholder="{% t 'Kto, server, detail' 'Who, server, detail' %}" aria-label="{% t 'Hľadať' 'Search' %}"><select class="form-select w-auto" name="only" aria-label="{% t 'Čo zobraziť' 'What to show' %}">
+<option value="">{% t "Všetko" "Everything" %}</option><option value="people"{% if only == 'people' %} selected{% endif %}>{% t "Čo robili ľudia" "Actions of people" %}</option><option value="servers"{% if only == 'servers' %} selected{% endif %}>{% t "Zmeny na serveroch" "Changes on servers" %}</option><option value="failed"{% if only == 'failed' %} selected{% endif %}>{% t "Iba chyby" "Failures only" %}</option></select><button class="btn btn-primary">{% t "Hľadať" "Search" %}</button></form>
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Kedy" "When" %}</th><th>{% t "Kto" "Who" %}</th><th>{% t "Server" "Server" %}</th><th>{% t "Čo" "What" %}</th><th>{% t "Detail" "Detail" %}</th></tr></thead><tbody>
+{% for e in page %}<tr><td class="text-nowrap">{{ e.created|date:"d.m.Y H:i:s" }}</td><td>{% if e.username %}<strong>{{ e.username }}</strong>{% if e.ip %}<br><small class="text-secondary">{{ e.ip }}</small>{% endif %}{% else %}<span class="text-secondary">agent</span>{% endif %}</td><td>{% if e.server %}<a href="{{ e.server.get_absolute_url }}">{{ e.server_name }}</a>{% else %}{{ e.server_name|default:"—" }}{% endif %}</td><td>{{ e|event }}{% if e.ok is True %} <span class="badge text-bg-green">OK</span>{% elif e.ok is False %} <span class="badge text-bg-red">{% t "chyba" "failed" %}</span>{% endif %}</td><td class="text-secondary" style="word-break:break-word">{{ e.detail }}</td></tr>
+{% empty %}<tr><td colspan="5" class="text-secondary">{% t "Zatiaľ nič." "Nothing yet." %}</td></tr>{% endfor %}</tbody></table></div>{% include 'netbox_linux_agent/_pages.html' %}</div>
+{% endblock %}

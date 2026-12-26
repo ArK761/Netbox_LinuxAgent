@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import tempfile
@@ -58,8 +59,10 @@ class Parsers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d, ".ssh")
             p.mkdir()
-            (p / "authorized_keys").write_text("# c\nssh-ed25519 " + "A" * 60 + " me@pc\nroot:$6$hash:1::\n")
-            self.assertEqual(nla.ssh_keys(d), ["ssh-ed25519 me@pc"])
+            (p / "authorized_keys").write_text("# c\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me@pc\nroot:$6$hash:1::\n")
+            key, = nla.ssh_keys(d)
+            self.assertEqual((key["type"], key["comment"]), ("ssh-ed25519", "me@pc"))
+            self.assertNotIn("AAAA", str(key))
 
 
 class Jobs(unittest.TestCase):
@@ -190,6 +193,65 @@ class Held(unittest.TestCase):
             self.assertEqual(nla.job_command("update_security", [], rows), [])
 
 
+K1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f eva@pc"
+
+
+class Accounts(unittest.TestCase):
+    def test_keys_file(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = pathlib.Path(home, ".ssh", "authorized_keys")
+            nla.edit_keys(home, add=K1)
+            self.assertEqual((path.read_text(), path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (K1 + "\n", 0o600, 0o700))
+            self.assertIn("already", nla.edit_keys(home, add=K1.replace("eva@pc", "x")))
+            other = '# note\nfrom="10.0.0.1" ' + K1 + "\nssh-rsa broken\nlast line"
+            path.write_text(other)
+            fp = nla.parse_key(K1)["fp"]
+            self.assertRegex(fp, r"^SHA256:[\w+/]{43}$")
+            nla.edit_keys(home, remove=fp)
+            self.assertEqual(path.read_text(), "# note\nssh-rsa broken\nlast line")
+            with self.assertRaises(ValueError):
+                nla.edit_keys(home, remove=fp)
+            target = pathlib.Path(home, "target")
+            target.write_text("keep")
+            os.replace(path, path.with_name("old"))
+            path.symlink_to(target)
+            with self.assertRaises(OSError):  # never through a link
+                nla.edit_keys(home, add=K1)
+            self.assertEqual(target.read_text(), "keep")
+
+    def test_only_good_keys(self):
+        self.assertEqual(nla.clean_key(K1), K1)
+        for bad in ("", "x", K1 + "\n" + K1, 'command="id" ' + K1, K1.replace("AAAAC3", "AAAAC4"), K1.replace("ssh-ed25519 ", "ssh-rsa "), "-----BEGIN"):
+            with self.assertRaises(ValueError, msg=bad):
+                nla.clean_key(bad)
+        self.assertEqual(nla.clean_key(K1 + " $(id)"), K1 + "___id_")
+
+    def test_locks(self):
+        def user(name, uid=1000, level="user", **kw):
+            return dict({"name": name, "uid": uid, "level": level, "human": True, "local": True, "login": True, "disabled": False,
+                         "password": "set", "keys": []}, **kw)
+        people = [user("root", 0, "root"), user("eva", 1001, "admin"), user("bob", 1002), user("www-data", 33, human=False), user("ad", local=False)]
+        with mock.patch.object(nla, "users", return_value=people), mock.patch.object(nla, "run", return_value=(0, "")) as r, \
+                mock.patch.object(nla.Agent, "save"), mock.patch.object(nla, "lock_file", return_value={"bob": ["", "locked"]}):
+            for name in ("root", "www-data", "ad", "nobody-knows", "eva", ""):  # eva = the last administrator
+                self.assertEqual(nla.account_job("user_lock", {"user": name})[0], "failed", name)
+            r.assert_not_called()
+            self.assertEqual(nla.account_job("user_lock", {"user": "bob"})[0], "ok")
+            r.assert_called_once_with(["usermod", "-L", "-e", "1", "bob"])
+            people.append(user("adam", 1003, "admin"))
+            self.assertEqual(nla.account_job("user_lock", {"user": "eva"})[0], "ok")
+            r.reset_mock()
+            nla.account_job("user_unlock", {"user": "bob"})
+            r.assert_called_once_with(["usermod", "-e", "", "bob"])  # it had no password before
+
+    def test_off_by_default(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k"))
+        with mock.patch.object(a, "post"), mock.patch.object(nla, "account_job") as job:
+            for action in nla.ACCOUNT_ACTIONS:
+                self.assertEqual(a.execute({"id": 1, "action": action})[0], "failed")
+            job.assert_not_called()
+
+
 class Safety(unittest.TestCase):
     """Owner's rule: the agent deletes no directories and no system files, NetBox cannot make it run a shell."""
 
@@ -261,7 +323,7 @@ class Safety(unittest.TestCase):
 class SameAsPlugin(unittest.TestCase):
     def test_actions_and_version(self):
         models = (ROOT / "models.py").read_text()
-        self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models).group(1)), nla.ACTIONS)
+        self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         self.assertIn(f'"{nla.VERSION}"', (ROOT / "version.py").read_text())
         self.assertIn(f'REF="{nla.VERSION}"', (ROOT.parent / "agent" / "install.sh").read_text())
 

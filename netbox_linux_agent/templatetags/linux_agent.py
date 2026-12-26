@@ -88,7 +88,9 @@ def kind(value):
 
 @register.filter
 def action(value):
-    return {"dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
+    return {"key_add": _t("Pridať SSH kľúč", "Add an SSH key"), "key_remove": _t("Odobrať SSH kľúč", "Remove an SSH key"),
+            "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),
+            "dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
             "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
             "update_packages": _t("Aktualizovať vybrané", "Update selected"), "update_agent": _t("Aktualizovať agenta", "Update the agent")}.get(value, value)
 
@@ -103,3 +105,25 @@ def status(value):
 @register.filter
 def disk_color(pct):
     return "red" if pct >= 85 else "yellow" if pct >= 60 else "green"
+
+
+@register.filter
+def event(e):
+    """Text of an audit event."""
+    if e.code.startswith(("job_", "done_")):
+        kind, name = e.code.split("_", 1)
+        return (_t("Úloha: ", "Job: ") if kind == "job" else _t("Dokončené: ", "Finished: ")) + action(name)
+    return {
+        "enroll": _t("Nový server žiada o potvrdenie", "A new server asks for approval"), "approve": _t("Server potvrdený", "Server approved"),
+        "reject": _t("Server odmietnutý", "Server rejected"), "token": _t("Vygenerovaný nový token", "New token generated"),
+        "edit": _t("Server upravený", "Server edited"), "delete": _t("Server zmazaný z NetBoxu", "Server deleted from NetBox"),
+        "cancel": _t("Úloha zrušená", "Job cancelled"), "agent_fetch": _t("Stiahnutá nová verzia agenta", "New agent downloaded"),
+        "settings": _t("Zmenené nastavenia", "Settings changed"),
+        "seen_user_new": _t("Na serveri pribudol používateľ", "New user on the server"), "seen_user_gone": _t("Na serveri zmizol používateľ", "User gone from the server"),
+        "seen_rights": _t("Na serveri sa zmenili práva", "Rights changed on the server"), "seen_locked": _t("Na serveri je zablokovaný používateľ", "User locked on the server"),
+        "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
+        "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
+        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
+        "seen_accounts_on": _t("Na serveri povolená správa účtov", "Managing of accounts allowed on the server"),
+        "seen_accounts_off": _t("Na serveri zakázaná správa účtov", "Managing of accounts forbidden on the server"),
+    }.get(e.code, e.code)

@@ -12,5 +12,19 @@ class LinuxAgentConfig(PluginConfig):
     base_url = "linux-agent"
     min_version = "4.7.0"
 
+    def ready(self):
+        super().ready()
+        from . import accounts
+
+        if accounts.pin_installed():
+            import warnings
+
+            from django.db import connection
+
+            with warnings.catch_warnings():  # UserPIN touches the database connection here, nothing is read
+                warnings.simplefilter("ignore", RuntimeWarning)
+                accounts.register_area()
+            connection.close()
+
 
 config = LinuxAgentConfig

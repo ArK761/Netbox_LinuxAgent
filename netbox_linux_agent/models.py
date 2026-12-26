@@ -28,6 +28,8 @@ class Settings(models.Model):
     inventory_minutes = models.PositiveIntegerField(default=60, validators=[MinValueValidator(5), MaxValueValidator(1440)])
 
     agent_version = models.CharField(max_length=20, blank=True, default="", editable=False)  # a newer agent fetched from GitHub
+    pin_integration = models.BooleanField(default=False)  # the plugin is a protected area of NetBox_UserPIN
+    accounts_enabled = models.BooleanField(default=False)  # SSH keys and locking of users, needs NetBox_UserPIN
     agent_source = models.TextField(blank=True, default="", editable=False)
 
     class Meta:
@@ -56,6 +58,7 @@ class Server(models.Model):
     machine = models.CharField(max_length=64, blank=True, editable=False)  # the machine the token belongs to
     # reported by the agent
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
+    allow_accounts = models.BooleanField(default=False, editable=False)  # ALLOW_ACCOUNTS=yes on the server
     allow_self_update = models.BooleanField(default=True, editable=False)
     allow_updates = models.BooleanField(default=True, editable=False)
     ip = models.GenericIPAddressField(null=True, blank=True, editable=False)
@@ -172,12 +175,15 @@ class Package(models.Model):
 
 class Job(models.Model):
     # THE ONLY actions; the agent has the same list (tests compare them)
-    ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot")
+    ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
+               "key_add", "key_remove", "user_lock", "user_unlock")
+    ACCOUNT_ACTIONS = ("key_add", "key_remove", "user_lock", "user_unlock")  # only through accounts.py: administrator + PIN
     ACTIVE = ("queued", "sent", "running")
 
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="jobs")
     action = models.CharField(max_length=20)
     packages = models.JSONField(default=list, blank=True)
+    params = models.JSONField(default=dict, blank=True)  # user, key, fp of the account actions
     status = models.CharField(max_length=10, default="queued")  # queued, sent, running, ok, failed, cancelled
     output = models.TextField(blank=True)
     user = models.ForeignKey(django_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
@@ -190,3 +196,37 @@ class Job(models.Model):
 
     def __str__(self):
         return f"{self.server} #{self.pk}"
+
+    @property
+    def detail(self):
+        if self.action in self.ACCOUNT_ACTIONS:
+            key = self.params.get("key", "").split(" ")
+            return " · ".join(x for x in (self.params.get("user", ""), key[2] if len(key) > 2 else "", self.params.get("fp", "")) if x)
+        return ", ".join(self.packages)
+
+    @classmethod
+    def seen_by(cls, user):
+        """Who may not manage accounts does not see these jobs either."""
+        from .accounts import can_manage
+
+        rows = cls.objects.all()
+        return rows if can_manage(user) else rows.exclude(action__in=cls.ACCOUNT_ACTIONS)
+
+
+class AuditEvent(models.Model):
+    """Who did what and what happened. Rows are only added; the names stay when the user or the server is deleted."""
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(django_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    username = models.CharField(max_length=150, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    server = models.ForeignKey(Server, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    server_name = models.CharField(max_length=100, blank=True)
+    code = models.CharField(max_length=30)
+    detail = models.CharField(max_length=1000, blank=True)
+    ok = models.BooleanField(null=True)  # result; None = only an information
+
+    class Meta:
+        ordering = ("-pk",)
+
+    def __str__(self):
+        return f"{self.created} {self.code}"

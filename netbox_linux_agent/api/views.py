@@ -11,6 +11,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from .. import audit
 from ..agent_file import agent_script
 from ..models import Job, Package, Server, Settings, hash_key
 from ..services import clean_inventory, link_to_netbox
@@ -115,6 +116,7 @@ class EnrollView(View):
                     name=Server.free_name(host), status="pending", key_hash=hash_key(key), machine=machine, ip=client_ip(request),
                     last_seen=timezone.now(), agent_version=str(data.get("version", ""))[:20],
                     system={"hostname": host, "os": str(data.get("os", "")).replace("\x00", "")[:200]})
+            audit.log("enroll", srv, detail=f"{srv.ip} {srv.system['os']}")
         return JsonResponse({"reason": refusal(srv, machine)})
 
 
@@ -129,8 +131,13 @@ class CheckinView(AgentView):
         st, srv = Settings.load(), self.server
         if self.machine and not srv.machine:  # first contact: from now on the token works only on this machine
             Server.objects.filter(pk=srv.pk, machine="").update(machine=self.machine)
+        version = str(data.get("version", ""))[:20]
+        if srv.agent_version and version != srv.agent_version:
+            audit.log("seen_agent", srv, detail=f"{srv.agent_version} -> {version}")
+        if bool(data.get("allow_accounts", False)) != srv.allow_accounts:
+            audit.log("seen_accounts_on" if data.get("allow_accounts") else "seen_accounts_off", srv)
         self.seen(agent_version=str(data.get("version", ""))[:20], allow_updates=bool(data.get("allow_updates", True)),
-                  allow_self_update=bool(data.get("allow_self_update", False)), ip=client_ip(request))
+                  allow_self_update=bool(data.get("allow_self_update", False)), allow_accounts=bool(data.get("allow_accounts", False)), ip=client_ip(request))
         # sent / running are offered again until the result is here; the agent never runs the same job twice
         with transaction.atomic():
             job = srv.jobs.select_for_update().filter(status__in=Job.ACTIVE).order_by("pk").first()
@@ -142,7 +149,7 @@ class CheckinView(AgentView):
             "interval": st.interval,
             "inventory": age is None or age >= st.inventory_minutes,
             "token": srv.next_key or None,  # a new token made in NetBox: the agent saves it and uses it
-            "job": {"id": job.pk, "action": job.action, "packages": job.packages,
+            "job": {"id": job.pk, "action": job.action, "packages": job.packages, "params": job.params,
                     **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None,
         })
 
@@ -151,11 +158,14 @@ class InventoryView(AgentView):
     def post(self, request):
         fields, packages = clean_inventory(read_json(request))
         with transaction.atomic():
-            Server.objects.select_for_update().get(pk=self.server.pk)
+            before = Server.objects.select_for_update().get(pk=self.server.pk)
             self.server.packages.all().delete()
             Package.objects.bulk_create([Package(server=self.server, **p) for p in packages], batch_size=1000)
             self.seen(last_inventory=timezone.now(), n_packages=sum(1 for p in packages if p["version"]), n_updates=sum(1 for p in packages if p["new_version"]),
                       n_security=sum(1 for p in packages if p["security"]), **fields)
+        audit.log_changes(before, before.users, fields["users"])
+        if 0 < fields["system"]["uptime"] < before.system.get("uptime", 0):
+            audit.log("seen_reboot", before)
         try:
             with transaction.atomic():
                 self.server.refresh_from_db()
@@ -181,4 +191,8 @@ class JobView(AgentView):
             check.update(packages=[str(x)[:200] for x in removes[:2000]])
         # only an active job of this very server; a finished one never changes
         n = self.server.jobs.filter(pk=pk, status__in=("sent", "running")).update(**fields)
+        if n and status != "running":
+            job = self.server.jobs.get(pk=pk)
+            last = (job.output.strip().splitlines() or [""])[-1] if job.action not in ("dist_check",) else ""
+            audit.log("done_" + job.action, self.server, detail=f"#{pk} {last[:300]}", ok=status == "ok")
         return JsonResponse({"saved": bool(n)})

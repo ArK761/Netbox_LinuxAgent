@@ -6,6 +6,7 @@ NetBox can ask only for the ACTIONS below; package names are accepted only from 
 Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).
 """
 import argparse
+import base64
 import fcntl
 import glob
 import gzip
@@ -21,6 +22,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -29,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -38,10 +40,13 @@ DEFAULTS = {
     "KEY": "",               # token: NetBox makes it when you approve this server, the agent downloads it by itself
     "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
     "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
+    "ALLOW_ACCOUNTS": "no",  # yes = NetBox can add and remove SSH keys and lock users here; only root of this server can switch it on
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
-ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot")
+ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
+           "key_add", "key_remove", "user_lock", "user_unlock")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "user_lock", "user_unlock")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -556,40 +561,195 @@ def last_logins(people):
     return res
 
 
+KEY_TYPES = r"(?:sk-)?(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+)(?:@openssh\.com)?"
+
+
+def parse_key(line):
+    """One line of authorized_keys -> {type, fp, comment, bits, blob} or None."""
+    line = line.strip()
+    m = None if line.startswith("#") else re.search(r"(?:^|\s)(" + KEY_TYPES + r")\s+([A-Za-z0-9+/]{20,}={0,2})(?:\s+(.*))?$", line)
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+        parts, pos = [], 0
+        while pos < len(raw):
+            size = struct.unpack(">I", raw[pos:pos + 4])[0]
+            if pos + 4 + size > len(raw):
+                return None
+            parts.append(raw[pos + 4:pos + 4 + size])
+            pos += 4 + size
+    except (ValueError, struct.error):
+        return None
+    if len(parts) < 2 or parts[0] != m.group(1).encode():
+        return None
+    number = {"ssh-rsa": 2, "ssh-dss": 1}.get(m.group(1))
+    bits = int.from_bytes(parts[number], "big").bit_length() if number and len(parts) > number else 0
+    return {"type": m.group(1), "fp": "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="),
+            "comment": (m.group(3) or "").strip()[:100], "bits": bits, "blob": m.group(2)}
+
+
 def ssh_keys(home):
-    """Type and comment of the authorized keys (never the key itself)."""
+    """The authorized keys: type, comment and fingerprint (never the key itself)."""
     keys = []
     for name in ("authorized_keys", "authorized_keys2"):
         path = os.path.join(home, ".ssh", name)
         if not os.path.isfile(path):  # a user could put a pipe here: never open anything else than a file
             continue
-        for line in read(path).splitlines():
-            m = re.search(r"((?:sk-)?(?:ssh|ecdsa)-[\w@.-]+)\s+[A-Za-z0-9+/=]{20,}\s*(.*)$", line.strip())
-            if m and not line.strip().startswith("#"):
-                keys.append((m.group(1) + " " + m.group(2)).strip()[:120])
-    return keys[:50]
+        for line in read(path, 1 << 20).splitlines():
+            k = parse_key(line)
+            if k:
+                keys.append({x: k[x] for x in ("type", "fp", "comment", "bits")})
+    return keys[:200]
 
 
 def users():
-    shadow = {}
+    shadow, expired = {}, {}
+    local = {x.split(":")[0] for x in read("/etc/passwd", 1 << 20).splitlines()}
     for line in read("/etc/shadow", 1 << 20).splitlines():
         p = line.split(":")
         if len(p) > 1:  # only the state leaves this server, never the hash
+            expired[p[0]] = len(p) > 7 and p[7].isdigit() and int(p[7]) <= time.time() // 86400
             shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
     people, sudo = accounts(), have("sudo")
     logins, made_by_system = last_logins(people), system_accounts()
     rows = []
     for u in people:
-        groups = groups_of(u)
+        groups, keys = groups_of(u), ssh_keys(u.pw_dir)
         rules = parse_sudo(run(["sudo", "-n", "-l", "-U", u.pw_name], 20)[1]) if sudo and u.pw_uid else []
         shell_ok = not u.pw_shell.endswith(("nologin", "false", "/sync", "/shutdown", "/halt"))
         rows.append({
             "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
             "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
             "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000 or u.pw_name not in made_by_system, "password": shadow.get(u.pw_name, ""),
-            "ssh_keys": ssh_keys(u.pw_dir), "last_login": logins.get(u.pw_uid, 0),
+            "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys], "keys": keys,
+            "disabled": expired.get(u.pw_name, False), "local": u.pw_name in local, "last_login": logins.get(u.pw_uid, 0),
         })
     return rows
+
+
+# ---------------------------------------------------------------- changes of accounts (only with ALLOW_ACCOUNTS=yes)
+
+def as_user(u, func):
+    """Run func() in a child process with the rights of this user: root must never write into a directory a user controls
+    (a link there could lead anywhere). Returns (ok, text)."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.initgroups(u.pw_name, u.pw_gid)
+            os.setgid(u.pw_gid)
+            os.setuid(u.pw_uid)
+            os.umask(0o077)
+            answer = "1" + func()
+        except Exception as e:  # noqa: BLE001 - reported to the parent
+            answer = "0%s" % e
+        os.write(w, answer.encode("utf-8", "replace")[:2000])
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as f:
+        text = f.read().decode("utf-8", "replace")
+    os.waitpid(pid, 0)
+    return text[:1] == "1", text[1:]
+
+
+def edit_keys(home, add="", remove=""):
+    """Runs as the user. Adds one line or takes out the lines with one fingerprint, everything else stays as it is."""
+    folder = os.path.join(home, ".ssh")
+    if not os.path.isdir(home):
+        raise ValueError("the home directory %s does not exist" % home)
+    if add and not os.path.isdir(folder):
+        os.mkdir(folder, 0o700)
+    changed = 0
+    for name in ("authorized_keys",) if add else ("authorized_keys", "authorized_keys2"):
+        path, text = os.path.join(folder, name), ""
+        if os.path.lexists(path):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_size > 1 << 20:
+                    raise ValueError("%s is not a usual file" % path)
+                text = f.read().decode("utf-8", "surrogateescape")
+        elif not add:
+            continue
+        lines = text.splitlines(True)
+        if add:
+            if any((parse_key(x) or {}).get("fp") == parse_key(add)["fp"] for x in lines):
+                return "the key is already there"
+            new = text + ("\n" if text and not text.endswith("\n") else "") + add + "\n"
+        else:
+            new = "".join(x for x in lines if (parse_key(x) or {}).get("fp") != remove)
+        if new == text:
+            continue
+        fd = os.open(path + ".nla", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(new.encode("utf-8", "surrogateescape"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".nla", path)
+        changed += 1
+    if not changed:
+        raise ValueError("the key is not there")
+    return "the key was added" if add else "the key was removed"
+
+
+def clean_key(line):
+    """A new public key: exactly one, without options, strong enough. Returns the line to write."""
+    k = parse_key(line) if re.match(r"^" + KEY_TYPES + r" \S+( [^\n\r]*)?$", line) else None
+    if not k or k["type"] == "ssh-dss" or (k["type"] == "ssh-rsa" and k["bits"] < 2048):
+        raise ValueError("this is not a good public key")
+    return (k["type"] + " " + k["blob"] + " " + re.sub(r"[^\w@.+-]", "_", k["comment"])).strip()
+
+
+def account_job(action, params):
+    """Everything is checked here again, whatever NetBox says."""
+    name = str(params.get("user", ""))
+    people = users()
+    u = next((x for x in people if x["name"] == name), None)
+    if u is None or not u["human"]:
+        return "failed", "unknown or system account, nothing done"
+    try:
+        if action in ("key_add", "key_remove"):
+            entry = pwd.getpwnam(name)
+            line = clean_key(str(params.get("key", ""))) if action == "key_add" else ""
+            ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line, remove=str(params.get("fp", ""))))
+            if ok and have("restorecon"):
+                run(["restorecon", "-R", os.path.join(entry.pw_dir, ".ssh")])
+            return ("ok" if ok else "failed"), "%s: %s" % (name, text)
+        if u["uid"] == 0 or not u["local"]:
+            return "failed", "root and domain accounts cannot be locked here, nothing done"
+        return lock_user(u, people) if action == "user_lock" else unlock_user(name)
+    except (ValueError, OSError) as e:
+        return "failed", "%s: %s" % (name, e)
+
+
+def lock_file():
+    try:
+        return json.loads(read(os.path.join(STATE_DIR, "locked.json"), 1 << 20) or "{}")
+    except ValueError:
+        return {}
+
+
+def lock_user(u, people):
+    """Password off and the account expired, so SSH keys do not work either. Nothing is deleted."""
+    others = [x for x in people if x["level"] == "admin" and x["name"] != u["name"] and not x["disabled"] and x["login"]
+              and (x["password"] == "set" or x["keys"] or not x["local"])]
+    if u["level"] in ("admin", "root_group") and not others:
+        return "failed", "%s is the last administrator of this server, nothing done" % u["name"]
+    if u["disabled"]:
+        return "ok", "%s is locked already" % u["name"]
+    old = next((x.split(":") for x in read("/etc/shadow", 1 << 20).splitlines() if x.startswith(u["name"] + ":")), [])
+    Agent.save(os.path.join(STATE_DIR, "locked.json"), dict(lock_file(), **{u["name"]: [old[7] if len(old) > 7 else "", u["password"]]}))
+    code = run(["usermod", "-L", "-e", "1", u["name"]])[0]
+    return ("ok", "%s is locked, a session that is already open goes on" % u["name"]) if code == 0 else ("failed", "usermod: exit code %s" % code)
+
+
+def unlock_user(name):
+    """Back to what it was before the lock: the old expiry date, the password only when there was one."""
+    expire, password = lock_file().get(name, ["", "set"])
+    code = run(["usermod", "-e", expire, name])[0]
+    if code == 0 and password == "set":
+        run(["usermod", "-U", name])  # fails for an account without a password, then there is nothing to unlock
+    return ("ok", "%s is unlocked" % name) if code == 0 else ("failed", "usermod: exit code %s" % code)
 
 
 # ---------------------------------------------------------------- services and ports
@@ -836,6 +996,12 @@ class Agent:
                 if not yes(self.conf["ALLOW_SELF_UPDATE"]) or not yes(self.conf["ALLOW_UPDATES"]):
                     return "failed", "the update of the agent is switched off on this server"
                 return self.self_update(job.get("sha256"))
+            if job["action"] in ACCOUNT_ACTIONS:
+                if not yes(self.conf["ALLOW_ACCOUNTS"]):
+                    return "failed", "managing of accounts is switched off on this server (ALLOW_ACCOUNTS=no)"
+                result = account_job(job["action"], job.get("params") or {})
+                self.send_inventory()
+                return result
             if not yes(self.conf["ALLOW_UPDATES"]):
                 return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
             if job["action"] == "reboot":
@@ -933,7 +1099,8 @@ class Agent:
 
     def checkin(self):
         return self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
-                                      "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"])})
+                                      "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
+                                      "allow_accounts": yes(self.conf["ALLOW_ACCOUNTS"])})
 
 
 def tail_or_empty(path):

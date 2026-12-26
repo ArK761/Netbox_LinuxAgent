@@ -15,7 +15,7 @@
 </div>
 <form method="post">{% csrf_token %}
 <div class="card"><div class="table-responsive"><table class="table table-hover card-table">
-<thead><tr><th><input class="form-check-input" type="checkbox" id="la-all" aria-label="{% t 'Označiť všetky' 'Tick all' %}" title="{% t 'Označiť všetky' 'Tick all' %}" onclick="this.closest('table').querySelectorAll('tbody input[name=pk]').forEach(x=>x.checked=this.checked)"></th><th>{% t "Server" "Server" %}</th><th>{% t "Stav" "State" %}</th><th>{% t "Systém" "System" %}</th><th>{% t "Aktualizácie" "Updates" %}</th><th>{% t "Balíčky" "Packages" %}</th><th>{% t "Softvér mimo balíčkov" "Software outside packages" %}</th><th>{% t "Správcovia" "Administrators" %}</th><th>Agent</th></tr></thead>
+<thead><tr><th><input class="form-check-input" type="checkbox" id="la-all" aria-label="{% t 'Označiť všetky' 'Tick all' %}" title="{% t 'Označiť všetky' 'Tick all' %}" onclick="this.closest('table').querySelectorAll('tbody input[name=pk]').forEach(x=>x.checked=this.checked)"></th><th>{% t "Server" "Server" %}</th><th>{% t "Stav" "State" %}</th><th>{% t "Systém" "System" %}</th><th>{% t "Aktualizácie" "Updates" %}</th><th>{% t "Balíčky" "Packages" %}</th><th>{% t "Softvér mimo balíčkov" "Software outside packages" %}</th>{% if admin %}<th>{% t "Správcovia" "Administrators" %}</th>{% endif %}<th>Agent</th></tr></thead>
 <tbody>{% for s in rows %}<tr>
 <td><input class="form-check-input" type="checkbox" name="pk" value="{{ s.pk }}" aria-label="{{ s.name }}"></td>
 <td><a href="{{ s.get_absolute_url }}"><strong>{{ s.name }}</strong></a>{% if s.system.hostname and s.system.hostname != s.name %}<br><small class="text-secondary">{{ s.system.hostname }}</small>{% endif %}</td>
@@ -24,7 +24,7 @@
 <td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'updates' %}">{% include 'netbox_linux_agent/_updates.html' with server=s %}</a></td>
 <td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'packages' %}">{{ s.n_packages }}</a></td>
 <td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'software' %}">{{ s.software|length }}</a></td>
-<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'users' %}">{% for u in s.admins %}{{ u.name }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</a></td>
+{% if admin %}<td><a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'users' %}">{% for u in s.admins %}{{ u.name }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</a></td>{% endif %}
 <td>{{ s.agent_version|default:"—" }}{% if s.agent_old %} <span class="badge text-bg-yellow">{% t "stará verzia" "old version" %}</span>{% endif %}<br><small class="text-secondary">{{ s.last_seen|ago }}</small></td></tr>
 {% empty %}<tr><td colspan="9" class="text-secondary">{% t "Zatiaľ žiadny server. Začni tlačidlom Pridať server." "No server yet. Start with the Add server button." %}</td></tr>{% endfor %}</tbody></table></div></div>
 {% if rows and perms.netbox_linux_agent.add_job %}<div class="mt-3 btn-list">

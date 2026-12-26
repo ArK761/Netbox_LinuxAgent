@@ -1,0 +1,10 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "SSH kľúče" "SSH keys" %}{% endblock %}
+{% block control-buttons %}{% if on %}<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:account' 'key_add' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať kľúč" "Add key" %}</a>{% endif %}{% endblock %}
+{% block content %}
+{% if not on %}<div class="alert alert-info">{% t "Správa SSH kľúčov a používateľov je vypnutá. Zapneš ju v Nastaveniach." "Management of SSH keys and users is switched off. Switch it on in Settings." %}</div>{% else %}
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Kľúč" "Key" %}</th><th>{% t "Typ" "Type" %}</th><th>{% t "Kde je" "Where it is" %}</th><th></th></tr></thead><tbody>
+{% for k in keys %}<tr><td><strong>{{ k.comment|default:"—" }}</strong><br><small class="text-secondary">{{ k.fp }}</small></td><td>{{ k.type }}{% if k.bits %} {{ k.bits }}{% endif %}{% if k.weak %} <span class="badge text-bg-orange">{% t "slabý" "weak" %}</span>{% endif %}</td><td>{% for s, u in k.places %}<a href="{% url 'plugins:netbox_linux_agent:server_tab' s.pk 'users' %}">{{ s.name }}</a> · {{ u }}<br>{% endfor %}</td><td><a class="btn btn-sm btn-danger" href="{% url 'plugins:netbox_linux_agent:account' 'key_remove' %}?fp={{ k.fp|urlencode:'' }}">{% t "Odobrať" "Remove" %}</a></td></tr>
+{% empty %}<tr><td colspan="4" class="text-secondary">{% t "Žiadny kľúč." "No key." %}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+{% endblock %}

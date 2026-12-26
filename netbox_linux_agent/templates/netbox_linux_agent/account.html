@@ -1,0 +1,32 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{{ action|action }}{% if user %}: {{ user }}{% endif %}{% endblock %}
+{% block content %}
+<form method="post" id="la-account">{% csrf_token %}
+{% if action == 'key_add' %}<div class="card mb-3"><h2 class="card-header">{% t "Verejný kľúč" "Public key" %}</h2><div class="card-body">
+<textarea class="form-control font-monospace" name="key" id="la-key" rows="3" required spellcheck="false" placeholder="ssh-ed25519 AAAA… meno@pocitac">{{ key }}</textarea>
+<div class="mt-3 d-flex gap-2 align-items-center flex-wrap"><input class="form-control w-auto" id="la-name" value="{{ user|default:request.user.username }}" aria-label="{% t 'Názov kľúča' 'Name of the key' %}"><button type="button" class="btn" id="la-gen"><i class="mdi mdi-key-plus"></i>&nbsp;{% t "Vygenerovať nový kľúč" "Generate a new key" %}</button></div>
+<p class="mt-2 mb-0 text-secondary" id="la-msg">{% t "Pár kľúčov vznikne iba v tvojom prehliadači. Súkromný kľúč sa ti stiahne, NetBox ani server ho nikdy nedostanú." "The pair is made only in your browser. The private key is downloaded to you, neither NetBox nor the server ever gets it." %}</p>
+</div></div>{% endif %}
+{% if fp %}<p><code>{{ fp }}</code></p>{% endif %}
+{% if action == 'user_lock' %}<div class="alert alert-warning">{% t "Prestane fungovať heslo aj SSH kľúče. Nič sa nezmaže a dá sa to vrátiť. Už otvorené spojenie pokračuje a prestanú bežať aj jeho cron úlohy, pozor pri účtoch služieb." "The password and SSH keys stop working. Nothing is deleted and it can be undone. An open session goes on, cron jobs of the user stop too: careful with service accounts." %}</div>{% endif %}
+{% if action == 'key_remove' %}<div class="alert alert-warning">{% t "Skontroluj, že sa na server vieš prihlásiť aj inak." "Check that you can log in to the server another way too." %}</div>{% endif %}
+<div class="card"><h2 class="card-header">{% t "Kde" "Where" %}</h2><div class="table-responsive"><table class="table card-table"><thead><tr><th><input class="form-check-input" type="checkbox" aria-label="{% t 'Označiť všetky' 'Tick all' %}" onclick="this.closest('table').querySelectorAll('tbody input').forEach(x=>x.checked=this.checked)"></th><th>{% t "Server" "Server" %}</th><th>{% t "Používateľ" "User" %}</th><th>{% t "Práva" "Rights" %}</th></tr></thead><tbody>
+{% for r in rows %}<tr><td><input class="form-check-input" type="checkbox" name="target" value="{{ r.value }}" aria-label="{{ r.value }}"{% if r.ticked %} checked{% endif %}></td><td>{{ r.server.name }}</td><td>{{ r.user.name }}</td><td>{{ r.user.level|level }}</td></tr>
+{% empty %}<tr><td colspan="4" class="text-secondary">{% t "Žiadny server s povolenou správou účtov (na serveri: sudo netbox-linux-agent --set ALLOW_ACCOUNTS yes)." "No server where managing of accounts is allowed (on the server: sudo netbox-linux-agent --set ALLOW_ACCOUNTS yes)." %}</td></tr>{% endfor %}</tbody></table></div>
+<div class="card-footer"><button class="btn btn-{% if action == 'key_remove' or action == 'user_lock' %}danger{% else %}primary{% endif %}"{% if not rows %} disabled{% endif %}>{{ action|action }}</button></div></div></form>
+{% if action == 'key_add' %}<script>
+document.getElementById('la-gen').onclick=async()=>{const msg=document.getElementById('la-msg');try{
+const enc=new TextEncoder(),cat=(...a)=>{const r=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let p=0;for(const x of a){r.set(x,p);p+=x.length}return r},
+u32=n=>new Uint8Array([n>>>24,n>>>16&255,n>>>8&255,n&255]),str=x=>{const v=typeof x==='string'?enc.encode(x):x;return cat(u32(v.length),v)},b64=v=>btoa(String.fromCharCode(...v));
+const name=(document.getElementById('la-name').value||'key').replace(/[^A-Za-z0-9_@.+-]/g,'_');
+const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']),pub=new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey)),seed=new Uint8Array(await crypto.subtle.exportKey('pkcs8',pair.privateKey)).slice(-32);
+const blob=cat(str('ssh-ed25519'),str(pub)),check=crypto.getRandomValues(new Uint8Array(4));let priv=cat(check,check,str('ssh-ed25519'),str(pub),str(cat(seed,pub)),str(name));
+for(let i=1;priv.length%8;i++)priv=cat(priv,new Uint8Array([i]));
+const file='-----BEGIN OPENSSH PRIVATE KEY-----\n'+b64(cat(enc.encode('openssh-key-v1'),new Uint8Array(1),str('none'),str('none'),str(''),u32(1),str(blob),str(priv))).match(/.{1,70}/g).join('\n')+'\n-----END OPENSSH PRIVATE KEY-----\n';
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([file],{type:'application/octet-stream'}));a.download='id_ed25519_'+name.replace(/[^A-Za-z0-9_-]/g,'_');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+document.getElementById('la-key').value='ssh-ed25519 '+b64(blob)+' '+name;
+msg.textContent="{% t 'Súkromný kľúč sa stiahol. Ulož si ho bezpečne, znova sa už nezobrazí. Heslo naň dáš príkazom ssh-keygen -p -f súbor.' 'The private key was downloaded. Keep it safe, it is never shown again. Protect it with a password: ssh-keygen -p -f file.' %}";
+}catch(e){msg.textContent="{% t 'Tento prehliadač to nevie (treba https a novšiu verziu). Vytvor kľúč príkazom ssh-keygen -t ed25519.' 'This browser cannot do it (https and a newer version are needed). Make the key with ssh-keygen -t ed25519.' %}"}};
+</script>{% endif %}
+{% endblock %}

@@ -2,17 +2,18 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views import View
 
+from . import accounts, audit
 from .agent_file import FetchError, fetch_latest
 from .forms import ServerForm, SettingsForm
 from .i18n import t
-from .models import Job, Package, Server, Settings
+from .models import AuditEvent, Job, Package, Server, Settings
 
 TPL = "netbox_linux_agent/"
 
@@ -22,6 +23,17 @@ class PluginView(LoginRequiredMixin, PermissionRequiredMixin, View):
 
     def get_permission_required(self):
         return (f"netbox_linux_agent.{self.perm}",)
+
+    def has_permission(self):
+        return super().has_permission() and (self.perm != "manage_server" or accounts.can_manage(self.request.user))
+
+    def dispatch(self, request, *args, **kwargs):
+        if self.has_permission() and (answer := accounts.entry_gate(request)):
+            if request.method == "GET":
+                return answer
+            messages.info(request, t("Najprv zadaj PIN a potom to skús znova.", "Enter the PIN first, then try again."))
+            return redirect("plugins:netbox_linux_agent:servers")
+        return super().dispatch(request, *args, **kwargs)
 
 
 def page_of(request, rows, per=100):
@@ -46,7 +58,7 @@ class ServersView(PluginView):
         for s in rows:  # one query for all, not one for every server
             s.agent_available, s.n_held = available, held.get(s.pk, 0)
         return render(request, TPL + "servers.html", {
-            "rows": rows, "waiting": Server.objects.filter(status="pending"), "rejected": Server.objects.filter(status="rejected"),
+            "admin": accounts.can_manage(request.user), "rows": rows, "waiting": Server.objects.filter(status="pending"), "rejected": Server.objects.filter(status="rejected"),
             "n_old": sum(s.agent_old for s in rows), "version": available, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
             "n_reboot": sum(s.reboot_required for s in rows), "n_offline": sum(not s.online for s in rows if s.enabled),
         })
@@ -60,16 +72,19 @@ class ServersView(PluginView):
             raise Http404
         ids = [int(x) for x in request.POST.getlist("pk") if x.isdigit()]
         rows = [s for s in Server.objects.filter(pk__in=ids, enabled=True) if action != "update_agent" or s.agent_old]
-        n = sum(1 for s in rows if queue(s, action, [], request.user)[0])
+        n = sum(1 for s in rows if queue(s, action, [], request)[0])
         messages.success(request, t(f"Úlohy zaradené: {n} z {len(ids)}", f"Jobs queued: {n} of {len(ids)}"))
         return redirect("plugins:netbox_linux_agent:servers")
 
 
-def queue(server, action, packages, user):
+def queue(server, action, packages, request, params=None):
     """(job or None, why not). One active job per server."""
     if server.status != "approved" or not server.enabled:
         return None, t("Server je vypnutý.", "The server is switched off.")
-    if action != "refresh" and not server.allow_updates:
+    if action in Job.ACCOUNT_ACTIONS:
+        if not server.allow_accounts:
+            return None, t("Správa účtov je na serveri zakázaná (ALLOW_ACCOUNTS=no).", "Managing of accounts is switched off on the server (ALLOW_ACCOUNTS=no).")
+    elif action != "refresh" and not server.allow_updates:
         return None, t("Aktualizácie sú na serveri zakázané (ALLOW_UPDATES=no).", "Updates are switched off on the server (ALLOW_UPDATES=no).")
     if action == "update_agent" and not server.allow_self_update:
         return None, t("Aktualizácia agenta je na serveri zakázaná (ALLOW_SELF_UPDATE=no) alebo je agent príliš starý.",
@@ -78,7 +93,9 @@ def queue(server, action, packages, user):
         Server.objects.select_for_update().get(pk=server.pk)
         if server.active_job:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
-        return Job.objects.create(server=server, action=action, packages=packages, user=user), ""
+        job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
+        audit.log("job_" + action, server, request, f"#{job.pk} {job.detail}")
+        return job, ""
 
 
 class ServerView(PluginView):
@@ -89,7 +106,9 @@ class ServerView(PluginView):
             raise Http404
         srv = get_object_or_404(Server, pk=pk)
         q = request.GET.get("q", "").strip()
-        ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1"}
+        ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
+        if tab == "users" and not ctx["admin"]:
+            raise Http404
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
             ctx["held"] = srv.packages.filter(held=True)
@@ -99,11 +118,12 @@ class ServerView(PluginView):
                 ctx["manual"], rows = True, rows.filter(manual=True)
             ctx["page"] = page_of(request, rows.filter(name__icontains=q) if q else rows)
         elif tab == "users":
+            ctx["accounts_on"] = accounts.switched_on()
             order = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
             ctx["rows"] = sorted((u for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
                                  key=lambda u: (order[u["level"]], u["uid"]))
         elif tab == "jobs":
-            ctx["page"] = page_of(request, srv.jobs.select_related("user").defer("output"), 50)
+            ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
         return render(request, TPL + f"server_{tab}.html", ctx)
 
 
@@ -123,7 +143,11 @@ class ServerEditView(PluginView):
 
     def post(self, request, pk):
         form = ServerForm(request.POST, instance=get_object_or_404(Server, pk=pk))
-        return redirect(form.save().get_absolute_url()) if form.is_valid() else self.page(request, form)
+        if not form.is_valid():
+            return self.page(request, form)
+        srv = form.save()
+        audit.log("edit", srv, request, ", ".join(f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
+        return redirect(srv.get_absolute_url())
 
     def page(self, request, form):
         return render(request, TPL + "form.html", {"form": form, "title": t("Upraviť server", "Edit server"),
@@ -135,6 +159,7 @@ class ServerDeleteView(PluginView):
 
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk)
+        audit.log("delete", None, request, srv.name)
         srv.delete()
         messages.success(request, t(f"Server {srv.name} bol zmazaný.", f"Server {srv.name} was deleted."))
         return redirect("plugins:netbox_linux_agent:servers")
@@ -151,6 +176,7 @@ class ServerApproveView(PluginView):
             if do == "reject":
                 srv.status = "rejected"
                 srv.save(update_fields=["status"])
+                audit.log("reject", srv, request)
                 return redirect("plugins:netbox_linux_agent:servers")
             if do == "replace" and srv.same_host:
                 new, srv = srv, srv.same_host
@@ -163,6 +189,7 @@ class ServerApproveView(PluginView):
                 raise Http404
             srv.save()
             srv.new_token()
+            audit.log("approve", srv, request, do if do == "replace" else "")
         messages.success(request, t(f"Server {srv.name} je potvrdený, token si stiahne sám.", f"Server {srv.name} is approved, it downloads its token by itself."))
         return redirect("plugins:netbox_linux_agent:servers")
 
@@ -174,6 +201,7 @@ class ServerTokenView(PluginView):
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
         srv.new_token()
+        audit.log("token", srv, request)
         messages.success(request, t("Nový token je vygenerovaný, agent si ho stiahne sám.", "The new token is ready, the agent downloads it by itself."))
         return redirect(srv.get_absolute_url())
 
@@ -184,7 +212,7 @@ class RunView(PluginView):
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk)
         action, packages = request.POST.get("action"), []
-        if action not in Job.ACTIONS:
+        if action not in Job.ACTIONS or action in Job.ACCOUNT_ACTIONS:
             raise Http404
         if action == "update_packages":
             packages = sorted(set(srv.packages.exclude(new_version="").filter(name__in=request.POST.getlist("package")).values_list("name", flat=True)))
@@ -202,13 +230,92 @@ class RunView(PluginView):
                 messages.error(request, t("Najprv spusti novú kontrolu dist-upgrade.", "Run a new dist-upgrade check first."))
                 return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
             packages = check.packages
-        job, why = queue(srv, action, packages, request.user)
+        job, why = queue(srv, action, packages, request)
         if job is None:
             messages.error(request, why)
             return redirect(srv.get_absolute_url())
         if action == "reboot" or not request.user.has_perm("netbox_linux_agent.view_job"):
             return redirect(srv.get_absolute_url())
         return redirect("plugins:netbox_linux_agent:job", pk=job.pk)
+
+
+class AuditView(PluginView):
+    """Who did what, what happened on the servers."""
+    perm = "manage_server"
+
+    def get(self, request):
+        q, only = request.GET.get("q", "").strip(), request.GET.get("only", "")
+        rows = AuditEvent.objects.select_related("server")
+        if q:
+            rows = rows.filter(Q(username__icontains=q) | Q(server_name__icontains=q) | Q(detail__icontains=q))
+        if only == "people":
+            rows = rows.exclude(username="")
+        elif only == "servers":
+            rows = rows.filter(code__startswith="seen_")
+        elif only == "failed":
+            rows = rows.filter(ok=False)
+        return render(request, TPL + "audit.html", {"q": q, "only": only, "page": page_of(request, rows)})
+
+
+class KeysView(PluginView):
+    """All SSH keys of all servers: whose, where."""
+    perm = "manage_server"
+
+    def get(self, request):
+        on = accounts.switched_on()
+        if on and (answer := accounts.gate(request)):
+            return answer
+        return render(request, TPL + "keys.html", {"on": on, "keys": accounts.all_keys() if on else []})
+
+
+class AccountView(PluginView):
+    """Add / remove an SSH key, lock / unlock a user, on one or more servers. Administrator + fresh PIN, always."""
+    perm = "manage_server"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not self.has_permission():
+            return self.handle_no_permission()
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS:
+            raise Http404
+        if not accounts.switched_on():
+            messages.error(request, t("Správa účtov je vypnutá (Nastavenia).", "Management of accounts is switched off (Settings)."))
+            return redirect("plugins:netbox_linux_agent:servers")
+        return accounts.gate(request) or super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, action, key="", chosen=None):
+        user, fp = request.GET.get("user", ""), request.GET.get("fp", "")
+        rows = [{"server": s, "user": u, "value": f"{s.pk}:{u['name']}"} for s, u in accounts.targets(action, user, fp)]
+        server = request.GET.get("server", "")
+        for r in rows:
+            r["ticked"] = r["value"] in chosen if chosen is not None else str(r["server"].pk) == server
+        return render(request, TPL + "account.html", {"action": action, "rows": rows, "user": user, "fp": fp, "key": key})
+
+    def post(self, request, action):
+        user, fp, key = request.GET.get("user", ""), request.GET.get("fp", ""), request.POST.get("key", "")
+        chosen, params = request.POST.getlist("target"), {}
+        rows = [(s, u) for s, u in accounts.targets(action, user, fp) if f"{s.pk}:{u['name']}" in chosen]
+        try:
+            if not rows:
+                raise ValueError(t("Nie je vybraný žiadny server.", "No server is selected."))
+            if action == "key_add":
+                params["key"] = accounts.clean_key(key)
+        except ValueError as e:
+            messages.error(request, str(e))
+            return self.get(request, action, key=key if "PRIVATE" not in key else "", chosen=chosen)
+        if action == "key_remove":
+            params["fp"] = fp
+        jobs = []
+        for srv, u in rows:
+            job, why = queue(srv, action, [], request, {"user": u["name"], **params})
+            if job:
+                jobs.append(job)
+            else:
+                messages.error(request, f"{srv.name}: {why}")
+        if len(jobs) == 1 and request.user.has_perm("netbox_linux_agent.view_job"):
+            return redirect("plugins:netbox_linux_agent:job", pk=jobs[0].pk)
+        if jobs:
+            messages.success(request, t(f"Úlohy zaradené: {len(jobs)} z {len(rows)}", f"Jobs queued: {len(jobs)} of {len(rows)}"))
+        return redirect("plugins:netbox_linux_agent:jobs")
 
 
 class PackagesView(PluginView):
@@ -228,14 +335,14 @@ class JobsView(PluginView):
     perm = "view_job"
 
     def get(self, request):
-        return render(request, TPL + "jobs.html", {"page": page_of(request, Job.objects.select_related("server", "user").defer("output"), 50)})
+        return render(request, TPL + "jobs.html", {"page": page_of(request, Job.seen_by(request.user).select_related("server", "user").defer("output"), 50)})
 
 
 class JobView(PluginView):
     perm = "view_job"
 
     def get(self, request, pk):
-        job = get_object_or_404(Job.objects.select_related("server", "user"), pk=pk)
+        job = get_object_or_404(Job.seen_by(request.user).select_related("server", "user"), pk=pk)
         return render(request, TPL + "job.html", {"job": job, "active": job.status in Job.ACTIVE})
 
 
@@ -244,10 +351,12 @@ class JobCancelView(PluginView):
     perm = "add_job"
 
     def post(self, request, pk):
-        job = get_object_or_404(Job, pk=pk)
+        job = get_object_or_404(Job.seen_by(request.user), pk=pk)
         active = ("queued",) if job.server.online else Job.ACTIVE
         if not Job.objects.filter(pk=pk, status__in=active).update(status="cancelled", finished=timezone.now()):
             messages.error(request, t("Úlohu už prevzal agent, nedá sa zrušiť.", "The agent already took the job, it cannot be cancelled."))
+        else:
+            audit.log("cancel", job.server, request, f"#{pk} {job.action}")
         return redirect("plugins:netbox_linux_agent:job", pk=pk)
 
 
@@ -263,6 +372,7 @@ class AgentFetchView(PluginView):
             messages.error(request, str(e))
         else:
             if version:
+                audit.log("agent_fetch", None, request, version)
                 messages.success(request, t(f"Agent {version} je stiahnutý. Označ servery a klikni Aktualizovať agenta.",
                                             f"Agent {version} is downloaded. Tick the servers and click Update the agent."))
             else:
@@ -274,13 +384,27 @@ class SettingsView(PluginView):
     perm = "change_settings"
 
     def get(self, request):
-        return self.page(request, SettingsForm(instance=Settings.load()))
+        return self.page(request, SettingsForm(instance=Settings.load(), user=request.user, initial=request.session.pop("linux_agent_settings", None)))
 
     def post(self, request):
-        form = SettingsForm(request.POST, instance=Settings.load())
+        form = SettingsForm(request.POST, instance=Settings.load(), user=request.user)
         if not form.is_valid():
             return self.page(request, form)
+        switches = {"pin_integration", "accounts_enabled"} & set(form.changed_data)
+        if switches:  # on and off: both need the PIN
+            if answer := accounts.gate(request):
+                request.session["linux_agent_settings"] = {k: form.cleaned_data[k] for k in form.changed_data}
+                messages.info(request, t("Po potvrdení PIN klikni ešte raz na Uložiť.", "After confirming the PIN click Save once more."))
+                return answer
+            if form.cleaned_data["pin_integration"] and not accounts.would_see(request.user):
+                form.add_error("pin_integration", t("V NetBox_UserPIN nemáš prístup k oblasti Linux Agent, vymkol by si sa. Najprv si ho tam nechaj prideliť.",
+                                                    "You have no access to the area Linux Agent in NetBox_UserPIN, you would lock yourself out. Get the access there first."))
+                return self.page(request, form)
         form.save()
+        if form.changed_data:
+            audit.log("settings", None, request, ", ".join(f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
+        if switches:
+            accounts.area_changed()
         messages.success(request, t("Uložené.", "Saved."))
         return redirect("plugins:netbox_linux_agent:settings")
 

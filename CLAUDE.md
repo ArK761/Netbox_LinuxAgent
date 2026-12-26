@@ -20,7 +20,11 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - Texts: `{% t "sk" "en" %}` / `t("sk", "en")`, Slovak default.
 - Migrations are committed, depend on old fixed names (never `__latest__`), never makemigrations on the server.
 - Release: bump `version.py` AND `VERSION` in the agent and run both test suites. The agent command in NetBox uses the installed commit; bump the version in README too. Release: ALWAYS make it yourself with every finished version (standing order of the owner, do not ask), a new version number, or the current release updated in place when he says so (the workflow moves the tag): rewrite docs/RELEASE.md (first line "# <version>") and push to main; .github/workflows/release.yml creates the tag + release (approved by the owner; cloud sessions cannot do it directly).
-- Not done yet: reboot from NetBox, apk / zypper / pacman.
+- NetBox_UserPIN (owner: "kto nie je admin, vidí prd"): switch Settings.pin_integration = protected area + entry_gate (PIN on every page; the area alone asks only after its owners are named). SSH keys / locking of users (accounts.py, AccountView) need: pin_integration + accounts_enabled + manage_server + fresh step-up + ALLOW_ACCOUNTS=yes on the server (default no, only local root can change it). Users tab, keys, audit and these jobs are hidden from others. Never skip the gate when UserPIN is missing: the feature is off then.
+- Account changes in the agent: fixed actions, everything checked again there, authorized_keys written as the user (as_user), never through a link, never root / system / last administrator locked. The private key is made in the browser and never sent.
+- Audit (audit.py, AuditEvent): every action of a person and every change seen on a server; rows are only added. A new action must log too.
+- Next steps agreed: creating users + sudo, then removing users with the home kept.
+- Not done yet: apk / zypper / pacman.
 - INSTALL / UPGRADE INSTRUCTIONS (owner's fixed form, ALWAYS with every release): ONE command (pip + migrate + restart) with the version tag, and ALWAYS remind him to update the line in `/opt/netbox/local_requirements.txt`:
   `sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'`
   `netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>`

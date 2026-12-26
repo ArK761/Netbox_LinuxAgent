@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.6.1" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.0" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.6.1
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.0
 ```
 
 ## 2. Agent (každý Linux server)
@@ -39,14 +39,26 @@ Preinštalovaný server sa objaví znova, tlačidlom **Je to preinštalovaný �
 Na serveri: `netbox-linux-agent --show` (nastavenia), `--print` (čo presne sa posiela), `--set NAZOV hodnota`, `journalctl -u netbox-linux-agent` (log).
 Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set ALLOW_UPDATES no`. Odinštalovanie: `install.sh --uninstall`.
 
+## SSH kľúče, používatelia a audit
+- **Audit** (iba správca): kto, kedy, z akej IP a čo spravil a ako to dopadlo. Aj zmeny, ktoré sa stali priamo na serveri: nový alebo zmiznutý používateľ, zmena práv, SSH kľúče, reštart.
+- **SSH kľúče**: ktorý kľúč je na ktorom serveri, pridanie a odobratie na viacerých naraz. Nový pár vznikne v prehliadači, súkromný kľúč NetBox ani server nikdy nedostanú.
+- **Zablokovať / odblokovať používateľa**: prestane fungovať heslo aj kľúče, nič sa nemaže.
+
+Zapnutie: **Nastavenia → Integrácia s NetBox UserPIN** (treba plugin NetBox_UserPIN) a **Správa SSH kľúčov a používateľov**. Potom na každom serveri, kde to má ísť:
+```bash
+sudo netbox-linux-agent --set ALLOW_ACCOUNTS yes
+```
+Každú zmenu potvrdzuješ PIN (a 2FA, ak ju UserPIN vyžaduje). Kto nie je správca (právo `manage_server`), nevidí používateľov, kľúče ani audit.
+
 ## Bezpečnosť
 - Agent beží ako root, ale iba sa sám pripája do NetBoxu, na serveri nič nepočúva.
-- Pozná len 5 akcií: načítať údaje, aktualizovať všetko, bezpečnostné, vybrané, aktualizovať agenta. Vlastné príkazy z NetBoxu poslať nejde.
+- Pozná len pevný zoznam akcií (aktualizácie, reštart keď ho treba, SSH kľúče a blokovanie). Vlastné príkazy z NetBoxu poslať nejde.
 - Nový agent sa nasadí, len ak sedí jeho SHA-256 a otestuje si spojenie s NetBoxom, inak ostáva starý. **Kto ovládne NetBox server, môže takto podvrhnúť agenta.** Na citlivých serveroch to vypni: `netbox-linux-agent --set ALLOW_SELF_UPDATE no`.
 - **Každý server má vlastný token.** Pri prvom pripojení sa naviaže na daný stroj, skopírovaný inde nefunguje. Keď sa začne používať, NetBox si nechá iba jeho odtlačok.
 - **Agent nemaže adresáre ani súbory servera** (žiadne `rm`, `rmtree`), stráži to test. Apt beží s `--no-remove`: aktualizácia, ktorá by chcela nejaký balíček odstrániť, sa zastaví. Jediná výnimka je **dist-upgrade**: ukáže, čo sa odstráni, a smie odstrániť iba to, čo si potvrdil.
 - Hashe hesiel ani samotné SSH kľúče sa neposielajú.
-- **Kto má v NetBoxe právo `add_job`, môže aktualizovať servery. Právo `view_server` ukáže používateľov a ich práva.** Prideľuj ich s rozumom.
+- **Kto má v NetBoxe právo `add_job`, môže aktualizovať servery. Používateľov, kľúče a audit vidí iba `manage_server`.** Prideľuj ich s rozumom.
+- SSH kľúče a účty agent mení, iba ak to root na serveri povolil (`ALLOW_ACCOUNTS yes`). Root, systémové účty a posledný správca sa zablokovať nedajú. Do `authorized_keys` zapisuje s právami daného používateľa, nie ako root.
 - Pri aktualizácii ostávajú upravené konfiguračné súbory zachované (`--force-confold`). Server sa nikdy sám nereštartuje.
 
 ---
@@ -55,7 +67,7 @@ Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set AL
 NetBox 4.7 plugin and a small agent (Python standard library only) for Linux servers: installed packages, available and security updates
 (started from NetBox), software outside packages (`/opt`, containers, snap…), users and their rights, services and ports.
 Install the plugin and the agent with the commands above; the language is set in **Linux Agent → Nastavenia**.
-The agent only connects out, has its own token bound to its machine, accepts five fixed actions, and `ALLOW_UPDATES=no` forbids installing anything.
+The agent only connects out, has its own token bound to its machine, accepts only fixed actions, and `ALLOW_UPDATES=no` forbids installing anything.
 
 ## Development
 ```bash
