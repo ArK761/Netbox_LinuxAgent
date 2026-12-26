@@ -177,8 +177,8 @@ class Package(models.Model):
 class Job(models.Model):
     # THE ONLY actions; the agent has the same list (tests compare them)
     ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-               "key_add", "key_remove", "user_lock", "user_unlock")
-    ACCOUNT_ACTIONS = ("key_add", "key_remove", "user_lock", "user_unlock")  # only through accounts.py: administrator + PIN
+               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock")
+    ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock")  # only through accounts.py: administrator + PIN
     ACTIVE = ("queued", "sent", "running")
 
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="jobs")

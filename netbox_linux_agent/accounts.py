@@ -125,7 +125,12 @@ def targets(action, user="", fp=""):
                 continue
             if action in ("user_lock", "user_unlock") and (not u["uid"] or not u.get("local") or u.get("disabled") == (action == "user_lock")):
                 continue
-            if action == "key_remove" and not any(k["fp"] == fp for k in u.get("keys", [])):
+            keys = [k for k in u.get("keys", []) if k["fp"] == fp]
+            if action == "key_pause":
+                keys = [k for k in keys if k.get("paused") is False]  # an agent older than 0.7.3 does not send it and cannot do it
+            elif action == "key_resume":
+                keys = [k for k in keys if k.get("paused")]
+            if action.startswith("key_") and action != "key_add" and not keys:
                 continue
             rows.append((srv, u))
     return rows
@@ -137,7 +142,9 @@ def all_keys():
     for srv in Server.objects.filter(status="approved").order_by("name"):
         for u in srv.users:
             for k in u.get("keys", []):
-                row = keys.setdefault(k["fp"], {**k, "places": []})
+                row = keys.setdefault(k["fp"], {**k, "places": [], "can_pause": False, "can_resume": False})
                 row["comment"] = row["comment"] or k["comment"]
-                row["places"].append((srv, u["name"]))
+                row["places"].append((srv, u["name"], k.get("paused")))
+                row["can_pause"] |= k.get("paused") is False
+                row["can_resume"] |= bool(k.get("paused"))
     return sorted(keys.values(), key=lambda k: (key_strength(k), k["comment"].lower(), k["fp"]))  # the weak ones first

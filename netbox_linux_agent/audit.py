@@ -34,5 +34,8 @@ def log_changes(server, old, new):
         ka, kb = {k["fp"]: k for k in a["keys"]}, {k["fp"]: k for k in b["keys"]}
         for fp in sorted(kb.keys() - ka.keys()):
             log("seen_key_new", server, detail=f"{name}: {kb[fp]['comment']} {fp}")
+        for fp in sorted(ka.keys() & kb.keys()):
+            if "paused" in ka[fp] and "paused" in kb[fp] and ka[fp]["paused"] != kb[fp]["paused"]:
+                log("seen_key_paused" if kb[fp]["paused"] else "seen_key_resumed", server, detail=f"{name}: {kb[fp]['comment']} {fp}")
         for fp in sorted(ka.keys() - kb.keys()):
             log("seen_key_gone", server, detail=f"{name}: {ka[fp]['comment']} {fp}")

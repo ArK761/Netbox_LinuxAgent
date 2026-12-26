@@ -1,7 +1,5 @@
-# 0.7.2
+# 0.7.3
 
-- pri každom SSH kľúči vidno, či je **silný, stredný alebo slabý** (na stránke SSH kľúče aj pri používateľoch servera), slabé sú v zozname prvé
-- PIN sa už nepýta každých 5 minút: zadáš ho raz a platí, kým s NetBoxom pracuješ (čas nastavíš v UserPIN)
-- oprava: kľúče na serveroch so starším agentom sa na karte Používatelia zobrazovali zle
+- **Pozastaviť / obnoviť SSH kľúč**: kľúč sa nemaže, iba dostane `#` na začiatok riadku a prestane platiť. Funguje aj na viacerých serveroch naraz a zapíše sa do auditu
 
-Stačí aktualizovať plugin, agentovi stačí verzia 0.7.1. Bez novej migrácie.
+Aktualizuj plugin a potom agenta (z NetBoxu). Bez novej migrácie.

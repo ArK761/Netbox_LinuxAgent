@@ -89,6 +89,7 @@ def kind(value):
 @register.filter
 def action(value):
     return {"key_add": _t("Pridať SSH kľúč", "Add an SSH key"), "key_remove": _t("Odobrať SSH kľúč", "Remove an SSH key"),
+            "key_pause": _t("Pozastaviť SSH kľúč", "Pause an SSH key"), "key_resume": _t("Obnoviť SSH kľúč", "Resume an SSH key"),
             "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),
             "dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
             "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
@@ -123,6 +124,7 @@ def event(e):
         "seen_rights": _t("Na serveri sa zmenili práva", "Rights changed on the server"), "seen_locked": _t("Na serveri je zablokovaný používateľ", "User locked on the server"),
         "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
         "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
+        "seen_key_paused": _t("Na serveri je pozastavený SSH kľúč", "SSH key paused on the server"), "seen_key_resumed": _t("Na serveri je obnovený SSH kľúč", "SSH key resumed on the server"),
         "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
         "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
         "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),

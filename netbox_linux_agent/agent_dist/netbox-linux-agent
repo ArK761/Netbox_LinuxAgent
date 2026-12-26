@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -45,8 +45,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "user_lock", "user_unlock")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "user_lock", "user_unlock")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -589,6 +589,17 @@ def parse_key(line):
             "comment": (m.group(3) or "").strip()[:100], "bits": bits, "blob": m.group(2)}
 
 
+PAUSED = re.compile(r'^\s*#[#\s]*((?:(?:agent-forwarding|cert-authority|command|environment|expiry-time|from|no-[a-z0-9-]+|permitlisten|permitopen|'
+                    r'port-forwarding|principals|pty|restrict|tunnel|user-rc|verify-required|x11-forwarding)(?:[^\s"]|"(?:[^"\\]|\\.)*")*\s+)?'
+                    + KEY_TYPES + r'\s.*)$', re.I | re.S)
+
+
+def key_line(line):
+    """(key or None, paused). A paused key is a whole good key line with # in front of it, sshd skips it."""
+    m = PAUSED.match(line)
+    return (parse_key(m.group(1)), True) if m else (parse_key(line), False)
+
+
 def ssh_keys(home):
     """The authorized keys: type, comment and fingerprint (never the key itself)."""
     keys = []
@@ -597,9 +608,9 @@ def ssh_keys(home):
         if not os.path.isfile(path):  # a user could put a pipe here: never open anything else than a file
             continue
         for line in read(path, 1 << 20).splitlines():
-            k = parse_key(line)
+            k, paused = key_line(line)
             if k:
-                keys.append({x: k[x] for x in ("type", "fp", "comment", "bits")})
+                keys.append(dict({x: k[x] for x in ("type", "fp", "comment", "bits")}, paused=paused))
     return keys[:200]
 
 
@@ -622,7 +633,7 @@ def users():
             "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
             "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
             "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000 or u.pw_name not in made_by_system, "password": shadow.get(u.pw_name, ""),
-            "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys], "keys": keys,
+            "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys if not k["paused"]], "keys": keys,
             "disabled": expired.get(u.pw_name, False), "local": u.pw_name in local, "last_login": logins.get(u.pw_uid, 0),
         })
     return rows
@@ -653,8 +664,8 @@ def as_user(u, func):
     return text[:1] == "1", text[1:]
 
 
-def edit_keys(home, add="", remove=""):
-    """Runs as the user. Adds one line or takes out the lines with one fingerprint, everything else stays as it is."""
+def edit_keys(home, add="", fp="", do="remove"):
+    """Runs as the user. Adds one line, or removes / pauses (# in front) / resumes the lines with one fingerprint, everything else stays as it is."""
     folder = os.path.join(home, ".ssh")
     if not os.path.isdir(home):
         raise ValueError("the home directory %s does not exist" % home)
@@ -673,11 +684,19 @@ def edit_keys(home, add="", remove=""):
             continue
         lines = text.splitlines(True)
         if add:
-            if any((parse_key(x) or {}).get("fp") == parse_key(add)["fp"] for x in lines):
+            same = [paused for k, paused in map(key_line, lines) if k and k["fp"] == parse_key(add)["fp"]]
+            if same and all(same):
+                raise ValueError("the key is there but paused, resume it")
+            if same:
                 return "the key is already there"
             new = text + ("\n" if text and not text.endswith("\n") else "") + add + "\n"
         else:
-            new = "".join(x for x in lines if (parse_key(x) or {}).get("fp") != remove)
+            new = ""
+            for x in lines:
+                k, paused = key_line(x)
+                if k and k["fp"] == fp:
+                    x = "" if do == "remove" else "# " + x if do == "pause" and not paused else PAUSED.match(x).group(1) if do == "resume" and paused else x
+                new += x
         if new == text:
             continue
         fd = os.open(path + ".nla", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -688,8 +707,8 @@ def edit_keys(home, add="", remove=""):
         os.replace(path + ".nla", path)
         changed += 1
     if not changed:
-        raise ValueError("the key is not there")
-    return "the key was added" if add else "the key was removed"
+        raise ValueError("the key is not there" if do == "remove" else "there is no such key to " + do)
+    return "the key was " + ("added" if add else {"remove": "removed", "pause": "paused", "resume": "resumed"}[do])
 
 
 def clean_key(line):
@@ -708,10 +727,10 @@ def account_job(action, params):
     if u is None or not u["human"]:
         return "failed", "unknown or system account, nothing done"
     try:
-        if action in ("key_add", "key_remove"):
+        if action.startswith("key_"):
             entry = pwd.getpwnam(name)
             line = clean_key(str(params.get("key", ""))) if action == "key_add" else ""
-            ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line, remove=str(params.get("fp", ""))))
+            ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line, fp=str(params.get("fp", "")), do=action[4:]))
             if ok and have("restorecon"):
                 run(["restorecon", "-R", os.path.join(entry.pw_dir, ".ssh")])
             return ("ok" if ok else "failed"), "%s: %s" % (name, text)
@@ -732,7 +751,7 @@ def lock_file():
 def lock_user(u, people):
     """Password off and the account expired, so SSH keys do not work either. Nothing is deleted."""
     others = [x for x in people if x["level"] == "admin" and x["name"] != u["name"] and not x["disabled"] and x["login"]
-              and (x["password"] == "set" or x["keys"] or not x["local"])]
+              and (x["password"] == "set" or any(not k["paused"] for k in x["keys"]) or not x["local"])]
     if u["level"] in ("admin", "root_group") and not others:
         return "failed", "%s is the last administrator of this server, nothing done" % u["name"]
     if u["disabled"]:

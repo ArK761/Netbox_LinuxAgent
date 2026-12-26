@@ -430,6 +430,28 @@ class Accounts(Base):
         self.assertContains(r, "the key was added")
         self.assertContains(r, self.admin.username)
 
+    def test_pause(self):
+        self.on()
+        self.client.force_login(self.admin)
+        url = lambda x: reverse("plugins:netbox_linux_agent:account", args=[x]) + "?fp=SHA256:abc"  # noqa: E731
+        self.client.post(url("key_pause"), {"target": self.target})
+        self.assertEqual(Job.objects.count(), 0)  # the agent is too old for it
+        keys = self.users[1]["keys"][0]
+        for paused, action, other in ((False, "key_pause", "key_resume"), (True, "key_resume", "key_pause")):
+            keys["paused"] = paused
+            self.agent("inventory/", {**INV, "users": self.users})
+            r = self.client.get(reverse("plugins:netbox_linux_agent:keys"))
+            self.assertContains(r, f"accounts/{action}/")
+            self.assertNotContains(r, f"accounts/{other}/")
+            self.client.post(url(other), {"target": self.target})
+            self.client.post(url(action), {"target": self.target})
+            job = Job.objects.latest("pk")
+            self.assertEqual((job.action, job.params), (action, {"user": "eva", "fp": "SHA256:abc"}))
+            self.agent("checkin/", {"allow_accounts": True})
+            self.agent(f"job/{job.pk}/", {"status": "ok", "output": "x"})
+        self.assertEqual(Job.objects.count(), 2)
+        self.assertTrue(AuditEvent.objects.filter(code="seen_key_paused").exists())
+
     def test_switch_of_servers(self):
         self.on()
         url = reverse("plugins:netbox_linux_agent:account_switch")

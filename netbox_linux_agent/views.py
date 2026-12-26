@@ -324,7 +324,7 @@ class AccountView(AccountBase):
         except ValueError as e:
             messages.error(request, str(e))
             return self.get(request, action, key=key if "PRIVATE" not in key else "", chosen=chosen)
-        if action == "key_remove":
+        if action in ("key_remove", "key_pause", "key_resume"):
             params["fp"] = fp
         jobs = []
         for srv, u in rows:

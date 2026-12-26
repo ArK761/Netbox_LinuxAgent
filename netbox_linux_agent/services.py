@@ -45,7 +45,7 @@ def clean_inventory(data):
             "uid": _i(u.get("uid")), "last_login": _i(u.get("last_login")),
             "groups": _strs(u.get("groups")), "sudo": _strs(u.get("sudo")), "ssh_keys": _strs(u.get("ssh_keys")),
             "level": u.get("level") if u.get("level") in LEVELS else "user",
-            **({"keys": [{**{x: _s(k.get(x), 100) for x in ("type", "fp", "comment")}, "bits": _i(k.get("bits"))} for k in _dicts(u.get("keys"), 200)],
+            **({"keys": [{**{x: _s(k.get(x), 100) for x in ("type", "fp", "comment")}, "bits": _i(k.get("bits")), **({"paused": bool(k["paused"])} if "paused" in k else {})} for k in _dicts(u.get("keys"), 200)],
                 "disabled": bool(u.get("disabled")), "local": bool(u.get("local"))} if "keys" in u else {}),
             "login": bool(u.get("login")), "human": bool(u.get("human")),
         } for u in _dicts(data.get("users"), 1000)],

@@ -207,10 +207,10 @@ class Accounts(unittest.TestCase):
             path.write_text(other)
             fp = nla.parse_key(K1)["fp"]
             self.assertRegex(fp, r"^SHA256:[\w+/]{43}$")
-            nla.edit_keys(home, remove=fp)
+            nla.edit_keys(home, fp=fp)
             self.assertEqual(path.read_text(), "# note\nssh-rsa broken\nlast line")
             with self.assertRaises(ValueError):
-                nla.edit_keys(home, remove=fp)
+                nla.edit_keys(home, fp=fp)
             target = pathlib.Path(home, "target")
             target.write_text("keep")
             os.replace(path, path.with_name("old"))
@@ -218,6 +218,25 @@ class Accounts(unittest.TestCase):
             with self.assertRaises(OSError):  # never through a link
                 nla.edit_keys(home, add=K1)
             self.assertEqual(target.read_text(), "keep")
+
+    def test_pause(self):
+        with tempfile.TemporaryDirectory() as home:
+            path, fp = pathlib.Path(home, ".ssh", "authorized_keys"), nla.parse_key(K1)["fp"]
+            path.parent.mkdir()
+            text = '# my keys\n# old note ' + K1 + '\nfrom="10.0.0.1",command="a b" ' + K1 + "\n" + K1.replace("HR4f", "HR4e") + "\n"
+            path.write_text(text)
+            self.assertEqual([k["paused"] for k in nla.ssh_keys(home)], [False, False])
+            nla.edit_keys(home, fp=fp, do="pause")
+            self.assertEqual(path.read_text(), text.replace("from=", "# from="))  # only this one line
+            self.assertEqual([k["paused"] for k in nla.ssh_keys(home)], [True, False])
+            for bad in ({"fp": fp, "do": "pause"}, {"add": K1}):  # paused already; adding must not go around the pause
+                with self.assertRaises(ValueError):
+                    nla.edit_keys(home, **bad)
+            nla.edit_keys(home, fp=fp, do="resume")
+            self.assertEqual(path.read_text(), text)
+            nla.edit_keys(home, fp=fp, do="pause")
+            nla.edit_keys(home, fp=fp)  # a paused key can be removed
+            self.assertNotIn("from=", path.read_text())
 
     def test_only_good_keys(self):
         self.assertEqual(nla.clean_key(K1), K1)
