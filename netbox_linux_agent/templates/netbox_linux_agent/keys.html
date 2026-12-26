@@ -1,7 +1,7 @@
 {% extends 'netbox_linux_agent/base.html' %}
 {% load linux_agent %}
 {% block title %}{% t "SSH kľúče" "SSH keys" %}{% endblock %}
-{% block control-buttons %}{% if on %}<a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:account' 'key_add' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať kľúč" "Add key" %}</a>{% endif %}{% endblock %}
+{% block control-buttons %}{% if on %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:account_switch' %}"><i class="mdi mdi-server"></i> {% t "Vybrať servery" "Choose servers" %}</a><a class="btn btn-primary" href="{% url 'plugins:netbox_linux_agent:account' 'key_add' %}"><i class="mdi mdi-plus-thick"></i> {% t "Pridať kľúč" "Add key" %}</a>{% endif %}{% endblock %}
 {% block content %}
 {% if not on %}<div class="alert alert-info">{% t "Správa SSH kľúčov a používateľov je vypnutá. Zapneš ju v Nastaveniach." "Management of SSH keys and users is switched off. Switch it on in Settings." %}</div>{% else %}
 <div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Kľúč" "Key" %}</th><th>{% t "Typ" "Type" %}</th><th>{% t "Kde je" "Where it is" %}</th><th></th></tr></thead><tbody>

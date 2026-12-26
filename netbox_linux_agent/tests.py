@@ -348,7 +348,7 @@ class Accounts(Base):
                       for n, uid, lv in (("root", 0, "root"), ("eva", 1000, "admin"))]
         self.users[1]["keys"] = [{"type": "ssh-rsa", "fp": "SHA256:abc", "comment": "eva@old", "bits": 1024}]
         self.agent("inventory/", {**INV, "users": self.users})
-        Server.objects.filter(pk=self.srv.pk).update(allow_accounts=True)
+        Server.objects.filter(pk=self.srv.pk).update(allow_accounts=True, accounts_on=True)
         self.add = reverse("plugins:netbox_linux_agent:account", args=["key_add"])
         self.target = f"{self.srv.pk}:eva"
 
@@ -404,6 +404,24 @@ class Accounts(Base):
         r = self.client.get(reverse("plugins:netbox_linux_agent:audit"))
         self.assertContains(r, "the key was added")
         self.assertContains(r, self.admin.username)
+
+    def test_switch_of_servers(self):
+        self.on()
+        url = reverse("plugins:netbox_linux_agent:account_switch")
+        self.client.force_login(get_user_model().objects.create_user("bob"))
+        self.assertEqual(self.client.post(url, {"shown": self.srv.pk}).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(url), "checked")
+        self.client.post(url, {})  # not shown on the page = not touched
+        self.srv.refresh_from_db()
+        self.assertTrue(self.srv.accounts_on)
+        self.client.post(url, {"shown": self.srv.pk})
+        self.client.post(self.add, {"target": self.target, "key": KEY})
+        self.assertEqual(Job.objects.count(), 0)
+        self.client.post(url, {"shown": self.srv.pk, "pk": self.srv.pk})
+        self.client.post(self.add, {"target": self.target, "key": KEY})
+        self.assertEqual(Job.objects.count(), 1)
+        self.assertEqual(list(AuditEvent.objects.filter(code__startswith="accounts_").values_list("code", flat=True)), ["accounts_on", "accounts_off"])
 
     def test_changes_on_server_are_logged(self):
         self.users[1].update(level="user", keys=[{"type": "ssh-ed25519", "fp": "SHA256:new", "comment": "x", "bits": 0}], disabled=True)

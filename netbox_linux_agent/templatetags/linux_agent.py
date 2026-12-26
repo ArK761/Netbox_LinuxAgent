@@ -124,6 +124,8 @@ def event(e):
         "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
         "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
         "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
-        "seen_accounts_on": _t("Na serveri povolená správa účtov", "Managing of accounts allowed on the server"),
+        "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
+        "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),
+        "seen_accounts_on": _t("Agent už vie spravovať účty", "The agent can manage accounts now"),
         "seen_accounts_off": _t("Na serveri zakázaná správa účtov", "Managing of accounts forbidden on the server"),
     }.get(e.code, e.code)

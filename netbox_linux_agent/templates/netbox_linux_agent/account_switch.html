@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Kde sa smú meniť SSH kľúče a používatelia" "Where SSH keys and users may be changed" %}{% endblock %}
+{% block content %}
+<form method="post" class="card" id="la-switch">{% csrf_token %}<div class="table-responsive"><table class="table card-table"><thead><tr><th><input class="form-check-input" type="checkbox" aria-label="{% t 'Označiť všetky' 'Tick all' %}" onclick="this.closest('table').querySelectorAll('tbody input[name=pk]').forEach(x=>x.checked=this.checked)"></th><th>{% t "Server" "Server" %}</th><th>Agent</th></tr></thead><tbody>
+{% for s in rows %}<tr><td><input type="hidden" name="shown" value="{{ s.pk }}"><input class="form-check-input" type="checkbox" name="pk" value="{{ s.pk }}" aria-label="{{ s.name }}"{% if s.accounts_on %} checked{% endif %}></td><td>{{ s.name }}</td><td>{{ s.agent_version|default:"—" }}{% if not s.allow_accounts %} <span class="badge text-bg-yellow">{% t "treba aktualizovať agenta" "update the agent" %}</span>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="3" class="text-secondary">{% t "Zatiaľ žiadny server." "No server yet." %}</td></tr>{% endfor %}</tbody></table></div>
+<div class="card-footer"><button class="btn btn-primary">{% t "Uložiť" "Save" %}</button></div></form>
+{% endblock %}

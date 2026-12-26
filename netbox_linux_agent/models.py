@@ -58,7 +58,8 @@ class Server(models.Model):
     machine = models.CharField(max_length=64, blank=True, editable=False)  # the machine the token belongs to
     # reported by the agent
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
-    allow_accounts = models.BooleanField(default=False, editable=False)  # ALLOW_ACCOUNTS=yes on the server
+    accounts_on = models.BooleanField(default=False, editable=False)  # the switch in NetBox (AccountSwitchView)
+    allow_accounts = models.BooleanField(default=False, editable=False)  # the agent can do it (0.7.1+, not FORBID_ACCOUNTS=yes)
     allow_self_update = models.BooleanField(default=True, editable=False)
     allow_updates = models.BooleanField(default=True, editable=False)
     ip = models.GenericIPAddressField(null=True, blank=True, editable=False)

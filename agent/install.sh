@@ -6,7 +6,7 @@
 # It deletes only its own named files, never a directory with content.
 set -eu
 REPO="https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent"
-REF="0.7.0" MODE=install SETS=()
+REF="0.7.1" MODE=install SETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;

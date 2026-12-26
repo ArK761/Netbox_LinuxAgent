@@ -115,7 +115,7 @@ def clean_key(text):
 def targets(action, user="", fp=""):
     """[(server, user)] where the action makes sense."""
     rows = []
-    for srv in Server.objects.filter(status="approved", enabled=True, allow_accounts=True).order_by("name"):
+    for srv in Server.objects.filter(status="approved", enabled=True, accounts_on=True, allow_accounts=True).order_by("name"):
         for u in srv.users:
             if not (u["human"] or u["level"] != "user") or (user and u["name"] != user):
                 continue

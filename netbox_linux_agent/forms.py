@@ -50,9 +50,8 @@ class SettingsForm(forms.ModelForm):
             field = self.fields["accounts_enabled"]
             field.label = t("Správa SSH kľúčov a používateľov na serveroch", "Management of SSH keys and users on the servers")
             field.disabled = not pin_installed()
-            field.help_text = t("Potrebuje zapnutú integráciu s UserPIN, každú zmenu treba potvrdiť PIN a 2FA. Na každom serveri ju ešte povolí root: ",
-                                "Needs the integration with UserPIN, every change has to be confirmed with PIN and 2FA. On every server root must allow it too: ") \
-                + "sudo netbox-linux-agent --set ALLOW_ACCOUNTS yes" if pin_installed() \
+            field.help_text = t("Potrebuje zapnutú integráciu s UserPIN, každú zmenu treba potvrdiť PIN a 2FA. Potom vyberieš servery, na ktorých platí.",
+                                "Needs the integration with UserPIN, every change has to be confirmed with PIN and 2FA. Then you choose the servers it applies to.") if pin_installed() \
                 else t("Potrebuje plugin NetBox_UserPIN.", "Needs the plugin NetBox_UserPIN.")
         self.fields["language"].label = t("Jazyk", "Language")
         self.fields["interval"].label = t("Ako často sa agent hlási (sekundy, 10 – 3600)", "How often the agent reports (seconds, 10 – 3600)")

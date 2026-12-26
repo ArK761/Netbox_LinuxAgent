@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.0" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.1" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.0
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.1
 ```
 
 ## 2. Agent (každý Linux server)
@@ -44,10 +44,7 @@ Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set AL
 - **SSH kľúče**: ktorý kľúč je na ktorom serveri, pridanie a odobratie na viacerých naraz. Nový pár vznikne v prehliadači, súkromný kľúč NetBox ani server nikdy nedostanú.
 - **Zablokovať / odblokovať používateľa**: prestane fungovať heslo aj kľúče, nič sa nemaže.
 
-Zapnutie: **Nastavenia → Integrácia s NetBox UserPIN** (treba plugin NetBox_UserPIN) a **Správa SSH kľúčov a používateľov**. Potom na každom serveri, kde to má ísť:
-```bash
-sudo netbox-linux-agent --set ALLOW_ACCOUNTS yes
-```
+Zapnutie: **Nastavenia → Integrácia s NetBox UserPIN** (treba plugin NetBox_UserPIN) a **Správa SSH kľúčov a používateľov**. Potom v NetBoxe označíš servery, na ktorých to má platiť. Na serveroch netreba nič nastavovať, stačí agent 0.7.1.
 Každú zmenu potvrdzuješ PIN (a 2FA, ak ju UserPIN vyžaduje). Kto nie je správca (právo `manage_server`), nevidí používateľov, kľúče ani audit.
 
 ## Bezpečnosť
@@ -58,7 +55,7 @@ Každú zmenu potvrdzuješ PIN (a 2FA, ak ju UserPIN vyžaduje). Kto nie je spr�
 - **Agent nemaže adresáre ani súbory servera** (žiadne `rm`, `rmtree`), stráži to test. Apt beží s `--no-remove`: aktualizácia, ktorá by chcela nejaký balíček odstrániť, sa zastaví. Jediná výnimka je **dist-upgrade**: ukáže, čo sa odstráni, a smie odstrániť iba to, čo si potvrdil.
 - Hashe hesiel ani samotné SSH kľúče sa neposielajú.
 - **Kto má v NetBoxe právo `add_job`, môže aktualizovať servery. Používateľov, kľúče a audit vidí iba `manage_server`.** Prideľuj ich s rozumom.
-- SSH kľúče a účty agent mení, iba ak to root na serveri povolil (`ALLOW_ACCOUNTS yes`). Root, systémové účty a posledný správca sa zablokovať nedajú. Do `authorized_keys` zapisuje s právami daného používateľa, nie ako root.
+- SSH kľúče a účty agent mení iba na serveroch, ktoré na to správca v NetBoxe zapol s PIN. **Kto ovládne NetBox server, mohol by to zneužiť**: na citlivom serveri to natrvalo zakážeš príkazom `sudo netbox-linux-agent --set FORBID_ACCOUNTS yes`. Root, systémové účty a posledný správca sa zablokovať nedajú. Do `authorized_keys` zapisuje s právami daného používateľa, nie ako root.
 - Pri aktualizácii ostávajú upravené konfiguračné súbory zachované (`--force-confold`). Server sa nikdy sám nereštartuje.
 
 ---

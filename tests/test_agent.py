@@ -244,8 +244,8 @@ class Accounts(unittest.TestCase):
             nla.account_job("user_unlock", {"user": "bob"})
             r.assert_called_once_with(["usermod", "-e", "", "bob"])  # it had no password before
 
-    def test_off_by_default(self):
-        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k"))
+    def test_forbidden_on_the_server(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k", FORBID_ACCOUNTS="yes"))
         with mock.patch.object(a, "post"), mock.patch.object(nla, "account_job") as job:
             for action in nla.ACCOUNT_ACTIONS:
                 self.assertEqual(a.execute({"id": 1, "action": action})[0], "failed")

@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -40,7 +40,7 @@ DEFAULTS = {
     "KEY": "",               # token: NetBox makes it when you approve this server, the agent downloads it by itself
     "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
     "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
-    "ALLOW_ACCOUNTS": "no",  # yes = NetBox can add and remove SSH keys and lock users here; only root of this server can switch it on
+    "FORBID_ACCOUNTS": "no",  # yes = never change SSH keys and users here; otherwise the switch of this server in NetBox decides
     "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
@@ -628,7 +628,7 @@ def users():
     return rows
 
 
-# ---------------------------------------------------------------- changes of accounts (only with ALLOW_ACCOUNTS=yes)
+# ---------------------------------------------------------------- changes of accounts (not with FORBID_ACCOUNTS=yes)
 
 def as_user(u, func):
     """Run func() in a child process with the rights of this user: root must never write into a directory a user controls
@@ -997,8 +997,8 @@ class Agent:
                     return "failed", "the update of the agent is switched off on this server"
                 return self.self_update(job.get("sha256"))
             if job["action"] in ACCOUNT_ACTIONS:
-                if not yes(self.conf["ALLOW_ACCOUNTS"]):
-                    return "failed", "managing of accounts is switched off on this server (ALLOW_ACCOUNTS=no)"
+                if yes(self.conf["FORBID_ACCOUNTS"]):
+                    return "failed", "managing of accounts is switched off on this server (FORBID_ACCOUNTS=yes)"
                 result = account_job(job["action"], job.get("params") or {})
                 self.send_inventory()
                 return result
@@ -1100,7 +1100,7 @@ class Agent:
     def checkin(self):
         return self.post("checkin/", {"version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
                                       "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
-                                      "allow_accounts": yes(self.conf["ALLOW_ACCOUNTS"])})
+                                      "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])})
 
 
 def tail_or_empty(path):

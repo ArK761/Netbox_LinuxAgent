@@ -82,8 +82,8 @@ def queue(server, action, packages, request, params=None):
     if server.status != "approved" or not server.enabled:
         return None, t("Server je vypnutý.", "The server is switched off.")
     if action in Job.ACCOUNT_ACTIONS:
-        if not server.allow_accounts:
-            return None, t("Správa účtov je na serveri zakázaná (ALLOW_ACCOUNTS=no).", "Managing of accounts is switched off on the server (ALLOW_ACCOUNTS=no).")
+        if not (server.accounts_on and server.allow_accounts):
+            return None, t("Správa účtov nie je na serveri zapnutá.", "Managing of accounts is not switched on for the server.")
     elif action != "refresh" and not server.allow_updates:
         return None, t("Aktualizácie sú na serveri zakázané (ALLOW_UPDATES=no).", "Updates are switched off on the server (ALLOW_UPDATES=no).")
     if action == "update_agent" and not server.allow_self_update:
@@ -268,19 +268,43 @@ class KeysView(PluginView):
         return render(request, TPL + "keys.html", {"on": on, "keys": accounts.all_keys() if on else []})
 
 
-class AccountView(PluginView):
-    """Add / remove an SSH key, lock / unlock a user, on one or more servers. Administrator + fresh PIN, always."""
+class AccountBase(PluginView):
+    """Administrator + fresh PIN, always."""
     perm = "manage_server"
 
     def dispatch(self, request, *args, **kwargs):
         if not self.has_permission():
             return self.handle_no_permission()
-        if kwargs["action"] not in Job.ACCOUNT_ACTIONS:
-            raise Http404
         if not accounts.switched_on():
             messages.error(request, t("Správa účtov je vypnutá (Nastavenia).", "Management of accounts is switched off (Settings)."))
             return redirect("plugins:netbox_linux_agent:servers")
         return accounts.gate(request) or super().dispatch(request, *args, **kwargs)
+
+
+class AccountSwitchView(AccountBase):
+    """On which servers NetBox may change SSH keys and users. Nothing has to be done on the servers."""
+
+    def get(self, request):
+        return render(request, TPL + "account_switch.html", {"rows": Server.objects.filter(status="approved")})
+
+    def post(self, request):
+        shown, ticked = request.POST.getlist("shown"), request.POST.getlist("pk")
+        for srv in Server.objects.filter(status="approved"):
+            on = str(srv.pk) in ticked
+            if str(srv.pk) in shown and on != srv.accounts_on:
+                Server.objects.filter(pk=srv.pk).update(accounts_on=on)
+                audit.log("accounts_on" if on else "accounts_off", srv, request)
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect("plugins:netbox_linux_agent:keys")
+
+
+class AccountView(AccountBase):
+    """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
+
+    def dispatch(self, request, *args, **kwargs):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS:
+            raise Http404
+        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request, action, key="", chosen=None):
         user, fp = request.GET.get("user", ""), request.GET.get("fp", "")
@@ -405,6 +429,8 @@ class SettingsView(PluginView):
             audit.log("settings", None, request, ", ".join(f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
         if switches:
             accounts.area_changed()
+            if form.cleaned_data["accounts_enabled"] and "accounts_enabled" in switches:
+                return redirect("plugins:netbox_linux_agent:account_switch")
         messages.success(request, t("Uložené.", "Saved."))
         return redirect("plugins:netbox_linux_agent:settings")
 

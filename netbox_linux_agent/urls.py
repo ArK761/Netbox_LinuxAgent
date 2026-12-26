@@ -14,6 +14,7 @@ urlpatterns = [
     path("servers/<int:pk>/<slug:tab>/", views.ServerView.as_view(), name="server_tab"),
     path("audit/", views.AuditView.as_view(), name="audit"),
     path("keys/", views.KeysView.as_view(), name="keys"),
+    path("accounts/", views.AccountSwitchView.as_view(), name="account_switch"),
     path("accounts/<slug:action>/", views.AccountView.as_view(), name="account"),
     path("packages/", views.PackagesView.as_view(), name="packages"),
     path("jobs/", views.JobsView.as_view(), name="jobs"),
