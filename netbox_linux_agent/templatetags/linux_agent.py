@@ -129,3 +129,17 @@ def event(e):
         "seen_accounts_on": _t("Agent už vie spravovať účty", "The agent can manage accounts now"),
         "seen_accounts_off": _t("Na serveri zakázaná správa účtov", "Managing of accounts forbidden on the server"),
     }.get(e.code, e.code)
+
+
+@register.filter
+def strength(key):
+    """Badge weak / medium / strong of an SSH key, the reason in the tooltip."""
+    from ..accounts import key_strength
+
+    size = f"RSA {key['bits']} bit" if key["type"] == "ssh-rsa" else "DSA" if key["type"] == "ssh-dss" else key["type"]
+    color, text, why = (
+        ("red", _t("slabý", "weak"), _t("dá sa prelomiť, vymeň ho za nový", "can be broken, replace it")),
+        ("orange", _t("stredný", "medium"), _t("zatiaľ stačí, nový sprav radšej ed25519", "enough for now, make the next one ed25519")),
+        ("green", _t("silný", "strong"), _t("v poriadku", "fine")),
+    )[key_strength(key)]
+    return format_html('<span class="badge text-bg-{}" title="{}: {}">{}</span>', color, size, why, text)

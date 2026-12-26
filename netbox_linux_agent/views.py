@@ -120,7 +120,7 @@ class ServerView(PluginView):
         elif tab == "users":
             ctx["accounts_on"] = accounts.switched_on()
             order = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
-            ctx["rows"] = sorted((u for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
+            ctx["rows"] = sorted(({**u, "key_rows": u.get("keys", [])} for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
                                  key=lambda u: (order[u["level"]], u["uid"]))
         elif tab == "jobs":
             ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
@@ -263,13 +263,11 @@ class KeysView(PluginView):
 
     def get(self, request):
         on = accounts.switched_on()
-        if on and (answer := accounts.gate(request)):
-            return answer
         return render(request, TPL + "keys.html", {"on": on, "keys": accounts.all_keys() if on else []})
 
 
 class AccountBase(PluginView):
-    """Administrator + fresh PIN, always."""
+    """Administrator + PIN, always."""
     perm = "manage_server"
 
     def dispatch(self, request, *args, **kwargs):

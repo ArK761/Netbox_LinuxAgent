@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.1" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.2" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.1
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.7.2
 ```
 
 ## 2. Agent (každý Linux server)
@@ -41,11 +41,11 @@ Iba na čítanie, bez inštalovania z NetBoxu: `sudo netbox-linux-agent --set AL
 
 ## SSH kľúče, používatelia a audit
 - **Audit** (iba správca): kto, kedy, z akej IP a čo spravil a ako to dopadlo. Aj zmeny, ktoré sa stali priamo na serveri: nový alebo zmiznutý používateľ, zmena práv, SSH kľúče, reštart.
-- **SSH kľúče**: ktorý kľúč je na ktorom serveri, pridanie a odobratie na viacerých naraz. Nový pár vznikne v prehliadači, súkromný kľúč NetBox ani server nikdy nedostanú.
+- **SSH kľúče**: ktorý kľúč je na ktorom serveri, či je silný, stredný alebo slabý, pridanie a odobratie na viacerých naraz. Nový pár vznikne v prehliadači, súkromný kľúč NetBox ani server nikdy nedostanú.
 - **Zablokovať / odblokovať používateľa**: prestane fungovať heslo aj kľúče, nič sa nemaže.
 
 Zapnutie: **Nastavenia → Integrácia s NetBox UserPIN** (treba plugin NetBox_UserPIN) a **Správa SSH kľúčov a používateľov**. Potom v NetBoxe označíš servery, na ktorých to má platiť. Na serveroch netreba nič nastavovať, stačí agent 0.7.1.
-Každú zmenu potvrdzuješ PIN (a 2FA, ak ju UserPIN vyžaduje). Kto nie je správca (právo `manage_server`), nevidí používateľov, kľúče ani audit.
+PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy nastavíš v UserPIN. Kto nie je správca (právo `manage_server`), nevidí používateľov, kľúče ani audit.
 
 ## Bezpečnosť
 - Agent beží ako root, ale iba sa sám pripája do NetBoxu, na serveri nič nepočúva.

@@ -1,4 +1,4 @@
-"""SSH keys and locking of users on the servers. Only for administrators, only with NetBox_UserPIN (fresh PIN + 2FA)."""
+"""SSH keys and locking of users on the servers. Only for administrators, only with NetBox_UserPIN (PIN, 2FA)."""
 import base64
 import re
 import struct
@@ -82,17 +82,14 @@ def area_changed():
 
 
 def gate(request):
-    """None = the PIN was entered and freshly confirmed; otherwise the answer of NetBox_UserPIN (its page for the PIN)."""
-    from netbox_user_pin.mixins import pin_gate, step_up_gate
+    """None = may go on; otherwise the answer of NetBox_UserPIN. The PIN is entered once and stays valid while NetBox is used, 2FA is asked
+    again only after the hours set in NetBox_UserPIN (area_gate). Not step_up_gate: that one asks every 5 minutes, the owner refused it."""
+    from netbox_user_pin.mixins import area_gate
 
-    first = pin_gate(request, scope=f"area-{AREA}")
-    answer = first or step_up_gate(request)
-    unlock, confirm = (reverse(f"plugins:netbox_user_pin:{x}") for x in ("unlock", "step_up"))
-    if answer is not None and request.method == "POST" and answer.status_code == 302 and answer.url.startswith((unlock, confirm)):
-        # after a form: the PIN and the confirmation one after the other, then back to this very page
-        # (UserPIN itself would use the Referer header, which it may refuse)
-        after = f"{confirm}?{urlencode({'next': request.get_full_path(), 'level': 'full'})}"
-        return redirect(f"{unlock}?{urlencode({'next': after, 'scope': f'area-{AREA}'})}" if first else after)
+    answer = area_gate(request, scope=f"area-{AREA}")
+    if answer is not None and request.method == "POST" and answer.status_code == 302:
+        # after a form come back to this very page; UserPIN itself could use the Referer header, which it may refuse
+        return redirect(f"{answer.url.split('?')[0]}?{urlencode({'next': request.get_full_path(), 'scope': f'area-{AREA}'})}")
     return answer
 
 
@@ -110,6 +107,13 @@ def clean_key(text):
     if not good:
         raise ValueError(t("Toto nie je platný verejný SSH kľúč.", "This is not a valid public SSH key."))
     return f"{m.group(1)} {m.group(2)} {re.sub(r'[^A-Za-z0-9_@.+-]', '_', (m.group(3) or '').strip())[:100]}".strip()
+
+
+def key_strength(key):
+    """0 weak, 1 medium, 2 strong"""
+    if key["type"] == "ssh-rsa":
+        return 0 if key["bits"] < 2048 else 1 if key["bits"] < 3072 else 2
+    return 0 if key["type"] == "ssh-dss" else 2
 
 
 def targets(action, user="", fp=""):
@@ -133,7 +137,7 @@ def all_keys():
     for srv in Server.objects.filter(status="approved").order_by("name"):
         for u in srv.users:
             for k in u.get("keys", []):
-                row = keys.setdefault(k["fp"], {**k, "places": [], "weak": k["type"] == "ssh-dss" or (k["type"] == "ssh-rsa" and k["bits"] < 3072)})
+                row = keys.setdefault(k["fp"], {**k, "places": []})
                 row["comment"] = row["comment"] or k["comment"]
                 row["places"].append((srv, u["name"]))
-    return sorted(keys.values(), key=lambda k: (k["comment"].lower(), k["fp"]))
+    return sorted(keys.values(), key=lambda k: (key_strength(k), k["comment"].lower(), k["fp"]))  # the weak ones first

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from unittest import mock
 
 from core.models import ObjectType
@@ -15,7 +16,7 @@ from ipam.models import IPAddress
 from users.models import ObjectPermission
 from virtualization.models import VirtualMachine, VMInterface
 
-from . import agent_file
+from . import accounts, agent_file
 from .models import AuditEvent, Job, Server, Settings, hash_key
 from .services import clean_inventory
 from .version import __version__
@@ -367,6 +368,27 @@ class Accounts(Base):
         self.assertIn("/user-pin/", r.url)
         self.assertEqual(Job.objects.count(), 0)  # no PIN, no change
 
+    def test_pin_once(self):
+        """The PIN is asked once, not again every few minutes, and never the short administrative window."""
+        from netbox_user_pin import service
+        pin = service.get_settings()
+        pin.require_2fa_admin = False
+        pin.save()
+        service.set_pin(self.admin, "739164")
+        Settings.objects.update_or_create(pk=1, defaults={"pin_integration": True, "accounts_enabled": True})
+        self.client.force_login(self.admin)
+        r = self.client.get(self.add)
+        self.assertIn("/unlock/", r.url)
+        self.assertRedirects(self.client.post(r.url, {"pin": "739164", "next": self.add, "scope": "area-netbox_linux_agent"}), self.add)
+        for minutes in (8, 16, 24):  # working all the time
+            with mock.patch("netbox_user_pin.service.time.time", return_value=time.time() + minutes * 60):
+                for name in ("keys", "audit", "servers", "account_switch"):
+                    self.assertEqual(self.client.get(reverse(f"plugins:netbox_linux_agent:{name}")).status_code, 200, (name, minutes))
+                self.client.post(self.add, {"target": self.target, "key": KEY})
+        self.assertEqual(Job.objects.count(), 1)
+        with mock.patch("netbox_user_pin.service.time.time", return_value=time.time() + 3 * 3600):  # away for hours
+            self.assertIn("/unlock/", self.client.post(self.add, {"target": self.target, "key": KEY}).url)
+
     def test_only_administrator(self):
         self.on()
         Job.objects.create(server=self.srv, action="user_lock", params={"user": "eva"})
@@ -400,6 +422,9 @@ class Accounts(Base):
         self.client.post(lock, {"target": f"{self.srv.pk}:root"})
         self.assertEqual(Job.objects.count(), 1)  # never root
         self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:keys")), "SHA256:abc")
+        for page in (reverse("plugins:netbox_linux_agent:keys"), reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])):
+            self.assertContains(self.client.get(page), "RSA 1024 bit")
+        self.assertEqual([accounts.key_strength({"type": x, "bits": n}) for x, n in (("ssh-dss", 1024), ("ssh-rsa", 1024), ("ssh-rsa", 2048), ("ssh-rsa", 4096), ("ssh-ed25519", 0))], [0, 0, 1, 2, 2])
         self.assertEqual(self.client.get(self.add).status_code, 200)
         r = self.client.get(reverse("plugins:netbox_linux_agent:audit"))
         self.assertContains(r, "the key was added")
