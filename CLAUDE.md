@@ -12,6 +12,7 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - The reboot job stays running until the agent is back after a new boot (boot_id), meanwhile "Reštartuje sa…" and no other job.
 - Users: EVERY account is shown, hidden are only those known to be made by the system or a package (system_accounts()) and without a login shell. Unknown = shown (librenms on a poller has nologin and a low UID). Plus domain users found by their home directory.
 - The agent can be newer than the plugin (owner): "Skontrolovať novú verziu agenta" (agent_file.py) downloads only the agent file of the latest release, checks it and offers it; nothing is sent without a click. MIN_PLUGIN in the agent = the oldest plugin it works with: raise it ONLY when the agent needs a change in the plugin, then the owner must update the plugin. Releases always bump all versions; say to the owner whether the plugin update is needed.
+- apt-mark hold: such a package is never offered, counted or updated, only shown as held (Package.held).
 - update_agent: agent downloads self/, checks sha256, runs the new file with --check, then replaces itself and re-execs. An agent older than the plugin is marked in the list: bump the agent VERSION together with version.py.
 - ACTIONS are a fixed list in the agent AND in models.Job (a test compares them). Never add an action that runs a command text from NetBox.
 - NetBox offers an active job at every check-in until it has the result; the agent saves the job first, so nothing runs twice.

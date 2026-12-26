@@ -1,5 +1,5 @@
-# 0.5.2
+# 0.6.0
 
-- **používatelia poriadne:** ukáže sa každý účet. Skryté sú iba tie, o ktorých agent vie, že ich vytvoril systém alebo balík. Predtým chýbal napr. `librenms` s `nologin` a nízkym UID
+- balíčky pozastavené cez `apt-mark hold` sa **neponúkajú ani nepočítajú medzi aktualizácie**. V karte Aktualizácie sú zvlášť ako pozastavené, aj s verziou, ktorá čaká v repozitári
 
-Mení sa iba agent: stačí **Skontrolovať novú verziu agenta**, plugin od 0.5.0 netreba aktualizovať.
+Aktualizuj plugin aj agenta. Nová migrácia 0006.

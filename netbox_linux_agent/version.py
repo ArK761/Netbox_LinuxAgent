@@ -2,7 +2,7 @@
 import json
 from importlib import metadata
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 
 def git_ref():

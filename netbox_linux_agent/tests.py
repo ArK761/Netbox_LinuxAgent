@@ -138,6 +138,19 @@ class AgentAPI(Base):
         self.client.post(reverse("plugins:netbox_linux_agent:settings"), {"language": "sk", "interval": 30, "inventory_minutes": 60})
         self.assertEqual(agent_file.agent_script()[0], new.encode())
 
+    def test_held_package(self):
+        held = {"name": "filebeat", "version": "8.1", "arch": "amd64", "new": "", "held": True, "held_new": "8.2"}
+        self.agent("inventory/", {**INV, "packages": [held]})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.n_updates, self.srv.n_security), (0, 0))
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "updates"]))
+        self.assertContains(page, "filebeat")
+        self.assertContains(page, "8.2")
+        self.assertNotContains(page, 'value="filebeat"')  # cannot be ticked
+        self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "update_packages", "package": ["filebeat"]})
+        self.assertFalse(Job.objects.exists())
+
     def test_link_to_netbox(self):
         self.agent("inventory/", INV)
         self.srv.refresh_from_db()

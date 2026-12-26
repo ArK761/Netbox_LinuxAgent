@@ -156,6 +156,8 @@ class Package(models.Model):
     manual = models.BooleanField(default=False)  # apt: installed on request, not as a dependency
     new_version = models.CharField(max_length=200, blank=True)
     security = models.BooleanField(default=False)
+    held = models.BooleanField(default=False)  # apt-mark hold: never updated
+    held_version = models.CharField(max_length=200, blank=True, default="")  # what waits in the repository
 
     class Meta:
         ordering = ("name", "arch", "pk")

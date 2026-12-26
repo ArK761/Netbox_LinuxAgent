@@ -34,7 +34,7 @@ def clean_inventory(data):
                        for d in _dicts(raw.get("disks"), 50)]
     packages = [{"name": _s(p.get("name")), "version": _s(p.get("version")), "arch": _s(p.get("arch"), 30),
                  "summary": _s(p.get("summary")), "manual": bool(p.get("manual")), "new_version": _s(p.get("new")),
-                 "security": bool(p.get("security") and p.get("new"))}
+                 "security": bool(p.get("security") and p.get("new")), "held": bool(p.get("held")), "held_version": _s(p.get("held_new"))}
                 for p in _dicts(data.get("packages"), 50000) if p.get("name")]
     fields = {
         "system": system,

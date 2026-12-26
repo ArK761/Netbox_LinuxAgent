@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -128,7 +128,8 @@ def parse_dpkg(out, manual=()):
     for line in out.splitlines():
         p = line.split("\t")
         if len(p) == 5 and p[0].startswith(("ii", "hi")):
-            rows.append({"name": p[1], "version": p[2], "arch": p[3], "summary": p[4], "manual": p[1] in manual})
+            rows.append({"name": p[1], "version": p[2], "arch": p[3], "summary": p[4], "manual": p[1] in manual,
+                         "held": p[0][0] == "h"})  # apt-mark hold
     return rows
 
 
@@ -217,6 +218,8 @@ def packages():
             new = None  # several installed versions (kernel): one update row is enough
         seen.add(key)
         r["new"], r["security"] = new if new else ("", False)
+        if r.get("held"):  # the admin stopped its updates: never offered, never counted, only shown
+            r["held_new"], r["new"], r["security"] = r["new"], "", False
         r["summary"] = r["summary"][:200]
     return sorted(rows, key=lambda r: (r["name"], r["arch"]))
 

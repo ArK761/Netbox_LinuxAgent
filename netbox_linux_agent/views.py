@@ -89,6 +89,7 @@ class ServerView(PluginView):
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1"}
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
+            ctx["held"] = srv.packages.filter(held=True)
         elif tab == "packages":
             rows = srv.packages.all()
             if request.GET.get("manual") == "1":

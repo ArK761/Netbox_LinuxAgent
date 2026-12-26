@@ -12,4 +12,8 @@
 {% for p in rows %}<tr><td><input class="form-check-input" type="checkbox" name="package" value="{{ p.name }}" aria-label="{{ p.name }}"></td><td><strong>{{ p.name }}</strong> <small class="text-secondary">{{ p.arch }}</small>{% if p.security %} <span class="badge text-bg-red">{% t "bezpečnostná" "security" %}</span>{% endif %}</td><td>{{ p.version }}</td><td>{{ p.new_version }}</td><td class="text-secondary">{{ p.summary }}</td></tr>
 {% empty %}<tr><td colspan="5" class="text-secondary">{% if server.last_inventory %}{% t "Všetko je aktuálne." "Everything is up to date." %}{% else %}{% t "Agent ešte neposlal údaje." "The agent has not sent any data yet." %}{% endif %}</td></tr>{% endfor %}
 </tbody></table></div></div></form>
+{% if held %}<div class="card mt-3"><h2 class="card-header">{% t "Pozastavené balíčky, neaktualizujú sa" "Held packages, never updated" %} <span class="badge text-bg-secondary ms-2">{{ held|length }}</span></h2>
+<div class="table-responsive"><table class="table card-table"><thead><tr><th>{% t "Balíček" "Package" %}</th><th>{% t "Nainštalovaná" "Installed" %}</th><th>{% t "V repozitári" "In the repository" %}</th><th>{% t "Popis" "Description" %}</th></tr></thead><tbody>
+{% for p in held %}<tr><td><strong>{{ p.name }}</strong> <small class="text-secondary">{{ p.arch }}</small> <span class="badge text-bg-secondary">hold</span></td><td>{{ p.version }}</td><td>{{ p.held_version|default:"—" }}</td><td class="text-secondary">{{ p.summary }}</td></tr>{% endfor %}
+</tbody></table></div></div>{% endif %}
 {% endblock %}
