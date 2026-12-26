@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -486,6 +486,23 @@ def accounts():
     return list(found.values())
 
 
+def system_accounts():
+    """Names of the accounts made by the system or by a package. Only these may be hidden, an unknown account is always shown."""
+    names = set("""root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc gnats nobody _apt adm shutdown
+        halt operator ftp dbus messagebus sshd polkitd tss chrony rpc rpcuser nfsnobody apache nginx postfix postdrop""".split())
+    for line in read("/usr/share/base-passwd/passwd.master").splitlines():
+        names.add(line.split(":")[0])
+    for path in glob.glob("/usr/lib/sysusers.d/*.conf"):
+        names.update(re.findall(r"^u!?\s+\"?([\w.-]+)", read(path), re.M))
+    for path in glob.glob("/var/lib/dpkg/info/*.postinst") + glob.glob("/var/lib/dpkg/info/*.preinst"):
+        text = read(path, 1 << 20)
+        if "adduser" in text or "useradd" in text:
+            for command in re.findall(r"\b(?:adduser|useradd)\b((?:[^\n]*\\\n)*[^\n]*)", text):
+                names.update(re.findall(r"(?<![\w./=$-])[A-Za-z_][\w.-]*", command))
+            names.update(re.findall(r"^\s*\w*USER\w*=[\"']?([\w.-]+)[\"']?\s*$", text, re.M | re.I))
+    return names
+
+
 def groups_of(u):
     names = set()
     try:
@@ -550,7 +567,7 @@ def users():
         if len(p) > 1:  # only the state leaves this server, never the hash
             shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
     people, sudo = accounts(), have("sudo")
-    logins = last_logins(people)
+    logins, made_by_system = last_logins(people), system_accounts()
     rows = []
     for u in people:
         groups = groups_of(u)
@@ -559,7 +576,7 @@ def users():
         rows.append({
             "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
             "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
-            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000, "password": shadow.get(u.pw_name, ""),
+            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000 or u.pw_name not in made_by_system, "password": shadow.get(u.pw_name, ""),
             "ssh_keys": ssh_keys(u.pw_dir), "last_login": logins.get(u.pw_uid, 0),
         })
     return rows
