@@ -324,6 +324,11 @@ class LoginCode(unittest.TestCase):
             do("bad")
         self.assertTrue(nla.login_states()["eva"]["blocked"])
         self.assertEqual((do("good")[0], do("gate")), (1, (0, 1)))  # a right code does not help now
+        with mock.patch.object(nla, "login_user", return_value={"name": "eva"}):
+            self.assertEqual(nla.login_unblock({"user": "eva"})[0], "ok")
+        self.assertFalse(nla.login_states()["eva"]["blocked"])
+        nla.login_state(lambda st: st["users"]["eva"].update(row="JAVOR 29.12. 23h05"))  # which row of the phone, before every question
+        self.assertEqual((do("gate"), do("good")[0]), ((0, 1), 0))
         self.assertEqual(os.stat(os.path.join(self.dir.name, "login.json")).st_mode & 0o777, 0o600)
 
     def test_bad_requests(self):
@@ -1002,7 +1007,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.24", "0ab32f22cebe8c367ab4b4030cefac1e287388701e2812f8e35f549cbb4dc126"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.25", "6d99ac9e218608c08ca794e132db29a70c67aa530b2ad3d92724e6ce3a6139dc"))
 
 
 if __name__ == "__main__":

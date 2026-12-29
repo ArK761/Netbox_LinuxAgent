@@ -75,7 +75,8 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 - **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
 - Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
-- Päť zlých kódov zablokuje účet, nie adresu.
+- Päť zlých kódov zablokuje účet na 15 minút, nie adresu. Správca ho odblokuje hneď: záložka Prístup → Odblokovať (`login_unblock`, 0.9.25), kód, kľúč aj PIN ostávajú.
+- **Každé nastavenie kódu má v mobile vlastný riadok**: krycie meno + dátum a čas, napr. `LIPA 29.12. 23h05` (`row` v stave agenta, 0.9.25). Po resete ostáva v mobile starý riadok a s rovnakým menom sa nedali rozoznať. Server riadok napíše pred každou otázkou na kód.
 - **Reset konta, Reset 2FA, zablokovanie účtu a pozastavenie kľúča odpoja otvorené SSH spojenia účtu** (0.9.24, `disconnect` v agentovi), aj keď je v nich root. Pri kľúči iba vtedy, keď na účte neostal iný platný kľúč (inak by to odpojilo kolegu na firemnom účte). Služby, cron a čo beží na pozadí ide ďalej.
 - Zobratie roota meno účtu nemení: `-la` ostane `-la`, iba sa z neho nedá do roota.
 - Root iba cez obálku, každý človek vlastný účet.
@@ -90,6 +91,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový PIN a kľúč |
 | zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
 | PIN vypršal, päť zlých pokusov, stratený kľúč | Nový PIN a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
 | stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
 | nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
@@ -111,7 +113,6 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
-- **zobratie roota, návrh, čaká na súhlas majiteľa**: `-la` po zobratí roota ostane ešte nejaký čas (návrh 30 dní, nastaviteľné), potom sa sám zablokuje, nemaže sa; otvorené spojenia s rootom sa pri zobratí odpoja; root na čas (hodiny alebo do dátumu) s dôvodom
 
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
@@ -122,7 +123,14 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - koniec ÚČTU: zablokuje sa celý aj s cronom
   - platnosť KĽÚČA do dátumu; kľúč nepoužitý 7 dní od telefonátu sa pozastaví
   - mail osobe aj správcovi 14, 7 a 1 deň vopred a v deň konca, v NetBoxe tlačidlo PREDĹŽIŤ
-- prístup na čas pre dodávateľa: dnes, zajtra, od – do, alebo pravidelne v pracovných dňoch a hodinách. Pracovné dni, hodiny a sviatky podľa krajiny už vie UserPIN (`netbox_user_pin/work.py`: `is_workday`, `holiday_name`), nerobiť druhý kalendár. Čas stráži server sám (`login_gate` v agentovi)
+- **ÚLOHA: prístup a root na čas s kalendárom** (majiteľ chce, zapísané po 0.9.24)
+  - kalendár = UserPIN `netbox_user_pin/work.py` (`is_workday`, `holiday_name`, `country_choices`, dni, hodiny, 31 krajín), druhý nerobiť. Musí brať do úvahy **sviatky aj pracovné dni**. Bez knižnice `holidays` UserPIN sviatky ticho preskočí → jasne upozorniť (`work.available()`)
+  - prístup: dnes, zajtra, od – do, alebo pracovné dni a hodiny, krajina sa vyberá pri účte
+  - root na čas rovnako, po skončení zanikne sám
+  - po zobratí roota ostane `-la` ešte 30 dní, koniec sa posunie na najbližší pracovný deň, potom sa zablokuje, nemaže sa; vopred mail
+  - na konci času upozornenie, 30 minút, potom `disconnect`; tlačidlo Predĺžiť
+  - čas stráži server sám (`login_check` „gate“ v agentovi), NetBox pošle dni dopredu
+  - poradie: prístup, koniec a predĺženie, potom root a `-la`; najprv iba testovacie servery
 - ZABLOKOVAŤ PRIHLÁSENIE, prenos účtu
 - maily s heslom a oznámenia, jump server
 

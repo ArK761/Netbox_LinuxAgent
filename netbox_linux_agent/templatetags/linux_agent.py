@@ -115,7 +115,7 @@ def action(value):
             "key_pause": _t("Pozastaviť SSH kľúč", "Pause an SSH key"), "key_resume": _t("Obnoviť SSH kľúč", "Resume an SSH key"),
             "login_on": _t("Zapnúť prihlásenie s kódom z mobilu", "Login with a code from the phone"), "login_pin": _t("Povoliť prvé prihlásenie", "Allow the first login"),
             "login_root": _t("Právo prejsť do roota", "Right to become root"), "login_set": _t("Ako dlho platí kód", "How long a code is valid"),
-            "login_reset": _t("Reset 2FA", "Reset of 2FA"),
+            "login_reset": _t("Reset 2FA", "Reset of 2FA"), "login_unblock": _t("Odblokovať prihlásenie", "Unblock the login"),
             "user_add": _t("Vytvoriť účet", "Make an account"),
             "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
             "root_password": _t("Nové heslo roota", "New password of root"),

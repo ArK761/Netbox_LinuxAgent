@@ -1886,6 +1886,13 @@ class Persons(Base):
         seen("ready", 1700000000, blocked=True)
         self.assertEqual(AuditEvent.objects.filter(code="seen_code_blocked").count(), 1)
         self.assertContains(self.client.get(p.get_absolute_url()), "blocked, 5 wrong codes")
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="login_unblock"')
+        self.at("login_unblock", account=p.accounts.get().pk)
+        got = job()
+        self.assertEqual((got["action"], got["params"]), ("login_unblock", {"user": p.login}))
+        self.agent(f"job/{got['id']}/", {"status": "ok"})
+        seen("ready", 1700000000)
+        self.assertNotContains(self.client.get(self.url("access", self.srv.pk)), 'value="login_unblock"')
 
         a, key, times = p.accounts.get(), Person.objects.get(pk=p.pk).pub_key, {"cover": "JAVOR", "lang": "sk", "login_hours": 12, "root_hours": 4}
         self.assertContains(self.client.get(self.url("persons")), ">root</span>")

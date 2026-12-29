@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.24"
+VERSION = "0.9.25"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -49,8 +49,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -1588,23 +1588,23 @@ LOGIN_TRIES, LOGIN_BLOCK = 5, 900
 WORDS = {  # what the person reads in the window, without diacritics
     "sk": {"hello": "Prve prihlasenie na server %s, ucet %s\nTeraz si nastavite kod z mobilu. Potom vas server odpoji a prihlasite sa este raz.", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
            "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov spolu, pri pisani ho nevidno, plati iba teraz): ",
-           "badpin": "Nespravny PIN.", "scan": "Naskenujte v mobile v aplikacii Google alebo Microsoft Authenticator:",
-           "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "6 cislic z mobilu, riadok %s: ",
+           "badpin": "Nespravny PIN.", "scan": "1. V mobile vymazte stare riadky %s, ak tam nejake su. Uz neplatia.\n2. V aplikacii Google alebo Microsoft Authenticator naskenujte tento QR kod.\n   Pribudne riadok %s:", "row": "Riadok v mobile: %s",
+           "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "3. Napiste 6 cislic z riadku %s: ",
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
-                   "  1. ten isty prikaz alebo PuTTY\n  2. 6 cislic z mobilu, riadok %s\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
+                   "  1. ten isty prikaz alebo PuTTY\n  2. NOVYCH 6 cislic z riadku %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ",
-           "wrong": "Nespravny kod. Pockajte na dalsi. Nemate mobil? Volajte spravcu.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
+           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
            "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
            "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters together, not shown, only this once): ",
-           "badpin": "Wrong PIN.", "scan": "Scan it with Google or Microsoft Authenticator on your phone:",
-           "typed": "If it cannot be scanned, type this key into the application: %s", "code": "6 digits from the phone, row %s: ",
+           "badpin": "Wrong PIN.", "scan": "1. Delete the old rows %s in the phone, if there are any. They do not work any more.\n2. Scan this QR code with Google or Microsoft Authenticator.\n   You get the row %s:", "row": "Row in the phone: %s",
+           "typed": "If it cannot be scanned, type this key into the application: %s", "code": "3. Type the 6 digits of the row %s: ",
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
-                   "  1. the same command or PuTTY\n  2. 6 digits from the phone, row %s\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
+                   "  1. the same command or PuTTY\n  2. NEW 6 digits of the row %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ",
-           "wrong": "Wrong code. Wait for the next one. No phone? Call the administrator.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
+           "wrong": "The last code was wrong or already used. Wait for the next one.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
            "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator."}}
 
 
@@ -1954,6 +1954,18 @@ def login_reset(params):
         return "failed", str(e)
 
 
+def login_unblock(params):
+    """Five wrong codes: the administrator does not have to wait 15 minutes. The code, the key and the PIN stay."""
+    try:
+        name = login_user(params)["name"]
+        if name not in login_state()["users"]:
+            raise ValueError("%s has no login with a code here, nothing done" % name)
+        login_state(lambda st: st["users"][name].update(tries=0, last=0, blocked=0))
+        return "ok", "%s may try the code again" % name
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
 def totp(secret, step):
     mac = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
     at = mac[-1] & 15
@@ -1974,6 +1986,8 @@ def login_check(what):
         return 1
     blocked = u.get("blocked", 0) > now
     if what == "gate":
+        if u.get("row") and not blocked:
+            print(words["row"] % u["row"])
         if blocked or 0 <= now - u.get("last", 0) < 120:
             print(words["blocked" if blocked else "wrong"])
         return 0
@@ -2027,14 +2041,15 @@ def login_window():
             break
         print(w["badpin"])
     secret = base64.b32encode(secrets.token_bytes(20)).decode()
-    print("\n" + w["scan"] + "\n")
+    row = "%s %s" % (cover, time.strftime("%d.%m. %Hh%M"))  # after a reset the old row is still in the phone and must not look the same (owner, 0.9.25)
+    print("\n" + w["scan"] % (cover, row) + "\n")
     sys.stdout.flush()
     if have("qrencode"):  # through stdin: the arguments of a program can be seen by everybody on the server
-        uri = "otpauth://totp/%s%%20(%s)?secret=%s" % (cover, name, secret)
+        uri = "otpauth://totp/%s%%20(%s)?secret=%s" % (row.replace(" ", "%20"), name, secret)
         subprocess.run(["qrencode", "-t", "ANSIUTF8", "-m", "2"], input=uri.encode(), env=ENV, timeout=20)
     print("\n" + w["typed"] % " ".join(secret[i:i + 4] for i in range(0, 32, 4)) + "\n")
     while True:
-        code, step = re.sub(r"\s", "", input(w["code"] % cover)), int(time.time()) // 30
+        code, step = re.sub(r"\s", "", input(w["code"] % row)), int(time.time()) // 30
         used = next((s for s in (step, step - 1, step + 1) if hmac.compare_digest(totp(secret, s).encode(), code.encode("utf-8", "replace"))), None)
         if used is not None:
             break
@@ -2043,7 +2058,7 @@ def login_window():
     write_private(os.path.join(login_dir(), name), '%s\n" RATE_LIMIT 30 30\n" WINDOW_SIZE 3\n" DISALLOW_REUSE %d\n" TOTP_AUTH\n' % (secret, used))
 
     def ready(data):
-        data["users"][name].update(ready=int(time.time()), pin=None, tries=0, blocked=0)
+        data["users"][name].update(ready=int(time.time()), pin=None, tries=0, blocked=0, row=row)
     login_state(ready)
     return login_finish(name, w)
 
@@ -2056,7 +2071,7 @@ def login_finish(name, w):
         in_group(name, SETUP_GROUP, True)
         print(w["failed"])
         return 1
-    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % st.get("cover", ""), "=" * 66))
+    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % (st["users"][name].get("row") or st.get("cover", "")), "=" * 66))
     signal.alarm(120)  # everything is saved already, this is only the time to read it: PuTTY closes its window at once
     try:
         input(w["enter"])
@@ -2958,8 +2973,8 @@ class Agent:
                     result = "ok", "%d files" % self.base["backup"]["total"]
                 elif job["action"].startswith("backup_"):
                     result = backup_job(job["action"], params, yes(self.conf["ALLOW_UPDATES"]), progress)
-                elif job["action"] in ("login_pin", "login_reset", "login_root"):
-                    result = {"login_pin": login_pin, "login_reset": login_reset, "login_root": login_root}[job["action"]](params)
+                elif job["action"] in ("login_pin", "login_reset", "login_unblock", "login_root"):
+                    result = {"login_pin": login_pin, "login_reset": login_reset, "login_unblock": login_unblock, "login_root": login_root}[job["action"]](params)
                 else:
                     result = account_job(job["action"], params)
                 self.send_inventory()

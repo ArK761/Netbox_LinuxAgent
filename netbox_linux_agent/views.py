@@ -934,7 +934,7 @@ class RootPasswordShowView(PluginView):
 @method_decorator([never_cache, sensitive_post_parameters()], name="dispatch")
 class AccessView(AccountBase):
     """The tab of one server (access.py)."""
-    ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "hours")
+    ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "login_unblock", "hours")
 
     def get(self, request, pk, form=None, plan=None):
         srv = get_object_or_404(Server, pk=pk, status="approved")
@@ -1054,6 +1054,8 @@ class AccessView(AccountBase):
             return t(f"Účet {name} nikdy nejde do roota. Vytvor človeku účet {p.base}-la.", f"The account {name} never becomes root. Make the account {p.base}-la for the person.")
         if do in ("root_on", "root_off"):
             return queue(srv, "login_root", [], request, {"user": name, "on": do == "root_on"})[1]
+        if do == "login_unblock":
+            return queue(srv, "login_unblock", [], request, {"user": name})[1]
         if do == "login_reset":
             why = queue(srv, "login_reset", [], request, {"user": name})[1]
             if not why and not p.ended:
