@@ -76,6 +76,8 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 - **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
 - Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
 - Päť zlých kódov zablokuje účet, nie adresu.
+- **Reset konta, Reset 2FA, zablokovanie účtu a pozastavenie kľúča odpoja otvorené SSH spojenia účtu** (0.9.24, `disconnect` v agentovi), aj keď je v nich root. Pri kľúči iba vtedy, keď na účte neostal iný platný kľúč (inak by to odpojilo kolegu na firemnom účte). Služby, cron a čo beží na pozadí ide ďalej.
+- Zobratie roota meno účtu nemení: `-la` ostane `-la`, iba sa z neho nedá do roota.
 - Root iba cez obálku, každý človek vlastný účet.
 
 ## Keď sa niečo pokazí
@@ -108,6 +110,8 @@ Mail o výsledku: vždy ten, kto mazal, a ľudia vybraní na stránke Mail (`bac
 Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po zmene kľúča UserPIN stratí.
 
 ## Čo ešte chýba
+
+- **zobratie roota, návrh, čaká na súhlas majiteľa**: `-la` po zobratí roota ostane ešte nejaký čas (návrh 30 dní, nastaviteľné), potom sa sám zablokuje, nemaže sa; otvorené spojenia s rootom sa pri zobratí odpoja; root na čas (hodiny alebo do dátumu) s dôvodom
 
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého

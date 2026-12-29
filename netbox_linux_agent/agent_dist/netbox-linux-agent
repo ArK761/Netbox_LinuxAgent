@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.23"
+VERSION = "0.9.24"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -764,6 +764,35 @@ def clean_key(line):
     return (k["type"] + " " + k["blob"] + " " + re.sub(r"[^\w@.+-]", "_", k["comment"])).strip()
 
 
+def ssh_sessions(name):
+    """The processes of sshd (always root) that hold the open connections of this account."""
+    res = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.stat("/proc/" + pid).st_uid == 0 and re.match(r"sshd(-session)?: %s( \[priv\]|@)" % re.escape(name), read("/proc/%s/cmdline" % pid)):
+                res.append(int(pid))
+        except OSError:
+            pass  # it has just ended
+    return res
+
+
+def disconnect(name):
+    """Closes the open ssh connections of the account (also with a root shell inside), so a stolen computer does not stay in (owner, 0.9.24).
+    Only connections: services, cron and what was left running in the background go on."""
+    first = ssh_sessions(name)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in ssh_sessions(name):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        for _ in range(20):
+            if not ssh_sessions(name):
+                break
+            time.sleep(0.1)
+    return "open connections closed: %d" % len(first) + (", SOME ARE STILL OPEN" if ssh_sessions(name) else "")
+
+
 def account_job(action, params):
     """Everything is checked here again, whatever NetBox says."""
     name = str(params.get("user", ""))
@@ -778,10 +807,15 @@ def account_job(action, params):
             ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line, fp=str(params.get("fp", "")), do=action[4:]))
             if ok and have("restorecon"):
                 run(["restorecon", "-R", os.path.join(entry.pw_dir, ".ssh")])
+            if ok and action == "key_pause":  # with another key somebody else may be working there
+                text += ", another key still works, open connections go on" if any(not k["paused"] for k in ssh_keys(entry.pw_dir)) else ", " + disconnect(name)
             return ("ok" if ok else "failed"), "%s: %s" % (name, text)
         if u["uid"] == 0 or not u["local"]:
             return "failed", "root and domain accounts cannot be locked here, nothing done"
-        return lock_user(u, people) if action == "user_lock" else unlock_user(name)
+        if action == "user_unlock":
+            return unlock_user(name)
+        status, text = lock_user(u, people)
+        return status, text + (", " + disconnect(name) if status == "ok" else "")
     except (ValueError, OSError) as e:
         return "failed", "%s: %s" % (name, e)
 
@@ -993,7 +1027,7 @@ def lock_user(u, people, unused=False):
     old = next((x.split(":") for x in read("/etc/shadow", 1 << 20).splitlines() if x.startswith(u["name"] + ":")), [])
     Agent.save(os.path.join(STATE_DIR, "locked.json"), dict(lock_file(), **{u["name"]: [old[7] if len(old) > 7 else "", u["password"]]}))
     code = run(["usermod", "-L", "-e", "1", u["name"]])[0]
-    return ("ok", "%s is locked, a session that is already open goes on" % u["name"]) if code == 0 else ("failed", "usermod: exit code %s" % code)
+    return ("ok", "%s is locked" % u["name"]) if code == 0 else ("failed", "usermod: exit code %s" % code)
 
 
 def delete_check(name):
@@ -1915,7 +1949,7 @@ def login_reset(params):
         if name not in login_state()["users"]:
             raise ValueError("%s has no login with a code here, nothing done" % name)
         to_window(name)
-        return "ok", "%s: the old code does not work any more, waits until the first login is allowed" % name
+        return "ok", "%s: the old code does not work any more, waits until the first login is allowed, %s" % (name, disconnect(name))
     except (ValueError, OSError, KeyError) as e:
         return "failed", str(e)
 

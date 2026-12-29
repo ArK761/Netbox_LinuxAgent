@@ -847,6 +847,34 @@ class Notice(unittest.TestCase):
                 self.assertEqual(pathlib.Path(there).read_text(), "")
 
 
+class Disconnect(unittest.TestCase):
+    def test_only_this_account(self):
+        lines = {"11": "sshd: eva [priv]", "12": "sshd-session: eva [priv]", "13": "sshd: eva2 [priv]", "14": "sshd: eva@pts/0", "15": "bash sshd: eva [priv]", "16": "sshd: root@pts/1"}
+        with mock.patch.object(nla.os, "listdir", side_effect=lambda p: [*lines, "self"]), mock.patch.object(nla.os, "stat", side_effect=lambda p: mock.Mock(st_uid=1000 if p.endswith("14") else 0)), \
+                mock.patch.object(nla, "read", side_effect=lambda p: lines[p.split("/")[2]]), mock.patch.object(nla.os, "kill", side_effect=lambda pid, sig: lines.pop(str(pid))) as kill, \
+                mock.patch.object(nla.time, "sleep"):
+            self.assertEqual(nla.disconnect("eva"), "open connections closed: 2")
+            self.assertEqual([c[0] for c in kill.call_args_list], [(11, nla.signal.SIGTERM), (12, nla.signal.SIGTERM)])
+            self.assertEqual(nla.disconnect("root"), "open connections closed: 1")
+            self.assertEqual(sorted(lines), ["13", "14", "15"])
+
+    def test_when(self):
+        """A lock always; a paused key only when no other one works: on an account of a company somebody else may be in."""
+        eva = {"name": "eva", "uid": 1001, "human": True, "local": True}
+        with mock.patch.object(nla, "users", return_value=[eva]), mock.patch.object(nla, "disconnect", return_value="CLOSED") as close, mock.patch.object(nla.pwd, "getpwnam"), \
+                mock.patch.object(nla, "as_user", return_value=(True, "done")), mock.patch.object(nla, "have", return_value=False), mock.patch.object(nla, "ssh_keys") as keys, \
+                mock.patch.object(nla, "lock_user", return_value=("ok", "locked")) as lock:
+            keys.return_value = [{"paused": True}, {"paused": False}]
+            self.assertIn("go on", nla.account_job("key_pause", {"user": "eva", "fp": "x"})[1])
+            close.assert_not_called()
+            keys.return_value = [{"paused": True}]
+            self.assertIn("CLOSED", nla.account_job("key_pause", {"user": "eva", "fp": "x"})[1])
+            self.assertNotIn("CLOSED", nla.account_job("key_resume", {"user": "eva", "fp": "x"})[1])
+            self.assertIn("CLOSED", nla.account_job("user_lock", {"user": "eva"})[1])
+            lock.return_value = ("failed", "the last administrator")
+            self.assertNotIn("CLOSED", nla.account_job("user_lock", {"user": "eva"})[1])
+
+
 class RootHint(unittest.TestCase):
     def test_only_who_may(self):
         with mock.patch.object(nla, "login_state", return_value={"cover": "LIPA", "lang": "sk", "users": {}}), mock.patch.object(nla, "read", return_value=""), \
@@ -974,7 +1002,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.23", "39ee57002a0abcdb22a306d765cd2b836fbe10b3edfb8bd498a635aa3ebd2525"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.24", "0ab32f22cebe8c367ab4b4030cefac1e287388701e2812f8e35f549cbb4dc126"))
 
 
 if __name__ == "__main__":
