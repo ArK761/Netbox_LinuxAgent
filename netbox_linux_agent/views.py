@@ -148,7 +148,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
 
 
 class ServerView(PluginView):
-    TABS = ("overview", "updates", "packages", "software", "users", "services", "jobs")
+    TABS = ("overview", "updates", "packages", "software", "users", "services", "jobs", "audit")
 
     def get(self, request, pk, tab="overview"):
         if tab not in self.TABS:
@@ -158,7 +158,7 @@ class ServerView(PluginView):
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
         if ctx["admin"]:
             ctx["restored"] = restored.differences(srv)
-        if tab == "users" and not ctx["admin"]:
+        if tab in ("users", "audit") and not ctx["admin"]:
             raise Http404
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
@@ -175,6 +175,9 @@ class ServerView(PluginView):
             care = companies.caretakers(server=srv)
             ctx["rows"] = sorted(({**u, "care": care.get((srv.pk, u["name"])), "critical": u["name"] in srv.critical, "can_delete": accounts.may_delete(srv, u), "key_rows": u.get("keys", []), "owner": whose.get(u["name"])} for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
                                  key=lambda u: (order[u["level"]], u["uid"]))
+        elif tab == "audit":  # the small audit, only this server (owner); the big one is AuditView
+            ctx["only"] = request.GET.get("only", "")
+            ctx["page"] = page_of(request, audit_filter(AuditEvent.objects.filter(server=srv).select_related("person"), q, ctx["only"]))
         elif tab == "jobs":
             ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
         return render(request, TPL + f"server_{tab}.html", ctx)
@@ -397,6 +400,22 @@ class LiveView(PluginView):
                 "url": reverse("plugins:netbox_linux_agent:job", args=[job.pk]) if request.user.has_perm("netbox_linux_agent.view_job") else ""}
 
 
+def audit_filter(rows, q, only):
+    """The same search and choice for the big audit and the one of a server."""
+    if q:
+        rows = rows.filter(Q(username__icontains=q) | Q(server_name__icontains=q) | Q(detail__icontains=q) | Q(account__icontains=q) | Q(target__icontains=q)
+                           | Q(person__name__icontains=q) | Q(person_login__icontains=q))
+    if only == "people":
+        rows = rows.exclude(username="", person=None)
+    elif only == "servers":
+        rows = rows.filter(Q(code__startswith="seen_") | Q(code__startswith="ev_"))
+    elif only == "logins":
+        rows = rows.filter(Q(code__in=("ev_login", "ev_logout", "ev_login_failed", "ev_switch", "ev_switch_failed")) | Q(code__startswith="seen_code_"))
+    elif only == "failed":
+        rows = rows.filter(Q(ok=False) | Q(code="seen_code_blocked"))
+    return rows
+
+
 class AuditView(PluginView):
     """Who did what, what happened on the servers."""
     perm = "manage_server"
@@ -406,9 +425,6 @@ class AuditView(PluginView):
         q, only, rows = get["q"], get["only"], AuditEvent.objects.select_related("server", "person")
         if get["company"].isdecimal() and (company := Company.objects.filter(pk=get["company"]).first()):
             rows = companies.history(company).select_related("server", "person")
-        if q:
-            rows = rows.filter(Q(username__icontains=q) | Q(server_name__icontains=q) | Q(detail__icontains=q) | Q(account__icontains=q) | Q(target__icontains=q)
-                               | Q(person__name__icontains=q) | Q(person_login__icontains=q))
         for name in ("person", "server"):
             if get[name].isdecimal():
                 rows = rows.filter(**{name: get[name]})
@@ -416,16 +432,8 @@ class AuditView(PluginView):
             rows = rows.filter(created__gte=since)
         if until := parse_day(get["until"]):
             rows = rows.filter(created__lt=until + timedelta(days=1))
-        if only == "people":
-            rows = rows.exclude(username="", person=None)
-        elif only == "servers":
-            rows = rows.filter(Q(code__startswith="seen_") | Q(code__startswith="ev_"))
-        elif only == "logins":
-            rows = rows.filter(code__in=("ev_login", "ev_logout", "ev_login_failed", "ev_switch", "ev_switch_failed"))
-        elif only == "failed":
-            rows = rows.filter(ok=False)
         return render(request, TPL + "audit.html", {
-            **get, "page": page_of(request, rows), "companies": Company.objects.all(), "persons": Person.objects.all(), "servers": Server.objects.filter(status="approved")})
+            **get, "page": page_of(request, audit_filter(rows, q, only)), "companies": Company.objects.all(), "persons": Person.objects.all(), "servers": Server.objects.filter(status="approved")})
 
 
 def parse_day(text):
@@ -1043,7 +1051,7 @@ class AccessView(AccountBase):
                 audit.log("person_pin", None, request, person.login)
                 audit.log("person_key", None, request, f"{person.login} {person.fp}")
             else:
-                persons.one_pin(person)
+                persons.one_pin(person, "server" if person.key_servers else "again")
         except (ValueError, mailer.MailError) as e:
             return str(e)
         return queue(server, "user_add", [], request, {"user": person.login, "name": person.name, "person": person.pk, "sudo": root, "key": "", "login": logins.params(server, person)})[1]
@@ -1060,7 +1068,7 @@ class AccessView(AccountBase):
             why = queue(srv, "login_reset", [], request, {"user": name})[1]
             if not why and not p.ended:
                 try:
-                    persons.one_pin(p)
+                    persons.one_pin(p, "2fa", [srv.cover] if srv.cover else [])
                 except (ValueError, mailer.MailError) as e:
                     return t(f"Starý kód končí, ale mail s novým PIN-om neodišiel: {e}", f"The old code ends, but the mail with the new PIN was not sent: {e}")
                 messages.success(request, t("Starý kód prestane platiť do minúty a človeku ide mail s novým jednorazovým PIN-om. Potom daj Zavolať mu.",
@@ -1294,8 +1302,8 @@ class PersonView(AccountBase):
                 p = Person.objects.select_for_update().get(pk=p.pk)
                 p.verified = None  # the call verifies it again, as with a new account; send_pin saves it
                 persons.send_reset(p, sorted({a.server.cover for a in where if a.server.cover}))
-                persons.send_pin(p)
-                persons.send_key(p)
+                persons.send_pin(p, kind="reset")
+                persons.send_key(p, reset=True)
                 for a in where:
                     why = queue(a.server, "login_on", [], request, {"user": a.username, **logins.params(a.server, p)}, line=True)[1]
                     for fp in dict.fromkeys(k["fp"] for u in a.server.users if u["name"] == a.username for k in u.get("keys") or []):  # every old key, also a paused one

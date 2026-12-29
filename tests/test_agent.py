@@ -324,6 +324,14 @@ class LoginCode(unittest.TestCase):
             do("bad")
         self.assertTrue(nla.login_states()["eva"]["blocked"])
         self.assertEqual((do("good")[0], do("gate")), (1, (0, 1)))  # a right code does not help now
+        with mock.patch.object(nla, "disconnect") as out:
+            for service, kicked in (("sshd", 0), ("sudo-i", 1)):  # with a stolen key nobody throws the owner out; at sudo she is inside already
+                nla.login_state(lambda st: st["users"]["eva"].update(blocked=0, tries=0))
+                with mock.patch.dict(os.environ, PAM_SERVICE=service, PAM_TTY="/dev/pts/x"):
+                    for _ in range(5):
+                        self.assertEqual(out.call_count, 0)
+                        do("bad")
+                self.assertEqual((out.call_count, nla.login_states()["eva"]["blocked"]), (kicked, True))
         with mock.patch.object(nla, "login_user", return_value={"name": "eva"}):
             self.assertEqual(nla.login_unblock({"user": "eva"})[0], "ok")
         self.assertFalse(nla.login_states()["eva"]["blocked"])
@@ -1007,7 +1015,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.25", "6d99ac9e218608c08ca794e132db29a70c67aa530b2ad3d92724e6ce3a6139dc"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.26", "7aaf11698b9a487f406762b9d2a48bc8386de402d7e88b686ecf19fe1808fc7a"))
 
 
 if __name__ == "__main__":

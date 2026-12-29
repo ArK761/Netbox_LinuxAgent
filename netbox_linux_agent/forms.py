@@ -442,7 +442,7 @@ class MailForm(forms.ModelForm):
             "A new person, a change of her mail, a deleted or restored account, a deleted backup. Who did it with an account or a backup always gets it. Others only when chosen here. Mails about an envelope are set at the server."))
 
         self.fields["mail_owner"].label = t("Poslať mail aj používateľovi", "Mail the user too")
-        self.fields["mail_owner"].help_text = t("Keď sa mu zmaže alebo zablokuje účet, alebo pozastaví kľúč.", "When the account is deleted or locked, or the key paused.")
+        self.fields["mail_owner"].help_text = t("Keď mu zmažeš, zablokuješ alebo povolíš účet či kľúč, dáš alebo zoberieš root a keď sa mu prihlásenie zablokuje po piatich zlých kódoch.", "When you delete, lock or allow the account or the key, give or take root, and when the login is blocked after five wrong codes.")
 
     def clean(self):
         d = super().clean()

@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.25"
+VERSION = "0.9.26"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1594,7 +1594,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
                    "  1. ten isty prikaz alebo PuTTY\n  2. NOVYCH 6 cislic z riadku %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ",
-           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
+           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych kodov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
            "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
            "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters together, not shown, only this once): ",
@@ -1604,7 +1604,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
                    "  1. the same command or PuTTY\n  2. NEW 6 digits of the row %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ",
-           "wrong": "The last code was wrong or already used. Wait for the next one.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
+           "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong codes: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
            "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator."}}
 
 
@@ -2000,8 +2000,22 @@ def login_check(what):
         if x["tries"] >= LOGIN_TRIES:
             x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
     if what == "bad" or u.get("tries"):
-        login_state(change)
+        st = login_state(change)
+    if what == "bad" and st["users"][name].get("blocked", 0) > now and os.environ.get("PAM_SERVICE", "").startswith("sudo"):
+        kick_out(name, words)  # somebody sits at an open connection and guesses the code to become root (owner, 0.9.26)
     return 0
+
+
+def kick_out(name, words):
+    tty = os.environ.get("PAM_TTY", "")
+    if re.match(r"^/dev/pts/\d+$", tty):  # sudo has no other way to say why the connection ends
+        try:
+            fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            os.write(fd, ("\r\n%s\r\n" % words["kicked"]).encode())
+            os.close(fd)
+        except OSError:
+            pass
+    disconnect(name)
 
 
 def login_window():

@@ -55,11 +55,12 @@ def bad_login(login):
 def pin_text():
     return t("""Dobrý deň, {meno},
 
-pripravujeme vám prístup na server. Toto je prvá polovica vášho PIN-u:
+pripravujeme vám prístup na server. Toto je prvá polovica vášho PIN-u (8 znakov):
 
 {pin}
 
-Druhú polovicu vám povie správca telefonicky, keď sa budete prvýkrát prihlasovať. Celý PIN sa píše spolu, bez medzery.
+PIN má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery.
+Kľúč na prihlásenie príde v ďalšom maile, je v ňom aj celý postup.
 
 Pripravte si:
 - do mobilu si nainštalujte aplikáciu Google Authenticator alebo Microsoft Authenticator
@@ -77,11 +78,12 @@ Dodržte, prosím:
 Správca: {kontakt}
 """, """Hello {meno},
 
-we are preparing your access to a server. This is the first half of your PIN:
+we are preparing your access to a server. This is the first half of your PIN (8 characters):
 
 {pin}
 
-The administrator tells you the second half by phone when you log in for the first time. The whole PIN is written together, without a space.
+The PIN has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space.
+The key for the login comes in the next mail, with all the steps.
 
 Prepare:
 - install Google Authenticator or Microsoft Authenticator on your phone
@@ -184,7 +186,7 @@ rm -f ~/.ssh/{key_file(login)}
 {sk_phone}- staré maily s PIN-om a kľúčom, aj z koša
 
 POTOM
-1. Príde vám mail s prvou polovicou nového PIN-u a mail s novým kľúčom.
+1. Prídu vám ešte dva maily: 2/3 prvá polovica nového PIN-u a 3/3 nový kľúč.
 2. Počkajte na telefonát správcu, povie vám druhú polovicu.
 3. Prihláste sa a naskenujte nový QR kód do mobilu.
 
@@ -202,7 +204,7 @@ rm -f ~/.ssh/{key_file(login)}
 {en_phone}- the old mails with the PIN and the key, also from the trash
 
 THEN
-1. You get a mail with the first half of the new PIN and a mail with the new key.
+1. You get two more mails: 2/3 the first half of the new PIN and 3/3 the new key.
 2. Wait for the call of the administrator, who tells you the second half.
 3. Log in and scan the new QR code with the phone.
 
@@ -210,8 +212,76 @@ If you do not know about the reset, call the administrator at once: {{kontakt}}
 """)
 
 
+def pin_mail(kind, login, covers):
+    """(subject, text) of the mail with the first half of the PIN. Every reason has its own (owner, 0.9.26): the human must see what happened and
+    what to do. new = a new account (the text may be changed by the administrator), reset = "Reset konta", 2fa = "Reset 2FA", server = one more
+    server, again = the last PIN was not used in time."""
+    if kind == "new":
+        return t(f"Nový prístup na server, účet {login} (1/2): prvá polovica PIN-u", f"New access to a server, account {login} (1/2): the first half of the PIN"), Settings.load().pin_text or pin_text()
+    rows = ", ".join(covers)
+    old_sk, old_en = f"starý riadok {rows} ({login})" if covers else f"starý riadok k účtu {login}", f"the old row {rows} ({login})" if covers else f"the old row of the account {login}"
+    same_sk, same_en = "Kľúč OSTÁVA ten istý, nič s ním nerobte.", "The key STAYS the same, do nothing with it."
+    subject, sk, en, first_sk, first_en = {
+        "2fa": (t(f"Reset 2FA, účet {login}: nastavte si nový kód z mobilu", f"Reset of 2FA, account {login}: set up a new code from the phone"),
+                f"správca zrušil váš starý kód z mobilu (2FA) pre účet {login}. Starý kód UŽ NEPLATÍ, treba si nastaviť nový.\n{same_sk}",
+                f"the administrator cancelled your old code from the phone (2FA) for the account {login}. The old code IS NOT VALID ANY MORE, set up a new one.\n{same_en}",
+                f"V mobile, v aplikácii na kódy, vymažte {old_sk}.", f"In the phone, in the app for the codes, delete {old_en}."),
+        "reset": (t(f"Reset konta, účet {login} (2/3): prvá polovica nového PIN-u", f"Reset of the account {login} (2/3): the first half of the new PIN"),
+                  f"toto je nový PIN k resetovanému účtu {login}. Starý už neplatí. Nový kľúč príde v ďalšom maile.",
+                  f"this is the new PIN for the account {login} after the reset. The old one is not valid any more. The new key comes in the next mail.",
+                  "Zmažte staré údaje podľa mailu 1/3 a uložte si nový kľúč z mailu 3/3.", "Delete the old data as the mail 1/3 says and save the new key from the mail 3/3."),
+        "server": (t(f"Prístup na ďalší server, účet {login}: prvá polovica PIN-u", f"Access to one more server, account {login}: the first half of the PIN"),
+                   f"správca vám pripravil účet {login} na ďalšom serveri. {same_sk} Kód z mobilu bude pre tento server nový, vlastný riadok.",
+                   f"the administrator prepared the account {login} for you on one more server. {same_en} The code from the phone is a new one for this server, with its own row.",
+                   "Staré riadky v mobile nechajte, platia pre iné servery.", "Leave the other rows in the phone, they are for other servers."),
+        "again": (t(f"Nový PIN, účet {login}: prvá polovica", f"New PIN, account {login}: the first half"),
+                  f"správca vám poslal nový PIN k účtu {login}, predošlý už neplatí. {same_sk}",
+                  f"the administrator sent you a new PIN for the account {login}, the last one is not valid any more. {same_en}",
+                  "Majte po ruke mobil s aplikáciou Google alebo Microsoft Authenticator.", "Have the phone with Google or Microsoft Authenticator ready."),
+    }[kind]
+    return subject, t(f"""Dobrý deň, {{meno}},
+
+{sk}
+
+PRVÁ POLOVICA PIN-u (8 znakov):
+
+{{pin}}
+
+PIN má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery. Platí iba PIN z najnovšieho mailu.
+
+ČO TREBA SPRAVIŤ
+1. {first_sk}
+2. Počkajte na telefonát správcu. Prečítate mu prvú polovicu PIN-u, on vám povie druhú.
+3. Prihláste sa kľúčom cez PuTTY alebo príkazom ssh -l {login} IP (nie cez WinSCP).
+4. Server si raz vypýta celý PIN, 16 znakov.
+5. Ukáže QR kód. Naskenujte ho v mobile a napíšte 6 číslic z nového riadku.
+6. Server vás odpojí. Prihláste sa ešte raz, s novým číslom z mobilu. PIN už netreba, tento mail zmažte aj z koša.
+
+PIN nikomu neposielajte. Ak o tom neviete, ihneď volajte správcu: {{kontakt}}
+""", f"""Hello {{meno}},
+
+{en}
+
+THE FIRST HALF OF THE PIN (8 characters):
+
+{{pin}}
+
+The PIN has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space. Only the PIN from the newest mail is valid.
+
+WHAT TO DO
+1. {first_en}
+2. Wait for the call of the administrator. You read out the first half of the PIN and get the second one.
+3. Log in with the key: PuTTY or the command ssh -l {login} IP (not WinSCP).
+4. The server asks once for the whole PIN, 16 characters.
+5. It shows a QR code. Scan it with the phone and type the 6 digits of the new row.
+6. The server disconnects you. Log in once more, with a new number from the phone. The PIN is not needed any more, delete this mail, also from the trash.
+
+Do not send the PIN to anybody. If you do not know about it, call the administrator at once: {{kontakt}}
+""")
+
+
 def send_reset(person, covers):
-    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: reset, staré údaje neplatia", f"Access to a server, account {person.login}: reset, the old data are not valid"),
+    mailer.send(person.email, t(f"Reset konta, účet {person.login} (1/3): staré údaje neplatia, čo zmazať", f"Reset of the account {person.login} (1/3): the old data are not valid, what to delete"),
                 fill(reset_text(person.login, covers), person))
 
 
@@ -266,7 +336,7 @@ def wipe_pin(person):
 
 
 @sensitive_variables("first", "second")
-def send_pin(person, keep=False):
+def send_pin(person, keep=False, kind="", covers=()):
     """A new PIN for one use (the server asks for it once, before the QR code) and a new key; the first half goes by mail. Without a sent mail
     nothing changes. keep = the key stays: her own one, a lost phone, another server."""
     from netbox_user_pin import crypto
@@ -274,9 +344,8 @@ def send_pin(person, keep=False):
     keep = bool(keep and person.pub_key)
     first, second = ("".join(secrets.choice(ALPHABET) for _ in range(HALF)) for _ in range(2))
     pub, ppk, openssh = ("", "", "") if keep else keyfiles.new_key(person.key_name)
-    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: prvá polovica PIN-u", f"Access to a server, account {person.login}: the first half of the PIN"), fill(Settings.load().pin_text or pin_text(), person, pin=first) + (t(
-        "\nSúbor s kľúčom ostáva ten istý ako doteraz.\n",
-        "\nThe file with the key stays the same as before.\n") if keep else ""))
+    subject, text = pin_mail(kind or ("again" if keep else "new"), person.login, covers)
+    mailer.send(person.email, subject, fill(text, person, pin=first))
     person.pin_digest, person.pin_second = crypto.keyed_digest(first, _purpose(person)), crypto.encrypt(second, AAD)
     person.pin_sent, person.pin_tries, person.pin_told = timezone.now(), 0, None
     if keep:
@@ -288,10 +357,11 @@ def send_pin(person, keep=False):
     KeyOwner.objects.update_or_create(fp=person.fp, defaults={"person": person, "service": False, "mailed": True})
 
 
-def one_pin(person):
-    """Every setup of a code needs a PIN: a new one goes out, unless one that nobody has used yet is on the way (another server at the same time)."""
-    if not (person.pin_valid and person.pin_second and not person.pin_told):
-        send_pin(person, keep=True)
+def one_pin(person, kind, covers=()):
+    """Every setup of a code needs a PIN. After a reset of 2FA always a new one with its own mail; for one more server not when a PIN that
+    nobody has used yet is on the way (more servers at once, one call)."""
+    if kind == "2fa" or not (person.pin_valid and person.pin_second and not person.pin_told):
+        send_pin(person, True, kind, covers)
         audit.log("person_new_pin", None, None, person.login)
 
 
@@ -302,7 +372,7 @@ def forget_key(person):
         person.pin_sent = person.pin_told = person.key_sent = None
 
 
-def send_key(person):
+def send_key(person, reset=False):
     from netbox_user_pin import crypto
 
     if not person.can_send_key:
@@ -311,7 +381,8 @@ def send_key(person):
     text = Settings.load().key_text or key_text()
     if "{prikaz}" not in text:  # an own text from before 0.9.15
         text = text.rstrip() + t("\n\nLinux a Mac, spustite raz:\n\n{prikaz}\n\nPotom stačí: ssh -l {login} IP\n", "\n\nLinux and Mac, run once:\n\n{prikaz}\n\nThen this is enough: ssh -l {login} IP\n")
-    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: váš kľúč", f"Access to a server, account {person.login}: your key"), fill(text, person, file=", ".join(name for name, _ in files)), files)
+    mailer.send(person.email, t(f"Reset konta, účet {person.login} (3/3): nový kľúč", f"Reset of the account {person.login} (3/3): the new key") if reset else
+                t(f"Nový prístup na server, účet {person.login} (2/2): váš kľúč a postup", f"New access to a server, account {person.login} (2/2): your key and the steps"), fill(text, person, file=", ".join(name for name, _ in files)), files)
     person.key_sent = timezone.now()
     person.save(update_fields=["key_sent"])
 

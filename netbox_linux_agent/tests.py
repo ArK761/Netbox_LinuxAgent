@@ -1598,7 +1598,12 @@ class Persons(Base):
             self.assertIn("SOKOL", self.sent[0][2])
             self.assertNotIn(self.srv.name, self.sent[0][1] + self.sent[0][2])
             self.assertEqual(end(action, "failed", **params), [])
-        self.assertEqual(end("user_unlock"), [])
+        for action, params, word in (("user_unlock", {}, "allowed again"), ("key_resume", {"fp": "SHA256:abc"}, "allowed again"), ("login_unblock", {}, "unblocked"),
+                                     ("login_root", {"on": True}, "sudo -i"), ("login_root", {"on": False}, "may not become root")):
+            self.assertEqual(end(action, **params), ["jozko@firma.sk"], action)
+            self.assertIn(word, self.sent[0][1])
+            self.assertNotIn("cannot log in", self.sent[0][2])
+        self.assertEqual(end("login_reset"), [])  # it has its own mail with the PIN
         Settings.objects.filter(pk=1).update(mail_owner=False)
         self.assertEqual(end("user_lock"), [])
         Settings.objects.filter(pk=1).update(mail_owner=True)
@@ -1885,6 +1890,7 @@ class Persons(Base):
         self.assertEqual(AuditEvent.objects.filter(code="seen_code_on").count(), 1)
         seen("ready", 1700000000, blocked=True)
         self.assertEqual(AuditEvent.objects.filter(code="seen_code_blocked").count(), 1)
+        self.assertEqual((self.sent[-1][0], "WAS IT NOT YOU?" in self.sent[-1][2], "web1" in self.sent[-1][2]), (p.email, True, False))
         self.assertContains(self.client.get(p.get_absolute_url()), "blocked, 5 wrong codes")
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="login_unblock"')
         self.at("login_unblock", account=p.accounts.get().pk)
@@ -1915,7 +1921,11 @@ class Persons(Base):
         got = job()
         self.assertEqual((got["action"], got["params"]), ("login_reset", {"user": p.login}))
         self.agent(f"job/{got['id']}/", {"status": "ok"})
-        self.assertIn("stays the same", self.sent[-1][2])
+        self.assertIn("Reset of 2FA", self.sent[-1][1])
+        for word in ("STAYS the same", "the old row JAVOR", "WHAT TO DO", "16 characters"):
+            self.assertIn(word, self.sent[-1][2])
+        self.assertNotIn("{", self.sent[-1][2])
+        self.assertNotIn("preparing", self.sent[-1][2])
         self.assertEqual(Person.objects.get(pk=p.pk).pub_key, key)
         again = self.pin()
         self.assertNotEqual(again, first)
@@ -1942,6 +1952,21 @@ class Persons(Base):
         self.assertNotEqual(new, key)
         got = job()
         self.assertEqual((got["action"], got["params"]["key"]), ("login_on", new))
+
+    def test_audit_of_a_server(self):
+        """The small audit: only this server, only for the administrator."""
+        other = Server.objects.create(name="other")
+        for srv, code, detail in ((self.srv, "ev_login", "mine"), (self.srv, "seen_code_blocked", "wrongcode"), (other, "ev_login", "foreign")):
+            AuditEvent.objects.create(server=srv, server_name=srv.name, code=code, detail=detail)
+        url = reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "audit"])
+        r = self.client.get(url)
+        self.assertContains(r, "mine")
+        self.assertNotContains(r, "foreign")
+        self.assertContains(self.client.get(url + "?only=failed"), "wrongcode")
+        self.assertNotContains(self.client.get(url + "?only=failed"), "mine")
+        self.assertNotContains(self.client.get(url + "?q=nothing"), "mine")
+        with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
+            self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_start_again(self):
         """New PIN, key and code, the account stays; all or nothing."""
@@ -1977,7 +2002,9 @@ class Persons(Base):
         for word in ("NOT VALID ANY MORE", "JAVOR", f"rm -f ~/.ssh/id_ed25519_{p.login}\n", f"{p.login}.ppk"):
             self.assertIn(word, first)
         self.assertNotIn(self.srv.name, first)
-        self.assertNotIn("{", first)
+        self.assertNotIn("{", "".join(m[1] + m[2] for m in self.sent))
+        self.assertEqual([re.search(r"\((\d/\d)\)", m[1])[1] for m in self.sent], ["1/3", "2/3", "3/3"])
+        self.assertNotIn("preparing", self.sent[1][2])
         jobs = list(Job.objects.order_by("pk").values_list("action", "params"))
         self.assertEqual([x for x, _ in jobs], ["login_reset", "login_on", "key_remove", "key_remove"])
         self.assertEqual((jobs[1][1]["key"], jobs[2][1]["fp"], jobs[3][1]["fp"]), (p.key_line, old, "SHA256:older"))

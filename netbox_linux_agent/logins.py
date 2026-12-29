@@ -114,36 +114,50 @@ def changed(server, old, new):
         if b.get("state") == "ready" and a.get("since") != b.get("since"):
             tell(server, u["name"], "seen_code_on", True)
         if b.get("blocked") and not a.get("blocked"):
-            tell(server, u["name"], "seen_code_blocked")
+            tell(server, u["name"], "seen_code_blocked", Settings.load().mail_owner)
         if b.get("state") == "broken" and a.get("state") != "broken":
             tell(server, u["name"], "seen_code_broken", why=b.get("why", ""))
         if a and not b:
             tell(server, u["name"], "seen_code_gone")
 
 
-STOPPED = ("user_delete", "user_lock", "key_pause")
+def told_owner(job, name):
+    """(sk, en, may the human log in with it after that) of an action the owner of the account learns about, or None. What sends its own mail
+    (a reset, a new account, a key) is not here."""
+    on = job.params.get("on")
+    return {
+        "user_delete": (f"váš účet {name} bol zmazaný", f"your account {name} was deleted", False),
+        "user_lock": (f"váš účet {name} bol pozastavený", f"your account {name} was suspended", False),
+        "user_unlock": (f"váš účet {name} bol znova povolený", f"your account {name} was allowed again", True),
+        "key_pause": (f"váš kľúč k účtu {name} bol pozastavený", f"your key for the account {name} was paused", False),
+        "key_resume": (f"váš kľúč k účtu {name} bol znova povolený", f"your key for the account {name} was allowed again", True),
+        "login_unblock": (f"prihlásenie na účet {name} bolo odblokované", f"the login to the account {name} was unblocked", True),
+        "login_root": (f"účet {name} smie prejsť do roota príkazom sudo -i", f"the account {name} may become root with sudo -i", True) if on else
+                      (f"účet {name} už nesmie prejsť do roota, prihlásenie ostáva", f"the account {name} may not become root any more, the login stays", True),
+    }.get(job.action)
 
 
 def tell_owner(job, person=None, told=()):
-    """The human whose account was deleted or locked, or whose key was paused, learns it (owner, 0.9.16); only the cover name of the server.
+    """The human learns what the administrator did with the account or the key (owner, 0.9.16, 0.9.26); only the cover name of the server.
     told = addresses that have just got a mail about the same."""
-    if job.action not in STOPPED or job.status != "ok" or not Settings.load().mail_owner:
-        return
     server, name = job.server, job.params.get("user", "")
+    what = told_owner(job, name)
+    if not what or job.status != "ok" or not Settings.load().mail_owner:
+        return
     if person is None:
-        row = KeyOwner.objects.filter(fp=job.params.get("fp", ""), service=False) if job.action == "key_pause" else AccountOwner.objects.filter(server=server, username=name, service=False)
+        row = KeyOwner.objects.filter(fp=job.params.get("fp", ""), service=False) if job.action.startswith("key_") else AccountOwner.objects.filter(server=server, username=name, service=False)
         row = row.select_related("person").first()
         person = row and row.person
     if not person or not person.email or person.email.lower() in told:
         return
-    sk, en = {"user_delete": (f"váš účet {name} bol zmazaný", f"your account {name} was deleted"), "user_lock": (f"váš účet {name} bol pozastavený", f"your account {name} was suspended"),
-              "key_pause": (f"váš kľúč k účtu {name} bol pozastavený", f"your key for the account {name} was paused")}[job.action]
+    sk, en, good = what
     at = t(f" na serveri s krycím menom {server.cover}", f" on the server with the cover name {server.cover}") if server.cover else ""
     contact = Settings.load().admin_contact or "—"
+    end_sk, end_en = ("", "") if good else ("Týmto účtom alebo kľúčom sa už neprihlásite.\n", "You cannot log in with it any more.\n")
     try:
         mailer.send(person.email, t(f"Prístup na server: {sk}", f"Access to a server: {en}"), t(
-            f"Dobrý deň, {person.name},\n\n{sk}{at}. Týmto účtom alebo kľúčom sa už neprihlásite.\nAk o tom neviete, volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\n{en}{at}. You cannot log in with it any more.\nIf you do not know about it, call the administrator: {contact}\n"))
+            f"Dobrý deň, {person.name},\n\n{sk}{at}.\n{end_sk}Ak o tom neviete, volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\n{en}{at}.\n{end_en}If you do not know about it, call the administrator: {contact}\n"))
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{name}: {e}", ok=False)
 
@@ -161,7 +175,13 @@ def tell(server, username, code, person_too=False, why=""):
     mails = [(u.email, f"Linux Agent: {server.name}, {username}", f"{server.name}, {username}: {what}. {why}\n") for u in st.mail_admins.filter(is_active=True).exclude(email="") if can_view(u)]
     owner = AccountOwner.objects.filter(server=server, username=username, service=False).select_related("person").first()
     if person_too and owner and owner.person.verified and not owner.person.ended:  # only the cover name, never which server it is
-        mails.append((owner.person.email, t("Kód z mobilu je nastavený", "The code from the phone is set up"), t(
+        mails.append((owner.person.email, t(f"Prihlásenie na účet {username} je zablokované", f"The login to the account {username} is blocked"), t(
+            f"Dobrý deň, {owner.person.name},\n\nna serveri s krycím menom {server.cover} niekto päťkrát zadal zlý kód z mobilu pre účet {username}. Prihlásenie je na 15 minút zablokované.\n\n"
+            f"BOLI STE TO VY? Počkajte 15 minút alebo zavolajte správcovi, odblokuje to hneď. Použite najnovší riadok v mobile, každý kód platí iba raz.\n"
+            f"NEBOLI STE TO VY? Niekto má váš kľúč. Ihneď volajte správcu: {st.admin_contact or '—'}\n",
+            f"Hello {owner.person.name},\n\nsomebody typed a wrong code from the phone five times for the account {username} on the server with the cover name {server.cover}. The login is blocked for 15 minutes.\n\n"
+            f"WAS IT YOU? Wait 15 minutes or call the administrator, who can unblock it at once. Use the newest row in the phone, every code works only once.\n"
+            f"WAS IT NOT YOU? Somebody has your key. Call the administrator at once: {st.admin_contact or '—'}\n")) if code == "seen_code_blocked" else (owner.person.email, t("Kód z mobilu je nastavený", "The code from the phone is set up"), t(
             f"Dobrý deň, {owner.person.name},\n\nna serveri s krycím menom {server.cover} bol práve nastavený kód z mobilu pre účet {username}.\nAk ste to neboli vy, ihneď volajte správcu: {st.admin_contact or '—'}\n",
             f"Hello {owner.person.name},\n\nthe code from the phone for the account {username} was just set up on the server with the cover name {server.cover}.\nIf it was not you, call the administrator at once: {st.admin_contact or '—'}\n")))
     for to, subject, body in mails:

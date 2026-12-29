@@ -20,6 +20,7 @@
 | Komu patrí kľúč / účet | `persons/owner/` | OwnerView | owner, key_owner | |
 | Firmy, dôležité účty | `companies/`, `important/` | CompaniesView, CompanyView, ImportantView | | companies, events |
 | Testovacie servery, výbava, zdroje | `testing/`, `base/`, `sources/` | TestingView, BaseEquipmentView, SourcesView | | services, pgp |
+| **Malý audit** jedného servera | `servers/<pk>/audit/` | ServerView | server_audit, _events | audit |
 | Úlohy, audit, mail, nastavenia | `jobs/`, `audit/`, `mail/`, `settings/` | JobsView, AuditView, MailView, SettingsView | | jobs, audit, mailer |
 
 Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a stavov: `templatetags/linux_agent.py`. Časti s `data-live` sa prekresľujú samy.
@@ -75,6 +76,8 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 - **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
 - Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
+- **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
+- **Päť zlých kódov pri `sudo`** (aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
 - Päť zlých kódov zablokuje účet na 15 minút, nie adresu. Správca ho odblokuje hneď: záložka Prístup → Odblokovať (`login_unblock`, 0.9.25), kód, kľúč aj PIN ostávajú.
 - **Každé nastavenie kódu má v mobile vlastný riadok**: krycie meno + dátum a čas, napr. `LIPA 29.12. 23h05` (`row` v stave agenta, 0.9.25). Po resete ostáva v mobile starý riadok a s rovnakým menom sa nedali rozoznať. Server riadok napíše pred každou otázkou na kód.
 - **Reset konta, Reset 2FA, zablokovanie účtu a pozastavenie kľúča odpoja otvorené SSH spojenia účtu** (0.9.24, `disconnect` v agentovi), aj keď je v nich root. Pri kľúči iba vtedy, keď na účte neostal iný platný kľúč (inak by to odpojilo kolegu na firemnom účte). Služby, cron a čo beží na pozadí ide ďalej.
@@ -100,6 +103,23 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 ## Reset konta
 
 Tlačidlo na záložke Prístup aj na stránke človeka → PIN správcu (`data-ask-pin` v `base.html`, `accounts.confirm(second=False)`) → `PersonView.restart`: `login_reset` (starý kód končí) → `send_reset` (mail: staré neplatí, čo zmazať; musí ísť pred novým kľúčom, súbor má rovnaké meno) → `send_pin` + `send_key` → `login_on` s novým kľúčom → `key_remove` **všetkých** kľúčov, ktoré na účte boli. Mail človeka treba znova overiť telefonátom. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Reset 2FA mení iba kód, „Nový PIN a kľúč“ iba PIN a kľúč.
+
+## Maily človeku podľa akcie
+
+Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Nikdy v nich nie je meno servera, iba krycie. Nová akcia s účtom = doplniť sem aj do kódu.
+
+| Akcia | Mail | Kód |
+|---|---|---|
+| nový účet | (1/2) polovica PIN-u, (2/2) kľúč a postup | `send_pin` „new“, `send_key` |
+| účet na ďalšom serveri | jeden mail s PIN-om, kľúč ostáva | `one_pin` „server“ |
+| Reset 2FA | jeden mail „Reset 2FA“: starý kód neplatí, PIN, postup. Vždy nový PIN | `one_pin` „2fa“ |
+| Reset konta | (1/3) čo zmazať, (2/3) polovica PIN-u, (3/3) kľúč | `send_reset`, `send_pin` „reset“, `send_key` |
+| Nový PIN (nestihol to) | jeden mail s PIN-om, kľúč ostáva | `send_pin` „again“ |
+| kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
+| päť zlých kódov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
+| odblokovanie, zablokovanie a povolenie účtu alebo kľúča, dať a zobrať root, zmazanie účtu * | jedna veta | `logins.told_owner` |
+
+\* vypína sa v Linux Agent → Mail (`Settings.mail_owner`). Vlastný text správcu (Texty mailov) platí iba pre nový účet a mail s kľúčom.
 
 ## Zmazanie účtu
 

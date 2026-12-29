@@ -21,6 +21,7 @@
 {% if server|root_tab:request.user %}<li class="nav-item"><a class="nav-link{% if tab == 'envelope' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:envelope' server.pk %}">{% include 'netbox_linux_agent/envelope_icon.html' with size=22 %}&nbsp;{% t "Obálka" "Envelope" %}{% if server|envelope_bad %} <span class="badge text-bg-red">!</span>{% endif %}</a></li>{% endif %}
 <li class="nav-item"><a class="nav-link{% if tab == 'services' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'services' %}">{% t "Služby a porty" "Services and ports" %}</a></li>
 <li class="nav-item"><a class="nav-link{% if tab == 'jobs' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'jobs' %}">{% t "Úlohy" "Jobs" %}</a></li>
+{% if admin %}<li class="nav-item"><a class="nav-link{% if tab == 'audit' %} active{% endif %}" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'audit' %}"><i class="mdi mdi-history"></i>&nbsp;Audit</a></li>{% endif %}
 </ul>{% endblock %}
 {% block content %}
 <div data-live="tab">{% if restored %}<div class="alert alert-warning"><div class="w-100">
