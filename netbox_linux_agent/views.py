@@ -1170,7 +1170,7 @@ def tell(request, what, extra=()):
         messages.warning(request, t("Oznámenie ostatným správcom sa neposlalo. ", "The notice for the other administrators was not sent. ") + why)
 
 
-@method_decorator([never_cache, sensitive_post_parameters("half")], name="dispatch")
+@method_decorator([never_cache, sensitive_post_parameters("half", "pin")], name="dispatch")
 class PersonView(AccountBase):
     """Everything about one person; the actions are fixed buttons."""
     ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "call", "end", "reopen")
@@ -1200,7 +1200,7 @@ class PersonView(AccountBase):
         keys = {k["fp"]: k for k in accounts.all_keys()}
         taken = {(o.server_id, o.username) for o in AccountOwner.objects.filter(username=p.login)}
         return render(request, TPL + "person.html", {
-            "p": p, "again": [] if p.ended or p.own_key else [a.server.name for a, code in logins.places(p) if code and not a.service and a.username == p.login], "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
+            "p": p, "again": [a.server.name for a in logins.restartable(p)], "done": bool(p.pin_told) and (p.pin_told < timezone.now() - persons.SHOWN or bool(logins.restartable(p)) and not any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
             "same": [x for x in same if (x[0].pk, x[1]) not in taken], "keys": [(o, keys.get(o.fp)) for o in p.keys.order_by("pk")], "places": persons.key_places(p), "others": persons.other_keys(p),
             "contact": Settings.load().admin_contact})
 
@@ -1214,12 +1214,18 @@ class PersonView(AccountBase):
                                         "The account is still being prepared on the server. Wait until it says “waits for the call” and then check the first half."))
             return redirect("plugins:netbox_linux_agent:person", pk=pk)
         if do == "restart":
-            if why := self.restart(request, get_object_or_404(Person, pk=pk, ended=None)):
+            p, srv = get_object_or_404(Person, pk=pk, ended=None), request.GET.get("server", "")
+            why = accounts.confirm(request, second=False)  # not by mistake (owner, 0.9.21)
+            if why:
+                audit.log("critical_refused", None, request, f"reset {p.login}", ok=False)
+            if why := why or self.restart(request, p):
                 messages.error(request, why)
+                if srv.isdecimal():  # back to where the button was
+                    return redirect("plugins:netbox_linux_agent:access", pk=int(srv))
             else:
-                messages.success(request, t("Začína sa odznova, dva nové maily sú odoslané. Keď bude pri účte „čaká na telefonát“, over prvú polovicu PIN-u.",
-                                            "Starting again, two new mails were sent. When the account says “waits for the call”, check the first half of the PIN."))
-            return redirect("plugins:netbox_linux_agent:person", pk=pk)
+                messages.success(request, t("Konto je resetované, dva nové maily sú odoslané: prvá polovica PIN-u a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu PIN-u.",
+                                            "The account is reset, two new mails were sent: the first half of the PIN and the key. Within a minute it waits for the call, then check the first half of the PIN here."))
+            return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + "#la-top")
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
             if p.ended and do != "reopen":
@@ -1269,9 +1275,9 @@ class PersonView(AccountBase):
     def restart(self, request, p):
         """As if the account was new, but it and its files stay (owner, 0.9.20): the old code ends, a new PIN and key go out, the old key is
         removed. All or nothing. Returns why not."""
-        where = [a for a, code in logins.places(p) if code and not a.service and a.username == p.login]
-        if p.own_key or not where:
-            return t("Nie je čo začať odznova.", "There is nothing to start again.")
+        where = logins.restartable(p)
+        if not where:
+            return t("Tento účet sa resetovať nedá.", "This account cannot be reset.")
         if self.making(p):
             return t("Na serveri sa s týmto účtom ešte pracuje, skús to o chvíľu.", "The server is still working with this account, try it in a while.")
         if why := mailer.problem():

@@ -86,9 +86,9 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
 
-## Začať odznova
+## Reset konta
 
-Stránka človeka → `PersonView.restart`: `login_reset` (starý kód končí) → `send_pin` + `send_key` (nový PIN a kľúč, dva maily) → `login_on` s novým kľúčom → `key_remove` starého. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Reset 2FA mení iba kód, „Nový PIN a kľúč“ iba PIN a kľúč.
+Tlačidlo na záložke Prístup aj na stránke človeka → PIN správcu (`data-ask-pin` v `base.html`, `accounts.confirm(second=False)`) → `PersonView.restart`: `login_reset` (starý kód končí) → `send_pin` + `send_key` (nový PIN a kľúč, dva maily) → `login_on` s novým kľúčom → `key_remove` starého. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Reset 2FA mení iba kód, „Nový PIN a kľúč“ iba PIN a kľúč.
 
 ## Zmazanie účtu
 

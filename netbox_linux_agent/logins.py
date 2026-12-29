@@ -83,6 +83,11 @@ def places(person):
     return [(a, state(a.server, a.username)) for a in person.accounts.select_related("server").order_by("server__name", "username")]
 
 
+def restartable(person):
+    """The accounts "Reset konta" works with: her own login with a code; an own key is not made here."""
+    return [] if person.ended or person.own_key else [a for a, code in places(person) if code and not a.service and a.username == person.login]
+
+
 def used(server):
     return any(u.get("code") for u in server.users)
 

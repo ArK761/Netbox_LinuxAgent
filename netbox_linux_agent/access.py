@@ -16,7 +16,7 @@ def rows(server):
             continue
         code, p = u.get("code") or {}, a.person
         waits = code.get("state") in ("setup", "open")
-        res.append({"a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
+        res.append({"again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
                     # the key from NetBox is opened with the PIN; an own key is not, there the server asks for the PIN
                     "delete": accounts.may_delete(server, u), "wrong": a.username == p.login and unused(p), "call": waits and not p.ended and (p.own_key or not p.pin_told), "allow": waits and not p.ended and not p.own_key and bool(p.pin_told)})
     return res
