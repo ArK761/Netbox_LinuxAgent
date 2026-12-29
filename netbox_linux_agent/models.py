@@ -65,6 +65,7 @@ class Settings(models.Model):
     # persons (PersonTextsView)
     people_from = models.CharField(max_length=10, blank=True, default="", choices=[(x, x) for x in ("contacts", "users", "both")])  # "" = nothing chosen, nobody can be added
     admin_contact = models.CharField(max_length=200, blank=True, default="")
+    mail_owner = models.BooleanField(default=True)  # the human learns that the account was deleted or locked (logins.tell_owner)
     pin_text = models.TextField(blank=True, default="")  # "" = the text of the plugin (persons.py)
     key_text = models.TextField(blank=True, default="")
     keep_days = models.PositiveIntegerField(default=365, validators=[MinValueValidator(1), MaxValueValidator(3650)])  # personal data of an ended person

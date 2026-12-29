@@ -240,6 +240,8 @@ class JobView(AgentView):
             elif job.action in Job.BASE_ACTIONS and isinstance(data.get("base"), dict):
                 Server.objects.filter(pk=self.server.pk).update(base=clean_base(data["base"], job.params))
             logins.finished(job)
+            if job.action != "user_delete":  # there it is known only to backups whose account it was
+                logins.tell_owner(job)
             if job.action == "user_add" and (status == "ok" or job.output.startswith("account ")):  # the account is there also when its login failed
                 person = Person.objects.filter(pk=job.params.get("person")).first()
                 if person:

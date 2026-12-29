@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.11"
+VERSION = "0.9.16"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1336,17 +1336,55 @@ def needed(name, links):
         raise ValueError("%s: something of the server needs it: %s, nothing done" % (name, ", ".join(stop[:10])))
 
 
+def only_new(u, entry, links):
+    """"" = nobody has finished the first login and there is nothing but what every new account has; else what is there. Decides alone whether a
+    backup may be left out, NetBox only asks for it."""
+    if (u.get("code") or {}).get("state") not in ("setup", "open"):
+        return "somebody has logged in already"
+    for kind, text in links:
+        if kind not in ("group", "skipped"):
+            return "%s %s" % (kind, clean_text(text))
+    if cron_files(entry.pw_name):
+        return "cron"
+    mail, home = "/var/mail/" + entry.pw_name, entry.pw_dir
+    if os.path.lexists(mail) and os.lstat(mail).st_size:
+        return mail
+
+    def stop(e):
+        raise e
+    for folder, dirs, files in os.walk(home, onerror=stop):
+        for x in dirs + files:
+            path = os.path.join(folder, x)
+            rel, st = os.path.relpath(path, home), os.lstat(path)
+            skel = os.path.join("/etc/skel", rel)
+            if stat.S_ISDIR(st.st_mode) or rel == ".ssh/authorized_keys":
+                continue
+            if stat.S_ISREG(st.st_mode):
+                if not st.st_size:
+                    continue
+                if os.path.isfile(skel) and os.path.getsize(skel) == st.st_size:
+                    with open(path, "rb") as a, open(skel, "rb") as b:
+                        if a.read() == b.read():
+                            continue
+            elif stat.S_ISLNK(st.st_mode) and os.path.islink(skel) and os.readlink(path) == os.readlink(skel):
+                continue
+            return clean_text(path)
+    return ""
+
+
 def delete_user(params, may_install, progress, keep=lambda saved: None):
     """The account, its group, home, mail and cron are gone (owner, 0.9.7; NetBox asks for the PIN and 2FA), but first there is a checked
-    backup. The work is done by userdel of the system. When anything is against it, the account stays as it was. Returns (status, text, backup)."""
-    saved = None
+    backup; "fresh" = none, only for an account nobody has used yet (only_new). The work is done by userdel of the system. When anything is against it, the account stays as it was. Returns (status, text, backup)."""
+    saved, extra, fresh = None, [], params.get("fresh") is True
     try:
-        key = backup_key(params)
+        key = "" if fresh else backup_key(params)
         u, people, entry = deletable(params)
         name, uid = entry.pw_name, entry.pw_uid
-        need_openssl(may_install, progress)
+        if not fresh:
+            need_openssl(may_install, progress)
         needed(name, program_links(entry))
-        backup_dir(params.get("dir"), make=True)
+        if not fresh:
+            backup_dir(params.get("dir"), make=True)
     except (ValueError, OSError, KeyError) as e:
         return "failed", str(e), saved
     if not u["disabled"]:
@@ -1367,9 +1405,14 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
         delete_check(name)  # once more, now nobody can change it
         links = account_links(entry)  # locked and nothing runs: what is found now is all
         needed(name, links)
-        extra = outside_files(links)
-        saved = backup_make(u, entry, params["dir"], key, extra)
-        keep(saved)  # NetBox learns of the backup also when the server goes down now
+        if fresh:
+            why = only_new(u, entry, links)
+            if why:
+                raise ValueError("it is not empty any more (%s), delete it with a backup" % why)
+        else:
+            extra = outside_files(links)
+            saved = backup_make(u, entry, params["dir"], key, extra)
+            keep(saved)  # NetBox learns of the backup also when the server goes down now
         if cron_files(name):
             run(["crontab", "-r", "-u", name], 20)
         code = run(["userdel", "-r", name], 1800)[0]
@@ -1390,7 +1433,7 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
         run(["groupdel", name])
     # its number is never given to a new account made from NetBox: files that stay elsewhere would belong to that one
     write_private(os.path.join(STATE_DIR, "last_uid"), str(max(uid, last_uid())))
-    done = ["the account %s is deleted with its home, mail and cron" % name, "backup: " + saved["path"]]
+    done = ["the account %s is deleted with its home, mail and cron" % name, "backup: " + saved["path"] if saved else "no backup, nobody has used the account yet"]
     if extra:
         done.append("these files elsewhere stay and are in the backup too (%d):\n%s" % (len(extra), "\n".join(clean_text(x) for x in extra[:50])))
     if os.path.lexists(entry.pw_dir):

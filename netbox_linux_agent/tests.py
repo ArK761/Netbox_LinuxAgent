@@ -1542,8 +1542,73 @@ class Persons(Base):
             run("ok", users=[user])
         self.assertFalse(AccountBackup.objects.exists())
 
+    def test_delete_unused_account(self):
+        """Nobody has finished the first login: at once and without a backup, but never without the PIN and 2FA."""
+        self.admin.email = "sef@firma.sk"
+        self.admin.save()
+        user = {"name": "nova-lu", "uid": 1001, "level": "user", "human": True, "login": True, "local": True, "disabled": False, "password": "locked", "keys": [], "code": {"state": "setup", "since": 0}}
+        put = lambda version=__version__, **code: Server.objects.update(testing=True, agent_version=version, allow_accounts=True, users=[{**user, "code": {**user["code"], **code}}])  # noqa: E731
+        page, good = self.url("account_delete", self.srv.pk) + "?user=nova-lu", {"do": "fresh", "pin": "1", "otp": "2"}
+        yes = mock.patch("netbox_linux_agent.accounts.confirm", return_value="")
+        for args in ({"state": "ready"}, {"since": 5}, {"version": "0.9.11"}):
+            put(**args)
+            self.assertNotContains(self.client.get(page), 'value="fresh"')
+            with yes:
+                self.assertContains(self.client.post(page, good), "cannot be deleted without a backup")
+        put()
+        self.assertContains(self.client.get(page), 'value="fresh"')
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value="Wrong PIN."):
+            self.assertContains(self.client.post(page, good), "Wrong PIN.")
+        self.assertFalse(Job.objects.exists() or AccountBackup.objects.exists())
+        with yes:
+            self.client.post(page, good)
+        job = Job.objects.get()
+        self.assertEqual(backups.params(job), {"user": "nova-lu", "fresh": True})
+        Job.objects.update(status="failed")
+        backups.finished(Job.objects.get(), None)
+        self.assertFalse(AccountBackup.objects.exists())
+        self.assertNotContains(self.client.get(page), 'value="fresh"')  # the agent has found something: only with a backup
+        Job.objects.all().delete()
+        with yes:
+            self.client.post(page, good)
+        Job.objects.update(status="ok")
+        Server.objects.update(users=[])
+        self.sent.clear()
+        backups.finished(Job.objects.get(), None)
+        self.assertFalse(AccountBackup.objects.exists())
+        self.assertEqual([m[0] for m in self.sent], [self.admin.email])
+        self.assertIn("No backup, nobody had used", self.sent[0][2])
+
+    def test_owner_learns_it(self):
+        """Deleted, locked, paused: the human gets a mail without the name of the server; a service and a failed job do not."""
+        p = self.person()
+        Person.objects.filter(pk=p.pk).update(email="jozko@firma.sk")
+        AccountOwner.objects.create(server=self.srv, username="eva", person=p)
+        KeyOwner.objects.create(fp="SHA256:abc", person=p)
+        Server.objects.update(cover="SOKOL")
+        def end(action, status="ok", **params):  # noqa: E306
+            self.sent.clear()
+            job = Job.objects.create(server=self.srv, action=action, params={"user": "eva", **params}, status="sent")
+            self.agent(f"job/{job.pk}/", {"status": status, "output": ""})
+            return [m[0] for m in self.sent]
+        for action, params in (("user_lock", {}), ("key_pause", {"fp": "SHA256:abc"})):
+            self.assertEqual(end(action, **params), ["jozko@firma.sk"])
+            self.assertIn("SOKOL", self.sent[0][2])
+            self.assertNotIn(self.srv.name, self.sent[0][1] + self.sent[0][2])
+            self.assertEqual(end(action, "failed", **params), [])
+        self.assertEqual(end("user_unlock"), [])
+        Settings.objects.filter(pk=1).update(mail_owner=False)
+        self.assertEqual(end("user_lock"), [])
+        Settings.objects.filter(pk=1).update(mail_owner=True)
+        rec = AccountBackup.objects.create(server=self.srv, username="eva", person=p, secret="x")
+        self.assertEqual(end("user_delete", backup=rec.pk, fresh=True), ["jozko@firma.sk"])
+        AccountOwner.objects.update_or_create(server=self.srv, username="eva", defaults={"person": p, "service": True})
+        self.assertEqual(end("user_lock"), [])
+
     def test_new_key_after_deletion(self):
         """Without any account a new one gets a new PIN and key; root does not count. Mails about a deletion go only to the chosen people."""
+        self.admin.email = "sef@firma.sk"
+        self.admin.save()
         p, key = self.person(), {"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False}
         account = lambda name, uid, keys=(): {"name": name, "uid": uid, "human": True, "login": True, "local": True, "disabled": False, "level": "user", "password": "set", "keys": list(keys), "groups": []}  # noqa: E731
         put = lambda *users: Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, users=users)  # noqa: E731
@@ -1577,15 +1642,16 @@ class Persons(Base):
         put(account("root", 0))
         with mock.patch("netbox_linux_agent.accounts.can_view", return_value=True):
             done("user_delete", base=saved)
-            self.assertEqual(self.sent, [])  # nobody is chosen
+            self.assertEqual([m[0] for m in self.sent], [p.email, self.admin.email])  # nobody is chosen: the owner and the one who did it
+            self.sent.clear()
             p.refresh_from_db()
             self.assertEqual((p.pub_key, p.pin_digest, p.file_ppk), ("", "", ""))  # the last account is gone
             Settings.load().mail_admins.add(boss)
             done("user_delete", "failed", saved)
             done("backup_restore")
             done("backup_delete")
-        self.assertEqual([m[0] for m in self.sent], ["boss@firma.sk"] * 3)
-        for m, text in zip(self.sent, ("could NOT be deleted", "restored from the backup", "the backup of the account ab777777-lu is deleted")):
+        self.assertEqual([m[0] for m in self.sent], [self.admin.email, "boss@firma.sk"] * 3)
+        for m, text in zip(self.sent[1::2], ("could NOT be deleted", "restored from the backup", "the backup of the account ab777777-lu is deleted")):
             self.assertIn(text, m[1])
             self.assertIn(self.admin.username, m[2])
         self.assertFalse(AccountBackup.objects.exists())
@@ -2116,7 +2182,7 @@ class Persons(Base):
         from netbox_user_pin import service
         from netbox_user_pin.mail import encrypt_password
 
-        page, data = self.url("mail"), {"do": "save", "mail_from": "nb@firma.sk", "mail_server": "mail.firma.sk", "mail_port": 587, "mail_security": "starttls", "mail_user": "nb"}
+        page, data = self.url("mail"), {"do": "save", "mail_from": "nb@firma.sk", "mail_server": "mail.firma.sk", "mail_port": 587, "mail_security": "starttls", "mail_user": "nb", "mail_owner": "on"}
         st = service.get_settings()
         st.smtp_server, st.mail_from_address, st.smtp_security, st.smtp_auth, st.smtp_username, st.smtp_password = "pin.firma.sk", "pin@firma.sk", "ssl", True, "pin", encrypt_password("Tajne1")
         with mock.patch.object(service, "get_settings", return_value=st):

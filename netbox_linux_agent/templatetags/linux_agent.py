@@ -119,7 +119,7 @@ def action(value):
             "user_add": _t("Vytvoriť účet", "Make an account"),
             "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
             "root_password": _t("Nové heslo roota", "New password of root"),
-            "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zálohovať a zmazať účet", "Back up and delete an account"),
+            "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zmazať účet", "Delete an account"),
             "backup_list": _t("Zobraziť obsah zálohy účtu", "Show the contents of the backup of an account"), "backup_open": _t("Rozbaliť zálohu účtu", "Decrypt the backup of an account"), "backup_restore": _t("Obnoviť účet zo zálohy", "Restore an account from the backup"),
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
             "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),

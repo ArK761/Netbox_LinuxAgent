@@ -3,13 +3,14 @@ key of NetBox_UserPIN and the agent gets it only with the job. rekey() keeps ALL
 userpin_rotate_key knows only its own ones."""
 import re
 import secrets
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
 
-from . import audit, mailer
+from . import audit, logins, mailer
 from .i18n import t
-from .models import AccountBackup, AccountOwner, Caretaker, KeyLine, Person, RootPassword, Server, Settings
+from .models import AccountBackup, AccountOwner, Caretaker, Job, KeyLine, Person, RootPassword, Server, Settings, version_of
 
 DIR = "/var/backups/netbox-linux-agent"
 PATH = re.compile(r"(/[\w.-]+)+/[a-z_][a-z0-9_.-]{0,31}-\d{8}-\d{6}\.tar\.gz\.enc")
@@ -48,7 +49,7 @@ def params(job):
     except crypto.DecryptionError:
         key = ""  # the agent refuses
     if job.action == "user_delete":
-        return {"user": job.params["user"], "dir": job.params["dir"], "key": key}
+        return {"user": job.params["user"], "fresh": True} if job.params.get("fresh") else {"user": job.params["user"], "dir": job.params["dir"], "key": key}
     return {"path": rec.path if rec else "", "mac": rec.mac if rec else "", "key": key}
 
 
@@ -71,6 +72,14 @@ def advice(rec):
     rows = rec.files.get("files", [])
     own = sum(1 for path, size, script in rows if not COMMON.fullmatch(path) and (size or script)) + max(0, rec.files.get("total", 0) - len(rows))
     return ("keep" if own else "free"), own
+
+
+def fresh(server, username):
+    """Nobody has finished the first login: there is nothing to back up (owner, 0.9.16). The agent looks into the account itself and refuses when
+    something is there; for an hour after that only the way with a backup is offered."""
+    code = next((u.get("code") or {} for u in server.users if u["name"] == username), {})
+    return (code.get("state") in ("setup", "open") and not code.get("since") and version_of(server.agent_version) >= (0, 9, 16)
+            and not Job.objects.filter(server=server, action="user_delete", params__user=username, params__fresh=True, status="failed", created__gte=timezone.now() - timedelta(hours=1)).exists())
 
 
 def finished(job, base):
@@ -110,15 +119,16 @@ def finished(job, base):
             AccountOwner.objects.get_or_create(server=rec.server, username=rec.username, defaults={"person": rec.person, "service": False})
     if job.action in ("user_delete", "backup_restore", "backup_delete"):
         tell(job, rec)
-    if job.action == "backup_delete" and ok:
+    if rec.pk and (job.action == "backup_delete" and ok or job.params.get("fresh")):
         rec.delete()
 
 
-def mail_people():
-    """Who gets a mail about a deletion: only the people chosen on the page Mail, also the one who did it."""
+def mail_people(doer=None):
+    """Who gets a mail about a deletion: the one who did it, always (owner, 0.9.16), and the people chosen on the page Mail."""
     from .accounts import can_view
 
-    return [u for u in Settings.load().mail_admins.filter(is_active=True).exclude(email="").order_by("username") if can_view(u)]
+    people = [u for u in Settings.load().mail_admins.filter(is_active=True).exclude(email="").order_by("username") if can_view(u)]
+    return ([doer] if doer and doer.email and doer.email.lower() not in {u.email.lower() for u in people} else []) + people
 
 
 def tell(job, rec):
@@ -134,11 +144,15 @@ def tell(job, rec):
         lines.append(f"{t('Účet patril', 'The account belonged to')}: {rec.person.name}")
     if rec.path:
         lines.append(f"{t('Záloha', 'Backup')}: {rec.path}" + (t(" (už neexistuje, účet sa nedá obnoviť)", " (does not exist any more, the account cannot be restored)") if ok and job.action == "backup_delete" else ""))
+    elif job.action == "user_delete" and ok and job.params.get("fresh"):
+        lines.append(t("Bez zálohy, účet ešte nikto nepoužil.", "No backup, nobody had used the account yet."))
     elif job.action == "user_delete" and not ok:
         lines.append(t("Záloha nevznikla, na serveri sa nič nezmazalo.", "No backup was made, nothing was deleted on the server."))
     if not ok:
         lines += ["", job.output.strip()[-500:]]
-    for u in mail_people():
+    people = mail_people(job.user)
+    logins.tell_owner(job, rec.person, {u.email.lower() for u in people})
+    for u in people:
         try:
             mailer.send(u.email, f"Linux Agent: {server}, {what}", "\n".join(lines) + "\n")
         except mailer.MailError as e:

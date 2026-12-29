@@ -424,7 +424,7 @@ class MailForm(forms.ModelForm):
 
     class Meta:
         model = Settings
-        fields = ("mail_name", "mail_from", "mail_server", "mail_port", "mail_security", "mail_user", "password", "mail_admins")
+        fields = ("mail_name", "mail_from", "mail_server", "mail_port", "mail_security", "mail_user", "password", "mail_admins", "mail_owner")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -438,8 +438,11 @@ class MailForm(forms.ModelForm):
         self.fields["mail_user"].help_text = t("Prázdne = server prihlásenie nechce.", "Empty = the server wants no login.")
         self.fields["password"].help_text = t("Uložené, nechaj prázdne, ak sa nemení.", "Stored, leave it empty to keep it.") if self.instance.mail_password else t("Zatiaľ nie je uložené.", "Not stored yet.")
         mail_people(self.fields["mail_admins"], t("Komu chodia oznámenia", "Who gets the notices"), t(
-            "Nová osoba, zmena jej mailu, zmazaný alebo obnovený účet, zmazaná záloha. Iba ľudia, ktorých tu vyberieš, prázdne = nikomu. Maily o obálke sa nastavujú pri serveri.",
-            "A new person, a change of her mail, a deleted or restored account, a deleted backup. Only the people chosen here, empty = nobody. Mails about an envelope are set at the server."))
+            "Nová osoba, zmena jej mailu, zmazaný alebo obnovený účet, zmazaná záloha. O účte a zálohe príde mail vždy aj tomu, kto to spravil. Ostatní iba tí, ktorých tu vyberieš. Maily o obálke sa nastavujú pri serveri.",
+            "A new person, a change of her mail, a deleted or restored account, a deleted backup. Who did it with an account or a backup always gets it. Others only when chosen here. Mails about an envelope are set at the server."))
+
+        self.fields["mail_owner"].label = t("Poslať mail aj používateľovi", "Mail the user too")
+        self.fields["mail_owner"].help_text = t("Keď sa mu zmaže alebo zablokuje účet, alebo pozastaví kľúč.", "When the account is deleted or locked, or the key paused.")
 
     def clean(self):
         d = super().clean()

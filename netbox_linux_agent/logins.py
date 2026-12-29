@@ -9,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from . import audit, mailer
 from .i18n import t
-from .models import AccountOwner, RootPassword, Server, Settings, version_of
+from .models import AccountOwner, KeyOwner, RootPassword, Server, Settings, version_of
 
 AGENT = (0, 9, 4)
 STATES = ("setup", "open", "ready", "broken")
@@ -117,6 +117,33 @@ def changed(server, old, new):
             tell(server, u["name"], "seen_code_broken", why=b.get("why", ""))
         if a and not b:
             tell(server, u["name"], "seen_code_gone")
+
+
+STOPPED = ("user_delete", "user_lock", "key_pause")
+
+
+def tell_owner(job, person=None, told=()):
+    """The human whose account was deleted or locked, or whose key was paused, learns it (owner, 0.9.16); only the cover name of the server.
+    told = addresses that have just got a mail about the same."""
+    if job.action not in STOPPED or job.status != "ok" or not Settings.load().mail_owner:
+        return
+    server, name = job.server, job.params.get("user", "")
+    if person is None:
+        row = KeyOwner.objects.filter(fp=job.params.get("fp", ""), service=False) if job.action == "key_pause" else AccountOwner.objects.filter(server=server, username=name, service=False)
+        row = row.select_related("person").first()
+        person = row and row.person
+    if not person or not person.email or person.email.lower() in told:
+        return
+    sk, en = {"user_delete": (f"váš účet {name} bol zmazaný", f"your account {name} was deleted"), "user_lock": (f"váš účet {name} bol pozastavený", f"your account {name} was suspended"),
+              "key_pause": (f"váš kľúč k účtu {name} bol pozastavený", f"your key for the account {name} was paused")}[job.action]
+    at = t(f" na serveri s krycím menom {server.cover}", f" on the server with the cover name {server.cover}") if server.cover else ""
+    contact = Settings.load().admin_contact or "—"
+    try:
+        mailer.send(person.email, t(f"Prístup na server: {sk}", f"Access to a server: {en}"), t(
+            f"Dobrý deň, {person.name},\n\n{sk}{at}. Týmto účtom alebo kľúčom sa už neprihlásite.\nAk o tom neviete, volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\n{en}{at}. You cannot log in with it any more.\nIf you do not know about it, call the administrator: {contact}\n"))
+    except mailer.MailError as e:
+        audit.log("code_mail_failed", server, detail=f"{name}: {e}", ok=False)
 
 
 def tell(server, username, code, person_too=False, why=""):

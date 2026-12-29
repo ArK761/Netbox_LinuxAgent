@@ -392,6 +392,25 @@ class DeleteUser(unittest.TestCase):
         unlock.assert_called_once_with("eva")
         self.assertFalse([c for c in run.call_args_list if c[0][0][0] == "userdel"])
 
+    def test_without_backup_only_when_new(self):
+        import types
+        with tempfile.TemporaryDirectory() as home:
+            entry, new = types.SimpleNamespace(pw_name="nla-nobody", pw_dir=home), {"code": {"state": "setup"}}
+            os.mkdir(home + "/.ssh")
+            for name in ("/.ssh/authorized_keys", "/empty"):
+                with open(home + name, "w") as f:
+                    f.write("key" if "ssh" in name else "")
+            self.assertEqual(nla.only_new(new, entry, [("group", "sudo")]), "")
+            self.assertTrue(nla.only_new(new, entry, [("file", "/srv/a")]))
+            self.assertTrue(nla.only_new({"code": {"state": "ready"}}, entry, []))
+            self.assertTrue(nla.only_new({}, entry, []))
+            with open(home + "/.ssh/notes", "w") as f:
+                f.write("x")
+            self.assertEqual(nla.only_new(new, entry, []), home + "/.ssh/notes")
+            os.unlink(home + "/.ssh/notes")
+            os.symlink("/etc/passwd", home + "/link")
+            self.assertTrue(nla.only_new(new, entry, []))
+
     def test_comment_is_no_link(self):
         for x, live in (("#xsh; tty* ;%admin;Al0000-2400;plugdev", False), ("  # admin", False), ("admin ALL=(ALL) ALL", True), ("#includedir /home/admin/x", True), ("a # admin", True)):
             self.assertEqual(nla.live_line(x), live, x)
@@ -927,7 +946,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.11", "ebf47f9e6a4ec74525df4be105375d0fe7edb3a95e5c20f52fba0089bbfea881"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.16", "5b9febbc79e5f20c7e1f8f9205e4e3eee9a0c0f95c7cc8a7889c42d96a3518fa"))
 
 
 if __name__ == "__main__":

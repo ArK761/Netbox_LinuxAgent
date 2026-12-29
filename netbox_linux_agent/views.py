@@ -631,9 +631,9 @@ class DeleteAccountView(AccountOnServer):
         job = self.checked()
         res = backups.links(job.output if job and job.status == "ok" else "")
         deleting = Job.objects.filter(server=self.srv, action="user_delete", params__user=self.user, status__in=Job.ACTIVE).exists()
-        return render(request, TPL + "account_delete.html", {"srv": self.srv, "only": self.srv.pk, "user": self.user, "check": job, "waiting": deleting or bool(job and job.status in Job.ACTIVE),
+        return render(request, TPL + "account_delete.html", {"fresh": backups.fresh(self.srv, self.user), "owner": Settings.load().mail_owner and AccountOwner.objects.filter(server=self.srv, username=self.user, service=False).select_related("person").first(), "srv": self.srv, "only": self.srv.pk, "user": self.user, "check": job, "waiting": deleting or bool(job and job.status in Job.ACTIVE),
                                                               "ready": bool(job and job.status == "ok" and not res["stop"]), "res": res, "size": res["size"] * 1024, "dir": folder or backups.DIR,
-                                                              "back": reverse("plugins:netbox_linux_agent:access", args=[pk]), "mail_to": backups.mail_people()})
+                                                              "back": reverse("plugins:netbox_linux_agent:access", args=[pk]), "mail_to": backups.mail_people(request.user)})
 
     def post(self, request, pk):
         u = next((x for x in self.srv.users if x["name"] == self.user), None)
@@ -644,11 +644,14 @@ class DeleteAccountView(AccountOnServer):
             if why:
                 messages.error(request, why)
             return redirect(request.get_full_path())
-        job, folder = self.checked(), request.POST.get("dir", "")
+        job, folder, fresh = self.checked(), request.POST.get("dir", ""), request.POST.get("do") == "fresh"
         try:
-            if not job or job.status != "ok" or backups.links(job.output)["stop"]:
+            if fresh:
+                if not backups.fresh(self.srv, self.user):
+                    raise ValueError(t("Bez zálohy sa tento účet zmazať nedá.", "This account cannot be deleted without a backup."))
+            elif not job or job.status != "ok" or backups.links(job.output)["stop"]:
                 raise ValueError(t("Najprv nechaj agenta skontrolovať väzby.", "First let the agent check the connections."))
-            folder = backups.good_dir(folder)
+            folder = "" if fresh else backups.good_dir(folder)
             if why := accounts.confirm(request):
                 audit.log("critical_refused", self.srv, request, f"user_delete {self.user}", ok=False)
                 raise ValueError(why)
@@ -656,8 +659,8 @@ class DeleteAccountView(AccountOnServer):
             messages.error(request, str(e))
             return self.get(request, pk, folder)
         with transaction.atomic():
-            rec = backups.new(self.srv, self.user, request, job.output)
-            why = queue(self.srv, "user_delete", [], request, {"user": self.user, "backup": rec.pk, "dir": folder}, confirmed=True)[1]
+            rec = backups.new(self.srv, self.user, request, "" if fresh else job.output)
+            why = queue(self.srv, "user_delete", [], request, {"user": self.user, "backup": rec.pk, **({"fresh": True} if fresh else {"dir": folder})}, confirmed=True)[1]
             if why:
                 transaction.set_rollback(True)
         if why:
@@ -678,7 +681,7 @@ class BackupView(AccountBase):
         if not rec.files and not jobs.exists():  # a backup made by 0.9.7: the agent reads the list by itself, it changes nothing
             queue(rec.server, "backup_list", [], request, {"backup": rec.pk, "user": rec.username})
         rows, (level, own) = rec.files.get("files", []), backups.advice(rec)
-        return render(request, TPL + "backup.html", {"b": rec, "advice": level, "mail_to": backups.mail_people(), "reading": jobs.filter(status__in=Job.ACTIVE).exists(), "own": own, "srv": rec.server, "only": pk, "scripts": [x for x in rows if x[2]], "others": [x for x in rows if not x[2] and x[0].startswith("/home/")],
+        return render(request, TPL + "backup.html", {"b": rec, "advice": level, "mail_to": backups.mail_people(request.user), "reading": jobs.filter(status__in=Job.ACTIVE).exists(), "own": own, "srv": rec.server, "only": pk, "scripts": [x for x in rows if x[2]], "others": [x for x in rows if not x[2] and x[0].startswith("/home/")],
                                                      "outside": [x for x in rows if not x[2] and not x[0].startswith("/home/")],
                                                      "more": rec.files.get("total", 0) - len(rows), "res": backups.links(rec.report)})
 
