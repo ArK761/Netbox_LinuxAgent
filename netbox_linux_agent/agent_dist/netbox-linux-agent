@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.19"
+VERSION = "0.9.23"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1553,25 +1553,25 @@ LOGIN_NAME = r"^[a-z_][a-z0-9_.-]{0,31}\Z"
 LOGIN_TRIES, LOGIN_BLOCK = 5, 900
 WORDS = {  # what the person reads in the window, without diacritics
     "sk": {"hello": "Prve prihlasenie na server %s, ucet %s\nTeraz si nastavite kod z mobilu. Potom vas server odpoji a prihlasite sa este raz.", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
-           "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov, pri pisani ho nevidno): ",
+           "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov spolu, pri pisani ho nevidno, plati iba teraz): ",
            "badpin": "Nespravny PIN.", "scan": "Naskenujte v mobile v aplikacii Google alebo Microsoft Authenticator:",
            "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "6 cislic z mobilu, riadok %s: ",
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
-                   "  1. ten isty prikaz alebo PuTTY\n  2. passphrase = heslo ku klucu (cely PIN), este NIE kod z mobilu\n  3. az potom kod z mobilu, riadok %s", "enter": "Stlacte Enter a server vas odpoji: ",
+                   "  1. ten isty prikaz alebo PuTTY\n  2. 6 cislic z mobilu, riadok %s\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ",
            "wrong": "Nespravny kod. Pockajte na dalsi. Nemate mobil? Volajte spravcu.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
-           "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
+           "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
-           "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters, not shown): ",
+           "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters together, not shown, only this once): ",
            "badpin": "Wrong PIN.", "scan": "Scan it with Google or Microsoft Authenticator on your phone:",
            "typed": "If it cannot be scanned, type this key into the application: %s", "code": "6 digits from the phone, row %s: ",
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
-                   "  1. the same command or PuTTY\n  2. passphrase = the password of the key (the whole PIN), NOT the code yet\n  3. only then the code from the phone, row %s", "enter": "Press Enter and the server disconnects you: ",
+                   "  1. the same command or PuTTY\n  2. 6 digits from the phone, row %s\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ",
            "wrong": "Wrong code. Wait for the next one. No phone? Call the administrator.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
-           "failed": "It could not be saved. Call the administrator."}}
+           "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator."}}
 
 
 def login_dir():
@@ -1887,8 +1887,8 @@ def login_on(params, may_install, progress):
 
 
 def login_pin(params):
-    """The first login is allowed for a day. With an own key the window asks for the PIN, only its slow hash comes here; the key from NetBox
-    was opened with the PIN already, then it is empty."""
+    """The first login is allowed for a day. The window asks for the PIN once, only its slow hash comes here; empty = an older
+    NetBox, there the PIN opened the key."""
     pin = params.get("pin")
     try:
         name = login_user(params)["name"]
@@ -3005,6 +3005,7 @@ class Agent:
         if ans.get("inventory") or self.fresh or codes != self.codes or self.packages_changed():
             self.send_inventory()
             self.fresh, self.codes = False, codes
+        write_root_hint()
         if isinstance(ans.get("notice"), str):  # not from an older NetBox
             write_notice(ans["notice"])
         if isinstance(ans.get("watch"), dict):
@@ -3151,6 +3152,21 @@ def write_notice(text):
         os.replace(new, path)
     except OSError as e:
         log("the notice was not written: %s" % e)
+
+
+def write_root_hint():
+    """After the login: how to become root, only for the persons who may ("su root" wants the password from the envelope). One small file for sh."""
+    path, st = "/etc/profile.d/netbox-linux-agent.sh", login_state()
+    if not st.get("cover") or not os.path.isdir(os.path.dirname(path)):
+        return
+    text = ("# netbox-linux-agent: only a text after the login\n"
+            "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) case \" $(id -nG 2>/dev/null) \" in *\" sudo \"*|*\" wheel \"*)\n"
+            "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
+    if read(path) != text:
+        try:
+            etc_file(path, text, 0o644)
+        except OSError as e:
+            log("the hint was not written: %s" % e)
 
 
 def tail_or_empty(path):

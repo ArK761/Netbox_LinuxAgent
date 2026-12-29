@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.22" bcrypt && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.23" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.22
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.23
 ```
 
 ## 2. Agent (každý Linux server)
@@ -58,7 +58,7 @@ PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy 
 
 ## Prístup ľudí na server
 **Server → záložka Prístup** (iba správca s PIN, zatiaľ iba testovacie servery). Vyberieš firmu, oddelenie a človeka zo skupín kontaktov NetBoxu a čo smie: bežný účet, alebo smie prejsť do roota. Účet sa vytvorí a človeku prídu dva maily, prvá polovica PIN-u a kľúč. **Linux Agent → Prístupy** je zoznam, kto a kam má prístup. Kto v NetBoxe nie je, toho najprv založ ako kontakt. Meno, mail a telefón sa skopírujú, neskoršia zmena v NetBoxe iba ukáže upozornenie.
-1. **Poslať prvú polovicu PIN-u**: osobe príde mailom a vznikne kľúč zamknutý celým PIN-om.
+1. **Poslať prvú polovicu PIN-u**: osobe príde mailom a vznikne kľúč. **PIN je na jedno použitie**: server si ho vypýta raz, pred QR kódom. Potom stačí kľúč a kód z mobilu.
 2. **Kľúč**: príde v oboch tvaroch naraz, pre PuTTY/WinSCP (`.ppk`) aj OpenSSH. PuTTY treba 0.75 alebo novšie.
 3. **Telefonát**: zavoláš na uložené číslo, osoba prečíta prvú polovicu, až potom vidíš druhú. Päť zlých pokusov = nový PIN.
 
@@ -73,14 +73,14 @@ PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy 
 **NEAKTUALIZOVAŤ** (server → Upraviť): server s dôvodom sa z NetBoxu neaktualizuje, ani hromadne. Čo mu chýba, vidíš ďalej, a každého pol roka sa NetBox opýta, či dôvod ešte platí.
 
 ## Bezpečnosť
-- NetBox si celý PIN nepamätá: z prvej polovice iba odtlačok, druhá je zašifrovaná a najneskôr dva dni po telefonáte sa zmaže. Súkromný kľúč je uložený iba zamknutý PIN-om a ešte raz zašifrovaný, najviac 30 dní.
+- NetBox si celý PIN nepamätá: z prvej polovice iba odtlačok, druhá je zašifrovaná a najneskôr dva dni po telefonáte sa zmaže. Súkromný kľúč je uložený zašifrovaný, najviac 30 dní, a zmaže sa deň po telefonáte. V maile ide bez hesla: bez jednorazového PIN-u alebo kódu z mobilu sa ním nikto neprihlási. Výnimka: kým si server kód pamätá, z tej istej adresy stačí kľúč.
 - Agent beží ako root, ale iba sa sám pripája do NetBoxu, na serveri nič nepočúva.
 - Pozná len pevný zoznam akcií (aktualizácie, reštart keď ho treba, SSH kľúče a blokovanie). Vlastné príkazy z NetBoxu poslať nejde.
 - Nový agent sa nasadí, len ak sedí jeho SHA-256 a otestuje si spojenie s NetBoxom, inak ostáva starý. **Kto ovládne NetBox server, môže takto podvrhnúť agenta.** Na citlivých serveroch to vypni: `netbox-linux-agent --set ALLOW_SELF_UPDATE no`.
 - **Každý server má vlastný token.** Pri prvom pripojení sa naviaže na daný stroj, skopírovaný inde nefunguje. Keď sa začne používať, NetBox si nechá iba jeho odtlačok.
 - **Agent nemaže adresáre ani súbory servera** (žiadne `rm`, `rmtree`), stráži to test. Domovský priečinok zmaže iba systémový `userdel` pri **Zmazať účet**, vždy len `/home/<účet>` a po overenej zálohe. Apt beží s `--no-remove`: aktualizácia, ktorá by chcela nejaký balíček odstrániť, sa zastaví. Výnimky sú dve, **dist-upgrade** a časový démon v **Základnej výbave**: najprv ukážu, čo sa odstráni, a smú odstrániť iba to, čo si potvrdil.
 - **Účet pre osobu** (zatiaľ iba na testovacích serveroch): vznikne bez hesla, s vlastným domovským priečinkom, voliteľne so sudo. Existujúceho účtu, skupiny ani priečinka sa agent nedotkne.
-- **Prihlásenie s kódom z mobilu** (zatiaľ iba na testovacích serveroch): osoba má vlastný účet, prihlási sa kľúčom a kódom z mobilu, na každom serveri iným. Pri prvom prihlásení server ukáže QR kód (kto má vlastný kľúč, zadá najprv PIN). Do roota sa ide cez `sudo -i` a ďalší kód. Kód sa pamätá 12 hodín pre jedno miesto a 4 hodiny pre roota, mení sa pri každom serveri. Kód overuje server sám, aj keď NetBox nejde. Root a ostatné účty sa prihlasujú ako doteraz. Debian 12, 13 a Ubuntu 22.04, 24.04.
+- **Prihlásenie s kódom z mobilu** (zatiaľ iba na testovacích serveroch): osoba má vlastný účet, prihlási sa kľúčom a kódom z mobilu, na každom serveri iným. Pri prvom prihlásení server ukáže QR kód (najprv si raz vypýta PIN). Do roota sa ide cez `sudo -i` a ďalší kód. Kód sa pamätá 12 hodín pre jedno miesto a 4 hodiny pre roota, mení sa pri každom serveri. Kód overuje server sám, aj keď NetBox nejde. Root a ostatné účty sa prihlasujú ako doteraz. Debian 12, 13 a Ubuntu 22.04, 24.04.
 - **Obálka** (zatiaľ iba na testovacích serveroch): NetBox vygeneruje heslo roota, uloží ho zašifrované a ty ho vytlačíš do trezora, aj s QR kódom. Samo sa nemení.
 - Pri každom serveri sú dva zoznamy: **kto môže heslo vidieť** (s PIN a 2FA, správca automaticky nie) a **komu iba chodia maily**. Keď heslo niekto uvidí alebo ho pozná niekto, kto už nesmie, pripomína sa, kým niekto nepotvrdí novú obálku.
 - **Hláška po prihlásení** (zapína sa pri serveri): kto sa prihlási, uvidí, že server stráži Linux Agent a spravuje NetBox. Text je v Nastaveniach (`/etc/motd.d/netbox-linux-agent`). Text distribúcie, `/etc/motd` ani sshd sa nemenia.

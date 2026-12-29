@@ -1376,7 +1376,7 @@ class Persons(Base):
         make()
         p.refresh_from_db()
         self.assertEqual([[n for n, _ in (m[3] if len(m) > 3 else [])] for m in self.sent], [[], ["jozko-la.ppk", "id_ed25519_jozko-la"]])  # the PIN, then the key in both forms
-        for part in ("chmod 600 ~/.ssh/id_ed25519_jozko-la\n", "Match user jozko-la", "\nssh -l jozko-la IP\n", "\nssh-keygen -p -f ~/.ssh/id_ed25519_jozko-la\n"):  # all to copy, nothing to fill in but the address
+        for part in ("chmod 600 ~/.ssh/id_ed25519_jozko-la\n", "Match user jozko-la", "\nssh -l jozko-la IP\n", "Only once, you never need it again"):  # all to copy, nothing to fill in but the address
             self.assertIn(part, self.sent[1][2])
         self.assertNotIn("{", self.sent[1][2])
         job = self.agent("checkin/", {"version": __version__, "allow_accounts": True})["job"]
@@ -1864,8 +1864,7 @@ class Persons(Base):
         self.assertNotContains(r, second)
         got = job()
         self.assertEqual((got["action"], got["params"]["user"]), ("login_pin", p.login))
-        self.assertEqual(got["params"]["pin"], "")  # it opened the key, the server does not ask for it again
-        salt, _, digest = logins.pin_params("x", first + second)["pin"].partition("$")
+        salt, _, digest = got["params"]["pin"].partition("$")
         self.assertEqual(digest, hashlib.pbkdf2_hmac("sha256", (first + second).encode(), bytes.fromhex(salt), 200000).hex())
         self.agent(f"job/{got['id']}/", {"status": "ok"})
         self.assertEqual(Job.objects.get(pk=got["id"]).params, {"user": p.login})
@@ -1903,27 +1902,28 @@ class Persons(Base):
         got = job()
         self.assertEqual((got["action"], got["params"]), ("login_set", {**times, "login_hours": 0, "root_hours": 2}))
         self.agent(f"job/{got['id']}/", {"status": "ok"})
-        # a lost phone: a call and one button, the key stays
+        # a lost phone: one button, a mail with a new PIN for one use and a call; the key stays
+        self.sent.clear()
         self.at("login_reset", account=a.pk)
         got = job()
         self.assertEqual((got["action"], got["params"]), ("login_reset", {"user": p.login}))
         self.agent(f"job/{got['id']}/", {"status": "ok"})
-        seen("setup")
-        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "Allow the first login")
-        self.at("allow", account=a.pk)
-        got = job()
-        self.assertEqual((got["action"], got["params"]), ("login_pin", {"user": p.login, "pin": ""}))
-        self.agent(f"job/{got['id']}/", {"status": "ok"})
-        # an own key was not opened with the PIN, so the server must ask for it
-        Person.objects.filter(pk=p.pk).update(own_key=True)
-        self.assertContains(self.at("allow", account=a.pk), "First the call")
-        self.do(p, "new_pin")
         self.assertIn("stays the same", self.sent[-1][2])
         self.assertEqual(Person.objects.get(pk=p.pk).pub_key, key)
-        self.do(p, "call", half=self.pin())
+        again = self.pin()
+        self.assertNotEqual(again, first)
+        seen("setup")
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "#la-call")
+        self.assertEqual(self.client.post(self.url("access", self.srv.pk), {"do": "allow", "account": a.pk}).status_code, 404)  # never without the PIN
+        self.do(p, "call", half=again)
         got = job()
         self.assertRegex(got["params"]["pin"], r"^[0-9a-f]{32}\$[0-9a-f]{64}$")
         self.agent(f"job/{got['id']}/", {"status": "ok"})
+        # it was used and the person has not set up the code in time: a new PIN, the key stays
+        self.assertContains(self.client.get(p.get_absolute_url()), 'value="new_pin"')
+        n = len(self.sent)
+        self.do(p, "new_pin")
+        self.assertEqual((len(self.sent), Person.objects.get(pk=p.pk).pub_key), (n + 1, key))
         self.assertEqual(self.client.post(self.url("access", self.srv.pk), {"do": "login_reset", "account": 99999}).status_code, 404)
         self.at("login_on", account=a.pk)
         got = job()
@@ -2000,7 +2000,7 @@ class Persons(Base):
         self.do(p, "send_key")
         (name, ppk), (_other, openssh) = self.sent[-1][3]
         self.assertEqual(name, "eva.ppk")
-        self.assertIn("Encryption: aes256-cbc", ppk)
+        self.assertIn("Encryption: none", ppk)
         self.assertNotIn(first, self.sent[-1][2] + ppk)
         r = self.do(p, "call", half="WRONGXXX")
         self.assertContains(r, "Attempts left: 4")
@@ -2014,11 +2014,9 @@ class Persons(Base):
         s["linux_agent_call"] = {**s["linux_agent_call"], "until": 0}  # five minutes later
         s.save()
         self.assertNotContains(self.client.get(self.url("person", p.pk)), second)
-        key = load_ssh_private_key(openssh.encode(), (first + second).encode())
+        key = load_ssh_private_key(openssh.encode(), None)  # the PIN is for the server, once (owner, 0.9.23)
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         self.assertEqual(key.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode(), p.pub_key.rsplit(" ", 1)[0])
-        with self.assertRaises(ValueError):
-            load_ssh_private_key(openssh.encode(), first.encode())
         self.assertFalse(AuditEvent.objects.filter(detail__contains=first).exists() or AuditEvent.objects.filter(detail__contains=second).exists())
         # this key goes to a server only with 2FA (0.9)
         self.client.post(self.add, {"target": self.target, "key": p.pub_key, "person": self.whose().pk})

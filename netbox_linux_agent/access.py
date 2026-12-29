@@ -17,8 +17,7 @@ def rows(server):
         code, p = u.get("code") or {}, a.person
         waits = code.get("state") in ("setup", "open")
         res.append({"again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
-                    # the key from NetBox is opened with the PIN; an own key is not, there the server asks for the PIN
-                    "delete": accounts.may_delete(server, u), "wrong": a.username == p.login and unused(p), "call": waits and not p.ended and (p.own_key or not p.pin_told), "allow": waits and not p.ended and not p.own_key and bool(p.pin_told)})
+                    "delete": accounts.may_delete(server, u), "wrong": a.username == p.login and unused(p), "call": waits and not p.ended})
     return res
 
 
@@ -63,6 +62,6 @@ def choices(server, person):
         login = p.login if p and p.kind == kind and p.login_fixed else f"{base}-{kind}" if base else ""
         servers = p.key_servers if p else []
         own = bool(p and p.own_key)
-        why = t("tento účet tu už má", "has this account here already") if login and here(server, login) else "" if own or servers else mailer.problem()
+        why = t("tento účet tu už má", "has this account here already") if login and here(server, login) else mailer.problem()
         res.append({"kind": kind, "level": level, "login": login, "servers": servers, "own": own, "why": why})
     return res

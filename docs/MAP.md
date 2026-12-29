@@ -66,10 +66,17 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
 | 4 | NetBox | dva maily: polovica PIN-u, kľúč v dvoch tvaroch | `persons.send_pin`, `send_key` |
 | 5 | agent | `user_add` s `login`: účet bez hesla, kľúč, okno | `add_user`, `login_on` |
 | 6 | správca | zavolá, zadá prvú polovicu, server povolí 24 h, ukáže sa druhá | `PersonView.allow`, `login_pin` |
-| 7 | človek | PuTTY + PIN → QR → kód → odpojí ho → prihlási sa znova | agent `login_window` |
-| 8 | človek | `sudo -i` + kód | PAM blok v sudo, sudo-i |
+| 7 | človek | PuTTY alebo ssh s kľúčom → server raz vypýta PIN → QR → kód → odpojí ho → prihlási sa znova | agent `login_window` |
+| 8 | človek | `sudo -i` + kód (nápoveda po prihlásení, iba kto do roota smie) | PAM blok v sudo, sudo-i; `write_root_hint` |
 
 Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` hotové, `broken` niekto zmenil ochranu.
+
+## Dohodnuté s majiteľom, nemeniť bez opýtania
+
+- **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
+- Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
+- Päť zlých kódov zablokuje účet, nie adresu.
+- Root iba cez obálku, každý človek vlastný účet.
 
 ## Keď sa niečo pokazí
 
@@ -81,7 +88,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový PIN a kľúč |
 | zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
 | PIN vypršal, päť zlých pokusov, stratený kľúč | Nový PIN a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
-| stratený mobil | Reset 2FA, zavolať, Povoliť prvé prihlásenie |
+| stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
 | nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |

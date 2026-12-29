@@ -1,5 +1,6 @@
 """Agent alone, no NetBox needed:  python3 -m unittest tests.test_agent"""
 import shutil
+import subprocess
 import base64
 import hashlib
 import importlib.machinery
@@ -846,6 +847,19 @@ class Notice(unittest.TestCase):
                 self.assertEqual(pathlib.Path(there).read_text(), "")
 
 
+class RootHint(unittest.TestCase):
+    def test_only_who_may(self):
+        with mock.patch.object(nla, "login_state", return_value={"cover": "LIPA", "lang": "sk", "users": {}}), mock.patch.object(nla, "read", return_value=""), \
+                mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "etc_file") as put:
+            nla.write_root_hint()
+        path, text, mode = put.call_args[0]
+        self.assertEqual((path, mode), ("/etc/profile.d/netbox-linux-agent.sh", 0o644))
+        for groups, there in (("x %s sudo" % nla.LOGIN_GROUP, True), ("x %s" % nla.LOGIN_GROUP, False), ("sudo", False)):
+            out = subprocess.run(["sh", "-i", "-c", "id() { echo '%s'; }\n%s" % (groups, text)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL).stdout.decode()
+            self.assertEqual("sudo -i" in out and "LIPA" in out, there, groups)
+        self.assertEqual(subprocess.run(["sh", "-c", "id() { echo '%s sudo'; }\n%s" % (nla.LOGIN_GROUP, text)], stdout=subprocess.PIPE).stdout, b"")  # scp and sftp see nothing
+
+
 class RootSsh(unittest.TestCase):
     KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"a" * 32).decode() + " me"
     CONF = {"permitrootlogin": "yes", "pubkeyauthentication": "yes", "authorizedkeysfile": ".ssh/authorized_keys .ssh/authorized_keys2", "authenticationmethods": "any"}
@@ -960,7 +974,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.19", "55b2f99cf7ddef841bd4299a844b24c7b9d119987c1ad13010e445d749cdbc80"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.23", "39ee57002a0abcdb22a306d765cd2b836fbe10b3edfb8bd498a635aa3ebd2525"))
 
 
 if __name__ == "__main__":

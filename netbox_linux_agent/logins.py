@@ -93,11 +93,8 @@ def used(server):
 
 
 @sensitive_variables("pin", "digest")
-def pin_params(username, pin=""):
-    """The first login is allowed. Empty = the key from NetBox, the PIN has opened it already. With an own key the server asks for the PIN, the
-    agent gets only its slow hash; it is wiped from the job when the job ends."""
-    if not pin:
-        return {"user": username, "pin": ""}
+def pin_params(username, pin):
+    """The first login is allowed. The server asks for the PIN once, the agent gets only its slow hash; it is wiped from the job when the job ends."""
     salt = secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200000).hex()
     return {"user": username, "pin": f"{salt}${digest}"}

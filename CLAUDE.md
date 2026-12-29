@@ -57,6 +57,6 @@ Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time
 - Agreed for 0.9.0 (first on a virtual test server, Debian 13): accounts + sudo made from NetBox, login = key + own 6-digit code per server (no server name in the QR code), at the first login a QR in the terminal; the code is checked by the server itself, also with NetBox down; time-limited access of suppliers; transfer of an account and of rights (never key / PIN / 2FA / password); root only stays as emergency with a password. Servers never send mail.
 - Not done yet: apk / zypper / pacman.
 - INSTALL / UPGRADE INSTRUCTIONS (owner's fixed form, ALWAYS with every release): ONE command (pip + migrate + restart) with the version tag, and ALWAYS remind him to update the line in `/opt/netbox/local_requirements.txt`:
-  `sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>" bcrypt && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'`
+  `sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'`
   `netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@<VERSION>`
   First install only: `"netbox_linux_agent"` must be in PLUGINS before the command (migrate needs it).

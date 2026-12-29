@@ -934,7 +934,7 @@ class RootPasswordShowView(PluginView):
 @method_decorator([never_cache, sensitive_post_parameters()], name="dispatch")
 class AccessView(AccountBase):
     """The tab of one server (access.py)."""
-    ACTIONS = ("create", "allow", "root_on", "root_off", "login_on", "login_reset", "hours")
+    ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "hours")
 
     def get(self, request, pk, form=None, plan=None):
         srv = get_object_or_404(Server, pk=pk, status="approved")
@@ -979,7 +979,7 @@ class AccessView(AccountBase):
                 asked, (p, why) = p, self.login(request, srv, p, "la" if level == "root" else "lu")
                 if not why and "sure" not in request.POST:  # first only what would be made, nothing is saved (owner, 0.9.14)
                     servers = p.key_servers
-                    why = "" if p.own_key or servers else mailer.problem()
+                    why = mailer.problem()
                     plan = {"person": asked.pk, "name": p.name, "email": p.email, "phone": p.phone, "login": p.login, "root": level == "root", "level": level, "key": p.key_name, "own": p.own_key,
                             "servers": servers, "by": request.POST.get("by", ""), "typed": request.POST.get("login", "")}
                     plan["back"] = urlencode({"person": asked.pk, "by": plan["by"], "login": plan["typed"], "level": level})
@@ -1027,8 +1027,7 @@ class AccessView(AccountBase):
     def make(request, server, person, root):
         """Without a key she gets the PIN and the key by mail first; when a mail does not go, nothing is made. Returns why not."""
         why = access.why_new(server, person)
-        if not why and not person.own_key and not person.key_servers:
-            why = mailer.problem()
+        why = why or mailer.problem()
         if not why and root and server.no_update and not Package.objects.filter(server=server, name="sudo").exists():
             why = t("sudo tam nie je a server má NEAKTUALIZOVAŤ", "sudo is not there and the server has DO NOT UPDATE")
         if why:
@@ -1043,6 +1042,8 @@ class AccessView(AccountBase):
                     persons.send_key(person)
                 audit.log("person_pin", None, request, person.login)
                 audit.log("person_key", None, request, f"{person.login} {person.fp}")
+            else:
+                persons.one_pin(person)
         except (ValueError, mailer.MailError) as e:
             return str(e)
         return queue(server, "user_add", [], request, {"user": person.login, "name": person.name, "person": person.pk, "sudo": root, "key": "", "login": logins.params(server, person)})[1]
@@ -1055,16 +1056,16 @@ class AccessView(AccountBase):
             return queue(srv, "login_root", [], request, {"user": name, "on": do == "root_on"})[1]
         if do == "login_reset":
             why = queue(srv, "login_reset", [], request, {"user": name})[1]
-            if not why:
-                messages.success(request, t("Starý kód prestane platiť do minúty. Potom človeku zavolaj na uložené číslo a povoľ mu prvé prihlásenie.",
-                                            "The old code ends within a minute. Then call the stored number and allow the first login."))
+            if not why and not p.ended:
+                try:
+                    persons.one_pin(p)
+                except (ValueError, mailer.MailError) as e:
+                    return t(f"Starý kód končí, ale mail s novým PIN-om neodišiel: {e}", f"The old code ends, but the mail with the new PIN was not sent: {e}")
+                messages.success(request, t("Starý kód prestane platiť do minúty a človeku ide mail s novým jednorazovým PIN-om. Potom daj Zavolať mu.",
+                                            "The old code ends within a minute and a mail with a new PIN for one use goes out. Then choose Call."))
             return why
         if p.ended:
             return t("prístup tohto človeka je ukončený", "the access of this person has ended")
-        if do == "allow":
-            if p.own_key or not p.pin_told:
-                return t("Najprv telefonát: over prvú polovicu PIN-u.", "First the call: check the first half of the PIN.")
-            return queue(srv, "login_pin", [], request, logins.pin_params(name))[1]
         try:
             return logins.why_not(srv, p) or queue(srv, "login_on", [], request, {"user": name, **logins.params(srv, p)})[1]
         except ValueError as e:
@@ -1200,7 +1201,7 @@ class PersonView(AccountBase):
         keys = {k["fp"]: k for k in accounts.all_keys()}
         taken = {(o.server_id, o.username) for o in AccountOwner.objects.filter(username=p.login)}
         return render(request, TPL + "person.html", {
-            "p": p, "again": [a.server.name for a in logins.restartable(p)], "done": bool(p.pin_told) and (p.pin_told < timezone.now() - persons.SHOWN or bool(logins.restartable(p)) and not any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
+            "p": p, "only_pin": p.pub_key and (p.own_key or (bool(p.pin_told) or not p.pin_valid) and any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "again": [a.server.name for a in logins.restartable(p)], "done": bool(p.pin_told) and (p.pin_told < timezone.now() - persons.SHOWN or bool(logins.restartable(p)) and not any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
             "same": [x for x in same if (x[0].pk, x[1]) not in taken], "keys": [(o, keys.get(o.fp)) for o in p.keys.order_by("pk")], "places": persons.key_places(p), "others": persons.other_keys(p),
             "contact": Settings.load().admin_contact})
 
@@ -1231,14 +1232,14 @@ class PersonView(AccountBase):
             if p.ended and do != "reopen":
                 raise Http404
             try:
-                if do == "new_pin" and p.own_key:
+                if do == "new_pin" and p.pub_key:
                     persons.send_pin(p, keep=True)
                     audit.log("person_new_pin", None, request, p.login)
                     messages.success(request, t("Prvá polovica nového PIN-u je odoslaná. Kľúč ostáva ten istý.", "The first half of the new PIN was sent. The key stays the same."))
                 elif do == "send_pin":
                     persons.send_pin(p)
                     audit.log("person_pin", None, request, p.login)
-                    messages.success(request, t("Prvá polovica PIN-u je odoslaná. Vznikol nový kľúč zamknutý celým PIN-om.", "The first half of the PIN was sent. A new key locked with the whole PIN was made."))
+                    messages.success(request, t("Prvá polovica PIN-u je odoslaná. Vznikol nový kľúč.", "The first half of the PIN was sent. A new key was made."))
                 elif do == "send_key":
                     persons.send_key(p)
                     audit.log("person_key", None, request, f"{p.login} {p.fp}")
@@ -1323,7 +1324,7 @@ class PersonView(AccountBase):
         jobs, bad = [], []
         for a, code in logins.places(p):
             if not a.service and code.get("state") in ("setup", "open", "broken"):
-                job, why = queue(a.server, "login_pin", [], request, logins.pin_params(a.username, pin if p.own_key else ""), line=True)
+                job, why = queue(a.server, "login_pin", [], request, logins.pin_params(a.username, pin), line=True)
                 if job:
                     jobs.append(job.pk)
                 else:

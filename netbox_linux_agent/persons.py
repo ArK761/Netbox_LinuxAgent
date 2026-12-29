@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
-from . import accounts, keyfiles, mailer
+from . import accounts, audit, keyfiles, mailer
 from .i18n import t
 from .mailer import MailError
 from .models import KeyOwner, Person, Settings
@@ -65,7 +65,7 @@ Pripravte si:
 - do mobilu si nainštalujte aplikáciu Google Authenticator alebo Microsoft Authenticator
 
 Dodržte, prosím:
-- PIN otvára váš kľúč; keď si na ňom zmeníte heslo, už ho nepotrebujete, potom tento mail zmažte aj z koša
+- PIN je iba na jedno použitie: server si ho vypýta raz, pri prvom prihlásení; potom tento mail zmažte aj z koša
 - tento mail ani PIN nikomu neposielajte a nehovorte
 - nemajte zapnuté preposielanie pošty na iné adresy
 - k vašej schránke nesmie mať prístup nikto iný
@@ -87,7 +87,7 @@ Prepare:
 - install Google Authenticator or Microsoft Authenticator on your phone
 
 Please:
-- you need the PIN only for the first login, then delete this mail, also from the trash
+- the PIN is for one use: the server asks for it once, at the first login; then delete this mail, also from the trash
 - do not send or tell this mail or the PIN to anybody
 - do not have forwarding to other addresses switched on
 - nobody else may have access to your mailbox
@@ -103,9 +103,9 @@ Administrator: {kontakt}
 def key_text():
     return t("""Dobrý deň, {meno},
 
-v prílohe je váš kľúč na prihlásenie: {subor}. Je to ten istý kľúč v dvoch tvaroch, .ppk je pre PuTTY a WinSCP, druhý pre Linux, Mac a ostatné programy. Je zamknutý vaším PIN-om. PIN v tomto maile nie je: prvú polovicu ste dostali mailom, druhú vám povie správca.
+v prílohe je váš kľúč na prihlásenie: {subor}. Je to ten istý kľúč v dvoch tvaroch, .ppk je pre PuTTY a WinSCP, druhý pre Linux, Mac a ostatné programy.
 
-Najprv počkajte na telefonát správcu, bez druhej polovice PIN-u sa súbor neotvorí.
+Najprv počkajte na telefonát správcu, povie vám druhú polovicu PIN-u. Prvú ste dostali iným mailom.
 
 WINDOWS (PuTTY 0.75 alebo novšia, WinSCP)
 1. Uložte si súbor .ppk do svojho počítača.
@@ -121,28 +121,22 @@ LINUX A MAC
 
 ssh -l {login} IP
 
-ČO KDE NAPÍSAŤ PRI PRIHLÁSENÍ
-- "Enter passphrase" alebo "Passphrase for key": celý PIN, 16 znakov spolu. Nie kód z mobilu.
-- "Kod z mobilu": 6 číslic z mobilu. Server sa naň opýta až po PIN-e.
+PRVÉ PRIHLÁSENIE (cez PuTTY alebo ssh, nie cez WinSCP)
+1. Server si vypýta celý PIN, 16 znakov spolu. Je to iba raz, potom ho už nikdy nepotrebujete.
+2. Ukáže QR kód, naskenujte ho v mobile a napíšte 6 číslic.
+3. Server vás odpojí a prihlásite sa ešte raz.
 
-Pri prvom prihlásení vám server ukáže QR kód. Naskenujete ho v mobile, server vás odpojí a prihlásite sa ešte raz, už aj s kódom z mobilu. Prvýkrát to musí byť cez PuTTY alebo ssh, nie cez WinSCP.
-
-KEĎ UŽ PIN NECHCETE ZADÁVAŤ
-Po prvom prihlásení ho môžete zo súboru odstrániť, potom stačí kľúč a kód z mobilu:
-- Linux a Mac: spustite tento príkaz, zadajte PIN a potom dvakrát iba Enter:
-
-ssh-keygen -p -f ~/.ssh/id_ed25519_{login}
-
-- Windows: PuTTYgen, Load, zadať PIN, vymazať obe políčka Key passphrase, Save private key
+KAŽDÉ ĎALŠIE PRIHLÁSENIE
+Iba kľúč a 6 číslic z mobilu, PIN už nie.
 
 Kľúč nikomu nedávajte. Keď ho stratíte, ihneď volajte správcu. Po uložení súboru tento mail zmažte aj z koša.
 
 Správca: {kontakt}
 """, """Hello {meno},
 
-your login key is attached: {subor}. It is the same key in two forms, .ppk for PuTTY and WinSCP, the other one for Linux, Mac and other programs. It is locked with your PIN. The PIN is not in this mail: you got the first half by mail, the administrator tells you the second one.
+your login key is attached: {subor}. It is the same key in two forms, .ppk for PuTTY and WinSCP, the other one for Linux, Mac and other programs.
 
-First wait for the call of the administrator, the file does not open without the second half of the PIN.
+First wait for the call of the administrator, who tells you the second half of the PIN. You got the first one by another mail.
 
 WINDOWS (PuTTY 0.75 or newer, WinSCP)
 1. Save the .ppk file to your computer.
@@ -158,19 +152,13 @@ LINUX AND MAC
 
 ssh -l {login} IP
 
-WHAT TO TYPE WHERE
-- "Enter passphrase" or "Passphrase for key": the whole PIN, 16 characters together. Not the code from the phone.
-- "Code from the phone": 6 digits from the phone. The server asks for it only after the PIN.
+THE FIRST LOGIN (with PuTTY or ssh, not WinSCP)
+1. The server asks for the whole PIN, 16 characters together. Only once, you never need it again.
+2. It shows a QR code, scan it with the phone and type the 6 digits.
+3. The server disconnects you and you log in once more.
 
-At the first login the server shows you a QR code. Scan it with the phone, the server disconnects you and you log in once more, now also with a code from the phone. The first time it must be PuTTY or ssh, not WinSCP.
-
-WHEN YOU DO NOT WANT TO TYPE THE PIN ANY MORE
-After the first login you can remove it from the file, then the key and the code from the phone are enough:
-- Linux and Mac: run this command, enter the PIN and then only press Enter twice:
-
-ssh-keygen -p -f ~/.ssh/id_ed25519_{login}
-
-- Windows: PuTTYgen, Load, enter the PIN, clear both fields Key passphrase, Save private key
+EVERY OTHER LOGIN
+Only the key and 6 digits from the phone, no PIN.
 
 Do not give the key to anybody. If you lose it, call the administrator at once. After saving the file delete this mail, also from the trash.
 
@@ -279,28 +267,32 @@ def wipe_pin(person):
 
 @sensitive_variables("first", "second")
 def send_pin(person, keep=False):
-    """A new PIN and a new key locked with it; the first half goes by mail. Without a sent mail nothing changes.
-    keep = the key stays (her own one, or a lost phone): the PIN is only for the server."""
+    """A new PIN for one use (the server asks for it once, before the QR code) and a new key; the first half goes by mail. Without a sent mail
+    nothing changes. keep = the key stays: her own one, a lost phone, another server."""
     from netbox_user_pin import crypto
 
-    if not keyfiles.bcrypt_ready():
-        raise MailError(t("Na NetBox serveri chýba knižnica bcrypt, spusti celý inštalačný príkaz pluginu.", "The library bcrypt is missing on the NetBox server, run the whole install command of the plugin."))
     keep = bool(keep and person.pub_key)
     first, second = ("".join(secrets.choice(ALPHABET) for _ in range(HALF)) for _ in range(2))
-    pub, ppk, openssh = ("", "", "") if keep else keyfiles.new_key(person.key_name, first + second)
+    pub, ppk, openssh = ("", "", "") if keep else keyfiles.new_key(person.key_name)
     mailer.send(person.email, t(f"Prístup na server, účet {person.login}: prvá polovica PIN-u", f"Access to a server, account {person.login}: the first half of the PIN"), fill(Settings.load().pin_text or pin_text(), person, pin=first) + (t(
-        "\nSúbor s kľúčom ostáva ten istý a otvárate ho ako doteraz. Tento PIN si vypýta iba server, keď si na ňom budete nastavovať kód z mobilu.\n",
-        "\nThe file with the key stays the same and you open it as before. Only the server asks for this PIN when you set up the code from the phone.\n") if keep else ""))
+        "\nSúbor s kľúčom ostáva ten istý ako doteraz.\n",
+        "\nThe file with the key stays the same as before.\n") if keep else ""))
     person.pin_digest, person.pin_second = crypto.keyed_digest(first, _purpose(person)), crypto.encrypt(second, AAD)
     person.pin_sent, person.pin_tries, person.pin_told = timezone.now(), 0, None
     if keep:
-        person.file_ppk = person.file_openssh = ""  # locked with the old PIN, which nobody knows any more
         person.save()
         return
     person.pub_key, person.own_key, person.key_sent = pub, False, None
     person.file_ppk, person.file_openssh = crypto.encrypt(ppk, AAD), crypto.encrypt(openssh, AAD)
     person.save()
     KeyOwner.objects.update_or_create(fp=person.fp, defaults={"person": person, "service": False, "mailed": True})
+
+
+def one_pin(person):
+    """Every setup of a code needs a PIN: a new one goes out, unless one that nobody has used yet is on the way (another server at the same time)."""
+    if not (person.pin_valid and person.pin_second and not person.pin_told):
+        send_pin(person, keep=True)
+        audit.log("person_new_pin", None, None, person.login)
 
 
 def forget_key(person):
@@ -424,7 +416,7 @@ def tell_admins(request, subject, body, extra=()):
 def cleanup():
     """Once a day (jobs.py): what is not needed any more leaves the database."""
     now = timezone.now()
-    Person.objects.filter(pin_told__lt=now - SHOWN).exclude(pin_digest="").update(pin_digest="", pin_second="")
+    Person.objects.filter(pin_told__lt=now - SHOWN).exclude(pin_digest="", file_ppk="").update(pin_digest="", pin_second="", file_ppk="", file_openssh="")
     Person.objects.filter(pin_sent__lt=now - timedelta(days=Person.PIN_DAYS)).exclude(pin_digest="", file_ppk="").update(
         pin_digest="", pin_second="", file_ppk="", file_openssh="")
     return Person.objects.filter(ended__lt=now - timedelta(days=Settings.load().keep_days)).delete()[0]
