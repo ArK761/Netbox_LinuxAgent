@@ -946,7 +946,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.16", "5b9febbc79e5f20c7e1f8f9205e4e3eee9a0c0f95c7cc8a7889c42d96a3518fa"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.17", "6fc3aae456777fcc7dd897bfd0acc1da54f16541ee52d6a174e59158075a6da1"))
 
 
 if __name__ == "__main__":

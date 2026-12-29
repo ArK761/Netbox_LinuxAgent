@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.16"
+VERSION = "0.9.17"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1541,20 +1541,24 @@ PAM_BEGIN, PAM_END = "# netbox-linux-agent: begin (code from the phone)\n", "# n
 LOGIN_NAME = r"^[a-z_][a-z0-9_.-]{0,31}\Z"
 LOGIN_TRIES, LOGIN_BLOCK = 5, 900
 WORDS = {  # what the person reads in the window, without diacritics
-    "sk": {"hello": "Prve prihlasenie na server %s, ucet %s", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
+    "sk": {"hello": "Prve prihlasenie na server %s, ucet %s\nTeraz si nastavite kod z mobilu. Potom vas server odpoji a prihlasite sa este raz.", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
            "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov, pri pisani ho nevidno): ",
            "badpin": "Nespravny PIN.", "scan": "Naskenujte v mobile v aplikacii Google alebo Microsoft Authenticator:",
            "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "6 cislic z mobilu, riadok %s: ",
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
-           "done": "Hotovo. Prihlaste sa znova: kluc a potom kod z mobilu.", "ask": "Kod z mobilu - %s: ",
+           "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
+                   "  1. ten isty prikaz alebo PuTTY\n  2. passphrase = heslo ku klucu (cely PIN), este NIE kod z mobilu\n  3. az potom kod z mobilu, riadok %s", "enter": "Stlacte Enter a server vas odpoji: ",
+            "ask": "Kod z mobilu - %s: ",
            "wrong": "Nespravny kod. Pockajte na dalsi. Nemate mobil? Volajte spravcu.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
            "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
-    "en": {"hello": "First login to the server %s, account %s", "closed": "The setup is not allowed or it has expired. Call the administrator.",
+    "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
            "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters, not shown): ",
            "badpin": "Wrong PIN.", "scan": "Scan it with Google or Microsoft Authenticator on your phone:",
            "typed": "If it cannot be scanned, type this key into the application: %s", "code": "6 digits from the phone, row %s: ",
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
-           "done": "Done. Log in again: the key and then the code from the phone.", "ask": "Code from the phone - %s: ",
+           "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
+                   "  1. the same command or PuTTY\n  2. passphrase = the password of the key (the whole PIN), NOT the code yet\n  3. only then the code from the phone, row %s", "enter": "Press Enter and the server disconnects you: ",
+            "ask": "Code from the phone - %s: ",
            "wrong": "Wrong code. Wait for the next one. No phone? Call the administrator.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
            "failed": "It could not be saved. Call the administrator."}}
 
@@ -2001,12 +2005,18 @@ def login_window():
 
 def login_finish(name, w):
     """Out of the window: from the next login on the key and the code are asked."""
-    shell = login_state()["users"][name].get("shell") or "/bin/bash"
+    st = login_state()
+    shell = st["users"][name].get("shell") or "/bin/bash"
     if run(["usermod", "-s", shell, name])[0] or not in_group(name, SETUP_GROUP, False) or login_good(name):
         in_group(name, SETUP_GROUP, True)
         print(w["failed"])
         return 1
-    print("\n" + w["done"] + "\n")
+    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % st.get("cover", ""), "=" * 66))
+    signal.alarm(120)  # everything is saved already, this is only the time to read it: PuTTY closes its window at once
+    try:
+        input(w["enter"])
+    except (EOFError, OSError):
+        pass
     return 0
 
 

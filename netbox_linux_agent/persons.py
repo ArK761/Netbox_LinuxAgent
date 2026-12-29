@@ -121,7 +121,11 @@ LINUX A MAC
 
 ssh -l {login} IP
 
-Pri prvom prihlásení vám server ukáže QR kód. Naskenujete ho v mobile a prihlásite sa znova, už s kódom z mobilu. Prvýkrát to musí byť cez PuTTY alebo ssh, nie cez WinSCP.
+ČO KDE NAPÍSAŤ PRI PRIHLÁSENÍ
+- "Enter passphrase" alebo "Passphrase for key": celý PIN, 16 znakov spolu. Nie kód z mobilu.
+- "Kod z mobilu": 6 číslic z mobilu. Server sa naň opýta až po PIN-e.
+
+Pri prvom prihlásení vám server ukáže QR kód. Naskenujete ho v mobile, server vás odpojí a prihlásite sa ešte raz, už aj s kódom z mobilu. Prvýkrát to musí byť cez PuTTY alebo ssh, nie cez WinSCP.
 
 Po prvom prihlásení je na vás, či PIN na súbore necháte. Zmeníte alebo odstránite ho takto:
 - PuTTYgen: Load, zadať PIN, zmeniť alebo vymazať Key passphrase, Save private key
@@ -150,7 +154,11 @@ LINUX AND MAC
 
 ssh -l {login} IP
 
-At the first login the server shows you a QR code. Scan it with the phone and log in again, now with a code from the phone. The first time it must be PuTTY or ssh, not WinSCP.
+WHAT TO TYPE WHERE
+- "Enter passphrase" or "Passphrase for key": the whole PIN, 16 characters together. Not the code from the phone.
+- "Code from the phone": 6 digits from the phone. The server asks for it only after the PIN.
+
+At the first login the server shows you a QR code. Scan it with the phone, the server disconnects you and you log in once more, now also with a code from the phone. The first time it must be PuTTY or ssh, not WinSCP.
 
 After the first login it is up to you whether you keep the PIN on the file. To change or remove it:
 - PuTTYgen: Load, enter the PIN, change or clear Key passphrase, Save private key

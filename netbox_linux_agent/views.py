@@ -1257,7 +1257,7 @@ class PersonView(AccountBase):
                 self.end(request, x)
         elif do == "reopen":
             tell(request, t(f"Osoba je znova otvorená: {p}", f"Person opened again: {p}"))
-        return redirect(p.get_absolute_url())
+        return redirect(p.get_absolute_url() + "#la-top")  # without it the browser keeps #la-call and stays below the result
 
     @staticmethod
     def new_key(request, p):

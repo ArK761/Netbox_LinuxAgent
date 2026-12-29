@@ -1,7 +1,7 @@
-# 0.9.16
+# 0.9.17
 
-- **Účet, ktorý ešte nikto nepoužil, sa zmaže hneď a bez zálohy**, stačí PIN a kód z mobilu. Agent si predtým overí, že v ňom nič nie je, inak nezmaže nič a ponúkne sa zmazanie so zálohou
-- **Mail o zmazaní účtu, o obnovení a o zmazaní zálohy príde vždy aj tomu, kto to spravil.** Ostatní iba podľa Linux Agent → Mail
-- **Mail príde aj človeku, ktorému sa zmazal alebo zablokoval účet alebo pozastavil kľúč.** Názov servera v ňom nie je, iba krycie meno. Vypne sa v Linux Agent → Mail, políčko **Poslať mail aj používateľovi**
+- Po overení prvej polovice PIN-u sa stránka **vráti hore**, kde sa ukáže druhá polovica. Doteraz ostala dole pri telefonáte
+- Po nastavení kódu z mobilu server **jasne napíše, že sa treba prihlásiť ešte raz a ako**, a odpojí až po stlačení Enter. Hneď na začiatku povie, čo bude nasledovať
+- V maile s kľúčom je napísané, **kam patrí PIN a kam kód z mobilu**
 
-Treba aktualizovať aj agenta na 0.9.16. Databáza sa mení, najprv si ju zálohuj.
+Treba aktualizovať aj agenta na 0.9.17. Databáza sa od 0.9.16 nemení, pri prechode zo staršej verzie si ju najprv zálohuj.
