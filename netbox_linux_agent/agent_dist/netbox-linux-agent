@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.17"
+VERSION = "0.9.19"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -975,6 +975,15 @@ def last_admin(u, people):
         and (x["password"] == "set" or any(not k["paused"] for k in x["keys"]) or not x["local"]) for x in people)
 
 
+def root_way_in(people):
+    """Root gets in over SSH with a key now, so a deleted last administrator does not close the server."""
+    root = next((x for x in people if x["uid"] == 0 and x["name"] == "root"), None)
+    if not root or not root["login"] or root["disabled"] or all(k["paused"] for k in root["keys"]):
+        return False
+    conf = sshd_config()
+    return conf.get("permitrootlogin") in ("yes", "prohibit-password") and conf.get("pubkeyauthentication", "yes") == "yes"
+
+
 def lock_user(u, people, unused=False):
     """Password off and the account expired, so SSH keys do not work either. Nothing is deleted."""
     if last_admin(u, people) and not unused:
@@ -1012,7 +1021,7 @@ def deletable(params):
     u = next((x for x in people if x["name"] == name), None)
     if u is None or not u["uid"] or not u["human"] or not u["local"]:
         raise ValueError("unknown, system or domain account, nothing done")
-    if last_admin(u, people) and (u.get("code") or {}).get("state") not in ("setup", "open"):  # nobody has finished the first login: no way in is lost
+    if last_admin(u, people) and (u.get("code") or {}).get("state") not in ("setup", "open") and not root_way_in(people):  # nobody has finished the first login: no way in is lost
         raise ValueError("%s is the last administrator of this server, nothing done" % name)
     return u, people, delete_check(name)
 
@@ -1188,8 +1197,10 @@ def kbytes(home, extra):
 def user_check(params):
     """Before an account is deleted: only looks. Lines "kind<tab>text" for NetBox."""
     try:
-        u, _people, entry = deletable(params)
+        u, people, entry = deletable(params)
         rows = account_links(entry) + [("script", x) for x in home_scripts(entry.pw_dir)]
+        if last_admin(u, people):
+            rows.append(("only_admin", "root"))
         size = kbytes(entry.pw_dir, outside_files(rows))
     except (ValueError, OSError, KeyError) as e:
         return "ok", "stop\t%s" % e

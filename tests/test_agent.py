@@ -411,6 +411,20 @@ class DeleteUser(unittest.TestCase):
             os.symlink("/etc/passwd", home + "/link")
             self.assertTrue(nla.only_new(new, entry, []))
 
+    def test_last_administrator(self):
+        """May go only when root gets in with a key right now."""
+        eva = {"name": "eva", "uid": 1001, "human": True, "local": True, "disabled": False, "level": "admin", "login": True, "password": "set", "keys": [], "groups": [], "code": {"state": "ready"}}
+        root = {"name": "root", "uid": 0, "human": True, "local": True, "disabled": False, "level": "root", "login": True, "password": "set", "keys": [{"paused": False}], "groups": []}
+        for change, conf, ok in (({}, {"permitrootlogin": "prohibit-password"}, True), ({}, {"permitrootlogin": "yes"}, True), ({}, {"permitrootlogin": "no"}, False), ({}, {}, False),
+                                 ({}, {"permitrootlogin": "forced-commands-only"}, False), ({}, {"permitrootlogin": "yes", "pubkeyauthentication": "no"}, False),
+                                 ({"keys": []}, {"permitrootlogin": "yes"}, False), ({"keys": [{"paused": True}]}, {"permitrootlogin": "yes"}, False), ({"disabled": True}, {"permitrootlogin": "yes"}, False)):
+            with mock.patch.object(nla, "users", return_value=[{**root, **change}, eva]), mock.patch.object(nla, "sshd_config", return_value=conf), mock.patch.object(nla, "delete_check", return_value="entry"):
+                if ok:
+                    self.assertEqual(nla.deletable({"user": "eva"})[2], "entry")
+                else:
+                    with self.assertRaises(ValueError, msg=(change, conf)):
+                        nla.deletable({"user": "eva"})
+
     def test_comment_is_no_link(self):
         for x, live in (("#xsh; tty* ;%admin;Al0000-2400;plugdev", False), ("  # admin", False), ("admin ALL=(ALL) ALL", True), ("#includedir /home/admin/x", True), ("a # admin", True)):
             self.assertEqual(nla.live_line(x), live, x)
@@ -946,7 +960,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.17", "6fc3aae456777fcc7dd897bfd0acc1da54f16541ee52d6a174e59158075a6da1"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.19", "55b2f99cf7ddef841bd4299a844b24c7b9d119987c1ad13010e445d749cdbc80"))
 
 
 if __name__ == "__main__":

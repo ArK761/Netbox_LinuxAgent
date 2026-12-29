@@ -168,6 +168,7 @@ def links(output):
     "warn": is there something to look at, "size": kB of the backup}."""
     new = "searched\t2" in output.splitlines()  # an agent from 0.9.11: searches more and everything of the account goes into the backup
     kinds = {
+        "only_admin": t("Je to posledný správca servera s vlastným účtom. Po zmazaní sa na server dostaneš iba kľúčom ako", "It is the last administrator with an own account. After the deletion the server opens only with the key of"),
         "tool": t("Jeho skripty a programy inde na serveri. Budú v zálohe, na disku ostanú", "Its scripts and programs elsewhere on the server. They are in the backup and stay on the disk"),
         "file": t("Ostatné súbory inde na serveri, kde je vlastník on alebo jeho skupina. Budú v zálohe, na disku ostanú", "Other files elsewhere on the server owned by it or its group. They are in the backup and stay on the disk") if new else
         t("Jeho súbory mimo domovského priečinka. Ostanú na disku a nie sú v zálohe", "Its files outside the home directory. They stay on the disk and are not in the backup"),
@@ -187,7 +188,8 @@ def links(output):
     for line in output.splitlines():
         kind, _, text = line.partition("\t")
         if kind == "stop":
-            stop.append(text)
+            stop.append(t("Je to posledný správca servera a ako root sa naň kľúčom prihlásiť nedá. Najprv vytvor iný účet, ktorý smie prejsť do roota.",
+                          "It is the last administrator and root cannot log in with a key. First make another account that may become root.") if "is the last administrator" in text else text)
         elif kind == "size" and text.isdecimal():
             size = int(text)
         elif kind == "more":
@@ -195,7 +197,7 @@ def links(output):
             rows.setdefault(what, []).append(t(f"… a ďalších {n}", f"… and {n} more"))
         elif kind in kinds:
             rows.setdefault(kind, []).append(text)
-    searched = [k for k in kinds if k not in ("skipped", "unknown")] if new else ["file", "ref", "process", "cron", "foreign", "member"] if output else []
+    searched = [k for k in kinds if k not in ("skipped", "unknown", "only_admin")] if new else ["file", "ref", "process", "cron", "foreign", "member"] if output else []
     return {"stop": stop, "found": [(title, rows[k]) for k, title in kinds.items() if k in rows], "clear": [re.split(r"\. ", kinds[k])[0] for k in searched if k not in rows],
             "warn": any(k not in INFO for k in rows), "size": size}
 

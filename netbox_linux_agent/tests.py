@@ -1490,6 +1490,8 @@ class Persons(Base):
         old, new = backups.links("size\t1"), backups.links("tool\t/usr/bin/x\ngroup\tsudo\nsize\t1\nsearched\t2")
         self.assertEqual((old["warn"], len(old["clear"]), new["warn"], len(new["found"]), len(new["clear"])), (False, 6, True, 2, 9))
         self.assertFalse(backups.links("group\tsudo\nsearched\t2")["warn"])  # only information
+        self.assertTrue(backups.links("only_admin\troot\nsearched\t2")["warn"])
+        self.assertIn("First make another account", backups.links("stop\teva is the last administrator of this server, nothing done")["stop"][0])
         self.assertContains(r, "Searched, nothing was there")
         self.assertFalse(AccountBackup.objects.exists() or Job.objects.filter(action="user_delete").exists())
         saved = {"path": "/var/backups/x/admin-20260101-000000.tar.gz.enc", "size": 5000, "mac": "a" * 64, "files": [["/home/admin/x.sh", 9, True], ["/home/admin/<i>", 5, False], 7], "total": 12}
