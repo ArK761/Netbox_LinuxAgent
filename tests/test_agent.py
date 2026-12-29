@@ -1,0 +1,934 @@
+"""Agent alone, no NetBox needed:  python3 -m unittest tests.test_agent"""
+import shutil
+import base64
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).parent.parent / "netbox_linux_agent"
+loader = importlib.machinery.SourceFileLoader("nla", str(ROOT / "agent_dist" / "netbox-linux-agent"))
+nla = importlib.util.module_from_spec(importlib.util.spec_from_loader("nla", loader))
+loader.exec_module(nla)
+
+
+def pkg(name, new="2", security=False, arch="amd64"):
+    return {"name": name, "version": "1", "arch": arch, "new": new, "security": security}
+
+
+class Parsers(unittest.TestCase):
+    def test_apt(self):
+        out = ("Listing...\njq/noble-updates,noble-security 1.7.1-4 amd64 [upgradable from: 1.7.1-3]\n"
+               "tzdata/noble-updates 2026a all [upgradable from: 2025b]\n")
+        self.assertEqual(nla.parse_apt_upgradable(out), {("jq", "amd64"): ("1.7.1-4", True), ("tzdata", "all"): ("2026a", False)})
+
+    def test_dpkg_only_installed(self):
+        rows = nla.parse_dpkg("ii \tjq\t1.7\tamd64\tJSON\nrc \told\t1\tamd64\tremoved\nhi \theld\t1\tamd64\tx\n", {"jq"})
+        self.assertEqual([(r["name"], r["manual"]) for r in rows], [("jq", True), ("held", False)])
+
+    def test_dnf(self):
+        out = "\nopenssl.x86_64    1:3.0.7-28.el9   baseos\nbash.x86_64   5.1.8-9.el9  baseos\nObsoleting Packages\nx.noarch 1 y\n"
+        sec = "RLSA-1 Important/Sec. openssl-3.0.7-28.el9.x86_64\n"
+        self.assertEqual(nla.parse_dnf_updates(out, sec),
+                         {("openssl", "x86_64"): ("1:3.0.7-28.el9", True), ("bash", "x86_64"): ("5.1.8-9.el9", False)})
+
+    def test_sudo_levels(self):
+        full = nla.parse_sudo("Matching Defaults\n\nUser a may run the following commands on h:\n    (ALL : ALL) ALL\n    (root) NOPASSWD: /bin/ls\n")
+        self.assertEqual(full, ["(ALL : ALL) ALL", "(root) NOPASSWD: /bin/ls"])
+        self.assertEqual(nla.level_of(1000, [], full), "admin")
+        self.assertEqual(nla.level_of(1000, [], ["(ALL) NOPASSWD: ALL"]), "admin")
+        self.assertEqual(nla.level_of(1000, [], ["(root) /usr/bin/apt"]), "limited")
+        self.assertEqual(nla.level_of(1000, ["docker"], ["(root) /usr/bin/apt"]), "root_group")
+        self.assertEqual(nla.level_of(1000, ["users"], nla.parse_sudo("User b is not allowed to run sudo on h.")), "user")
+        self.assertEqual(nla.level_of(0, [], []), "root")
+
+    def test_versions(self):
+        with tempfile.TemporaryDirectory() as d:
+            nb = pathlib.Path(d, "netbox", "netbox")
+            nb.mkdir(parents=True)
+            (nb / "release.yaml").write_text('version: "4.7.7"\nedition: "Community"\n')
+            self.assertEqual(nla.dir_version(str(nb.parent)), "4.7.7")
+            app = pathlib.Path(d, "app-1.2.3")
+            app.mkdir()
+            self.assertEqual(nla.dir_version(str(app)), "1.2.3")
+
+    def test_ssh_keys_only_the_public_part(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, ".ssh")
+            p.mkdir()
+            (p / "authorized_keys").write_text("# c\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me@pc\nroot:$6$hash:1::\n")
+            key, = nla.ssh_keys(d)
+            self.assertEqual((key["type"], key["comment"]), ("ssh-ed25519", "me@pc"))
+            self.assertEqual(key["line"].split(" ")[0], "ssh-ed25519")  # the public key, NetBox can carry it to another server
+        with tempfile.TemporaryDirectory() as d:  # with options it stays here, they may hold a secret
+            os.mkdir(d + "/.ssh")
+            pathlib.Path(d, ".ssh/authorized_keys").write_text('command="run --token=xyz" ' + key["line"] + "\n")
+            limited, = nla.ssh_keys(d)
+            self.assertTrue(limited["options"])
+            self.assertNotIn("AAAA", str(limited))
+            self.assertNotIn("xyz", str(limited))
+
+
+class Jobs(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("manager", "apt"), ("native_arch", "amd64")):
+            p = mock.patch.object(nla, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_only_known_updates(self):
+        pkgs = [pkg("jq", security=True), pkg("vim"), pkg("bash", new="")]
+        cmd = nla.job_command("update_packages", ["jq", "vim-", "bash", "--purge", "evil"], pkgs)
+        self.assertEqual(cmd[-2:], ["install", "jq"])
+        self.assertIn("--only-upgrade", cmd)
+        self.assertEqual(nla.job_command("update_security", [], pkgs)[-1], "jq")
+        self.assertEqual(nla.job_command("update_packages", ["evil"], pkgs), [])
+        with self.assertRaises(ValueError):
+            nla.job_command("rm", [], pkgs)
+
+    def agent(self, **conf):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k", **conf))
+        a.sent = []
+        a.post = lambda path, data: a.sent.append((path, data)) or {}
+        return a
+
+    def test_key_header(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k1"))
+        a.http = mock.MagicMock()
+        a.http.open.return_value.__enter__.return_value.read.return_value = b"{}"
+        a.post("checkin/", {})
+        self.assertEqual(a.http.open.call_args[0][0].get_header("Authorization"), "Token k1")  # NetBox_UserPIN needs this form
+
+    def test_read_only_and_unknown_action(self):
+        a = self.agent(ALLOW_UPDATES="no")
+        self.assertEqual(a.execute({"id": 1, "action": "update_all"})[0], "failed")
+        self.assertIn("SECURITY", a.execute({"id": 1, "action": "shell"})[1])
+
+    def test_new_token(self):
+        a, saved = self.agent(), []
+        with mock.patch.object(nla, "save_conf", lambda c: saved.append(c["KEY"])), mock.patch.object(nla, "log"):
+            for bad in ("x", 'a"; rm' + "x" * 40, None):
+                a.take_token(bad)
+            self.assertEqual(saved, [])
+            a.take_token("n" * 43)
+            self.assertEqual((a.conf["KEY"], saved), ("n" * 43, ["n" * 43]))
+
+            def refuse(path, data):
+                raise nla.urllib.error.HTTPError("u", 403, "", None, None)
+            a.post = refuse
+            a.take_token("m" * 43)
+            self.assertEqual((a.conf["KEY"], saved[-1]), ("n" * 43, "n" * 43))
+
+    def test_job_runs_once(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log"):
+            a, runs = self.agent(), []
+            a.execute = lambda job: runs.append(job["id"]) or ("ok", "done")
+            for _ in range(2):  # the answer was lost, NetBox offers it again
+                a.handle({"id": 7, "action": "update_all"})
+            self.assertEqual(runs, [7])
+            self.assertEqual(a.sent, [("job/7/", {"status": "ok", "output": "done"})] * 2)
+            pathlib.Path(d, "job.json").write_text(json.dumps({"id": 8}))  # restarted in the middle of job 8
+            a.handle({"id": 8, "action": "update_all"})
+            self.assertEqual((runs, a.sent[-1][1]["status"]), ([7], "failed"))
+
+    def test_self_update(self):
+        with tempfile.TemporaryDirectory() as d:
+            me = pathlib.Path(d, "agent")
+            a = self.agent()
+            good, bad = b"print('9.9.9')\n", b"import sys; sys.exit('broken')\n"
+            sha = lambda x: nla.hashlib.sha256(x).hexdigest()  # noqa: E731
+            with mock.patch.object(nla, "__file__", str(me), create=True):
+                for raw, want, result in ((good, sha(bad), "failed"), (good, None, "failed"), (bad, sha(bad), "failed"), (good, sha(good), "ok")):
+                    me.write_bytes(b"old")
+                    a.download = lambda path, raw=raw: raw
+                    self.assertEqual(a.self_update(want)[0], result)
+                    self.assertEqual(me.read_bytes(), good if result == "ok" else b"old")
+                    self.assertEqual(a.restart, result == "ok")
+            self.assertFalse(pathlib.Path(d, "agent.new").exists())
+        for off in ("ALLOW_UPDATES", "ALLOW_SELF_UPDATE"):
+            self.assertEqual(self.agent(**{off: "no"}).execute({"id": 1, "action": "update_agent", "sha256": "x"})[0], "failed")
+
+    def test_http_refused(self):
+        with self.assertRaises(SystemExit):
+            nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="http://nb.example/api/", KEY="k"))
+
+
+class Users(unittest.TestCase):
+    def test_service_and_domain_accounts(self):
+        U = nla.pwd.struct_passwd
+        local = [U(("root", "x", 0, 0, "", "/root", "/bin/bash")), U(("monitor", "x", 999, 999, "", "/opt/monitor", "/bin/bash")),
+                 U(("www-data", "x", 33, 33, "", "/var/www", "/usr/sbin/nologin")), U(("app", "x", 1014, 5014, "", "/opt/app", "/usr/sbin/nologin")),
+                 U(("poller", "x", 998, 998, "", "/opt/monitor", "/usr/sbin/nologin")), U(("nobody", "x", 65534, 65534, "", "/nonexistent", "/usr/sbin/nologin"))]
+        eva, adam = U(("eva@corp", "*", 70001, 70001, "", "/home/corp/eva", "/bin/bash")), U(("adam@corp", "*", 70002, 70002, "", "/home/x", "/bin/bash"))
+        with mock.patch.object(nla.pwd, "getpwall", return_value=local), mock.patch.object(nla.pwd, "getpwuid", return_value=eva), \
+                mock.patch.object(nla.pwd, "getpwnam", side_effect=lambda n: {"adam@corp": adam}[n]), \
+                mock.patch.object(nla.grp, "getgrall", return_value=[nla.grp.struct_group(("sudo", "x", 27, ["adam@corp", "deleted"]))]), \
+                mock.patch.object(nla.glob, "glob", side_effect=[["/home/corp"], []]), mock.patch.object(nla.os.path, "isdir", return_value=True), \
+                mock.patch.object(nla.os, "stat", return_value=mock.Mock(st_uid=70001)), mock.patch.object(nla, "have", return_value=False), \
+                mock.patch.object(nla, "ssh_keys", return_value=[]), mock.patch.object(nla, "read", return_value=""), \
+                mock.patch.object(nla, "groups_of", return_value=[]), mock.patch.object(nla, "system_accounts", return_value={"www-data", "nobody"}), mock.patch.object(nla, "last_logins", return_value={}):
+            rows = {u["name"]: u["human"] for u in nla.users()}
+        self.assertEqual(rows, {"root": True, "monitor": True, "www-data": False, "app": True, "poller": True, "nobody": False, "eva@corp": True, "adam@corp": True})
+
+    def test_system_accounts(self):
+        files = {"/s.conf": 'u systemd-network - "x"\ng render -\nu! new-one 5\n', "/a.postinst": "adduser --system \\\n  --home /var/lib/snmp Debian-snmp\n",
+                 "/b.postinst": 'MYSQL_USER="mysql"\nuseradd -r $MYSQL_USER\n', "/c.postinst": "echo monitor\n"}
+        with mock.patch.object(nla, "read", side_effect=lambda p, *a: files.get(p, "")), \
+                mock.patch.object(nla.glob, "glob", side_effect=[["/s.conf"], ["/a.postinst", "/b.postinst", "/c.postinst"], []]):
+            names = nla.system_accounts()
+        self.assertLessEqual({"www-data", "systemd-network", "new-one", "Debian-snmp", "mysql"}, names)
+        self.assertFalse({"monitor", "render"} & names)
+
+
+class Held(unittest.TestCase):
+    def test_never_offered(self):
+        def run(cmd, *a):
+            return 0, {"dpkg-query": "hi \tfilebeat\t8.1\tamd64\tx\nii \tjq\t1\tamd64\tx\n", "apt": "filebeat/s-security 8.2 amd64 [upgradable from: 8.1]\n"
+                       "jq/s 2 amd64 [upgradable from: 1]\n", "apt-mark": "apparmor\nfilebeat\n" if "showhold" in cmd else ""}.get(cmd[0], "")
+        with mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "native_arch", return_value="amd64"), \
+                mock.patch.object(nla, "run", run):
+            rows = nla.packages()
+            absent = rows.pop(0)
+            self.assertEqual((absent["name"], absent["version"], absent["held"], absent["new"]), ("apparmor", "", True, ""))
+            held = rows[0]
+            self.assertEqual((held["name"], held["new"], held["security"], held["held_new"]), ("filebeat", "", False, "8.2"))
+            self.assertEqual(rows[1]["new"], "2")
+            self.assertEqual(nla.job_command("update_packages", ["filebeat"], rows), [])
+            self.assertEqual(nla.job_command("update_security", [], rows), [])
+
+
+K1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f eva@pc"
+
+
+class Accounts(unittest.TestCase):
+    def test_keys_file(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = pathlib.Path(home, ".ssh", "authorized_keys")
+            nla.edit_keys(home, add=K1)
+            self.assertEqual((path.read_text(), path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (K1 + "\n", 0o600, 0o700))
+            self.assertIn("already", nla.edit_keys(home, add=K1.replace("eva@pc", "x")))
+            other = '# note\nfrom="10.0.0.1" ' + K1 + "\nssh-rsa broken\nlast line"
+            path.write_text(other)
+            fp = nla.parse_key(K1)["fp"]
+            self.assertRegex(fp, r"^SHA256:[\w+/]{43}$")
+            nla.edit_keys(home, fp=fp)
+            self.assertEqual(path.read_text(), "# note\nssh-rsa broken\nlast line")
+            with self.assertRaises(ValueError):
+                nla.edit_keys(home, fp=fp)
+            target = pathlib.Path(home, "target")
+            target.write_text("keep")
+            os.replace(path, path.with_name("old"))
+            path.symlink_to(target)
+            with self.assertRaises(OSError):  # never through a link
+                nla.edit_keys(home, add=K1)
+            self.assertEqual(target.read_text(), "keep")
+
+    def test_pause(self):
+        with tempfile.TemporaryDirectory() as home:
+            path, fp = pathlib.Path(home, ".ssh", "authorized_keys"), nla.parse_key(K1)["fp"]
+            path.parent.mkdir()
+            text = '# my keys\n# old note ' + K1 + '\nfrom="10.0.0.1",command="a b" ' + K1 + "\n" + K1.replace("HR4f", "HR4e") + "\n"
+            path.write_text(text)
+            self.assertEqual([k["paused"] for k in nla.ssh_keys(home)], [False, False])
+            nla.edit_keys(home, fp=fp, do="pause")
+            self.assertEqual(path.read_text(), text.replace("from=", "# from="))  # only this one line
+            self.assertEqual([k["paused"] for k in nla.ssh_keys(home)], [True, False])
+            for bad in ({"fp": fp, "do": "pause"}, {"add": K1}):  # paused already; adding must not go around the pause
+                with self.assertRaises(ValueError):
+                    nla.edit_keys(home, **bad)
+            nla.edit_keys(home, fp=fp, do="resume")
+            self.assertEqual(path.read_text(), text)
+            nla.edit_keys(home, fp=fp, do="pause")
+            nla.edit_keys(home, fp=fp)  # a paused key can be removed
+            self.assertNotIn("from=", path.read_text())
+
+    def test_only_good_keys(self):
+        self.assertEqual(nla.clean_key(K1), K1)
+        for bad in ("", "x", K1 + "\n" + K1, 'command="id" ' + K1, K1.replace("AAAAC3", "AAAAC4"), K1.replace("ssh-ed25519 ", "ssh-rsa "), "-----BEGIN"):
+            with self.assertRaises(ValueError, msg=bad):
+                nla.clean_key(bad)
+        self.assertEqual(nla.clean_key(K1 + " $(id)"), K1 + "___id_")
+
+    def test_locks(self):
+        def user(name, uid=1000, level="user", **kw):
+            return dict({"name": name, "uid": uid, "level": level, "human": True, "local": True, "login": True, "disabled": False,
+                         "password": "set", "keys": []}, **kw)
+        people = [user("root", 0, "root"), user("eva", 1001, "admin"), user("bob", 1002), user("www-data", 33, human=False), user("ad", local=False)]
+        with mock.patch.object(nla, "users", return_value=people), mock.patch.object(nla, "run", return_value=(0, "")) as r, \
+                mock.patch.object(nla.Agent, "save"), mock.patch.object(nla, "lock_file", return_value={"bob": ["", "locked"]}):
+            for name in ("root", "www-data", "ad", "nobody-knows", "eva", ""):  # eva = the last administrator
+                self.assertEqual(nla.account_job("user_lock", {"user": name})[0], "failed", name)
+            r.assert_not_called()
+            self.assertEqual(nla.account_job("user_lock", {"user": "bob"})[0], "ok")
+            r.assert_called_once_with(["usermod", "-L", "-e", "1", "bob"])
+            people.append(user("adam", 1003, "admin"))
+            self.assertEqual(nla.account_job("user_lock", {"user": "eva"})[0], "ok")
+            r.reset_mock()
+            nla.account_job("user_unlock", {"user": "bob"})
+            r.assert_called_once_with(["usermod", "-e", "", "bob"])  # it had no password before
+
+    def test_forbidden_on_the_server(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k", FORBID_ACCOUNTS="yes"))
+        with mock.patch.object(a, "post"), mock.patch.object(nla, "account_job") as job:
+            for action in nla.ACCOUNT_ACTIONS:
+                self.assertEqual(a.execute({"id": 1, "action": action})[0], "failed")
+            job.assert_not_called()
+
+
+class LoginCode(unittest.TestCase):
+    PAM = "# PAM\n@include common-auth\naccount required pam_nologin.so\n@include common-account\n"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for p in (mock.patch.object(nla, "STATE_DIR", self.dir.name),):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_totp(self):  # RFC 6238
+        secret = base64.b32encode(b"12345678901234567890").decode()
+        self.assertEqual([nla.totp(secret, t // 30) for t in (59, 1111111109, 1234567890, 20000000000)], ["287082", "081804", "005924", "353130"])
+
+    def test_pam(self):
+        new = nla.pam_text(self.PAM, "JAVOR", "sk")
+        self.assertEqual(nla.pam_text(new, "JAVOR", "sk"), new)  # twice is once
+        self.assertEqual(new.replace(new[new.index(nla.PAM_BEGIN):new.index(nla.PAM_END) + len(nla.PAM_END)], ""), self.PAM)
+        rows = new[new.index(nla.PAM_BEGIN):new.index(nla.PAM_END)].splitlines()[1:]
+        self.assertIn("success=%d " % (len(rows) - 1), rows[0])  # everybody else jumps exactly over the block
+        self.assertIn("notingroup nb-ssh", rows[0])
+        self.assertIn("pam_deny.so", rows[4])  # a wrong code falls here, a right one jumps over it
+        self.assertIn("success=2 ", rows[2])
+        self.assertNotIn("grace_period", new)
+        self.assertIn(" grace_period=43200 [", nla.pam_text(self.PAM, "JAVOR", "sk", 12))
+        with self.assertRaises(ValueError):
+            nla.pam_text("auth required pam_unix.so\n", "JAVOR", "sk")
+
+    def test_block(self):
+        def do(what, name="eva"):
+            with mock.patch.dict(os.environ, PAM_USER=name), mock.patch("builtins.print") as p:
+                return nla.login_check(what), p.call_count
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1}, new={"ready": 0}))
+        self.assertEqual((do("gate"), do("gate", "new"), do("gate", "nobody"), do("good")), ((0, 0), (1, 0), (1, 0), (0, 0)))
+        for _ in range(4):
+            do("bad")
+        self.assertEqual((do("gate"), do("good"), do("gate")), ((0, 1), (0, 0), (0, 0)))  # a right one starts from zero
+        for _ in range(5):
+            do("bad")
+        self.assertTrue(nla.login_states()["eva"]["blocked"])
+        self.assertEqual((do("good")[0], do("gate")), (1, (0, 1)))  # a right code does not help now
+        self.assertEqual(os.stat(os.path.join(self.dir.name, "login.json")).st_mode & 0o777, 0o600)
+
+    def test_bad_requests(self):
+        good = {"cover": "JAVOR", "lang": "sk", "login_hours": 12, "root_hours": 4, "user": "eva"}
+        self.assertEqual(nla.login_settings(good), ("JAVOR", "sk", 12, 4))
+        for wrong in ({"cover": "x]\nauth"}, {"lang": "de"}, {"login_hours": "12\n"}, {"login_hours": True}, {"root_hours": 25}, {"root_hours": -1}, {"root_hours": None}, {"user": "../x"}, {"user": "root"}):
+            self.assertEqual(nla.login_on({**good, **wrong}, True, None)[0], "failed", wrong)
+        self.assertEqual(nla.login_set(good, True, None), ("failed", "nobody has a login with a code here, nothing done"))
+        self.assertEqual(nla.login_root({"user": "root", "on": True})[0], "failed")
+        with mock.patch.object(nla, "login_user", return_value={"name": "eva"}):
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": "plain"})[0], "failed")
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": "0" * 32 + "$" + "0" * 64})[0], "failed")  # no code is set up there
+            for on in (True, "yes", None):  # root only with a code
+                self.assertEqual(nla.login_root({"user": "eva", "on": on})[0], "failed")
+            nla.login_state(lambda st: st["users"].update(eva={"ready": 0}))
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": ""})[0], "ok")
+            self.assertEqual(nla.login_states()["eva"]["state"], "open")
+
+
+class DeleteUser(unittest.TestCase):
+    """What may never be deleted with userdel -r."""
+
+    def check(self, home="/home/eva", uid=1001, more=(), mounts="", link=False, owner=1001):
+        import types
+        one = lambda n, u, h: types.SimpleNamespace(pw_name=n, pw_uid=u, pw_dir=h, pw_gid=u)  # noqa: E731
+        eva = one("eva", uid, home)
+        st = types.SimpleNamespace(st_mode=0o120777 if link else 0o040700, st_uid=owner)
+        with mock.patch.object(nla.pwd, "getpwnam", return_value=eva), mock.patch.object(nla.pwd, "getpwall", return_value=[one("root", 0, "/root"), eva] + [one(*x) for x in more]), \
+                mock.patch.object(nla.os.path, "lexists", return_value=True), mock.patch.object(nla.os, "lstat", return_value=st), \
+                mock.patch.object(nla.os.path, "realpath", side_effect=lambda x: "/root" if link else x), mock.patch.object(nla, "read", return_value=mounts):
+            return nla.delete_check("eva")
+
+    def test_home(self):
+        self.assertEqual(self.check().pw_uid, 1001)
+        self.assertTrue(self.check(mounts="1 2 0:1 / /home rw - ext4 a b\n", more=[("evan", 1002, "/home/evan")]))
+        for bad in ({"home": "/"}, {"home": "/root"}, {"home": "/home"}, {"home": "/home/eva/"}, {"home": "/home/eva/../adam"}, {"home": "/srv/eva"}, {"uid": 0}, {"uid": 999},
+                    {"link": True}, {"owner": 0}, {"more": [("twin", 1001, "/home/twin")]}, {"more": [("app", 1002, "/home/eva/app")]},
+                    {"mounts": "1 2 0:1 / /home/eva/data rw - nfs a b\n"}, {"mounts": "1 2 0:1 / /home/eva rw - ext4 a b\n"}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.check(**bad)
+
+    def test_refused_before_anything(self):
+        eva = {"name": "eva", "uid": 1001, "human": True, "local": True, "disabled": False, "level": "user", "keys": [], "groups": []}
+        good = {"user": "eva", "dir": "/var/backups/x", "key": "ab" * 32}
+        with mock.patch.object(nla, "run") as run, mock.patch.object(nla, "lock_user") as lock, mock.patch.object(nla, "delete_check"), mock.patch.object(nla, "have", return_value=True), \
+                mock.patch.object(nla, "program_links", return_value=[("stop", "app.service")]):
+            for u in ({}, {"uid": 0}, {"human": False}, {"local": False}, {"level": "admin"}):
+                with mock.patch.object(nla, "users", return_value=[{**eva, **u}]):
+                    self.assertEqual(nla.delete_user(good, True, print)[::2], ("failed", None))
+            for bad in ({"key": ""}, {"key": "x" * 64}, {"user": "root"}):
+                with mock.patch.object(nla, "users", return_value=[eva]):
+                    self.assertEqual(nla.delete_user({**good, **bad}, True, print)[0], "failed")
+            run.assert_not_called()
+            lock.assert_not_called()
+
+    def test_no_backup_no_delete(self):
+        """When the backup fails, userdel does not run and the account is unlocked again."""
+        import types
+        eva = {"name": "eva", "uid": 1001, "human": True, "local": True, "disabled": False, "level": "user", "keys": [], "groups": []}
+        entry = types.SimpleNamespace(pw_name="eva", pw_uid=1001, pw_gid=1001, pw_dir="/home/eva")
+        with mock.patch.object(nla, "users", return_value=[eva]), mock.patch.object(nla, "delete_check", return_value=entry), mock.patch.object(nla, "have", side_effect=lambda x: x == "openssl"), \
+                mock.patch.object(nla, "account_links", return_value=[]), mock.patch.object(nla, "program_links", return_value=[]), mock.patch.object(nla, "backup_dir"), mock.patch.object(nla, "lock_user", return_value=("ok", "")), \
+                mock.patch.object(nla, "unlock_user") as unlock, mock.patch.object(nla, "run", return_value=(0, "")) as run, mock.patch.object(nla, "backup_make", side_effect=ValueError("disk full")):
+            status, text, saved = nla.delete_user({"user": "eva", "dir": "/var/backups/x", "key": "ab" * 32}, True, print)
+        self.assertEqual((status, saved), ("failed", None))
+        self.assertIn("disk full", text)
+        unlock.assert_called_once_with("eva")
+        self.assertFalse([c for c in run.call_args_list if c[0][0][0] == "userdel"])
+
+    def test_comment_is_no_link(self):
+        for x, live in (("#xsh; tty* ;%admin;Al0000-2400;plugdev", False), ("  # admin", False), ("admin ALL=(ALL) ALL", True), ("#includedir /home/admin/x", True), ("a # admin", True)):
+            self.assertEqual(nla.live_line(x), live, x)
+
+    def test_backup_paths(self):
+        for bad in ("", None, "x", "/", "/tmp/a", "/home/eva", "/etc/x", "/var/../root", "/var/x y", "/var/x/", "/var/x\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                nla.backup_dir(bad)
+        for bad in (None, "/etc/passwd", "/var/backups/eva.tar.gz.enc", "/var/backups/eva-20260101-000000.tar.gz.enc\n", "/tmp/eva-20260101-000000.tar.gz.enc"):
+            with self.assertRaises(ValueError, msg=bad):
+                nla.backup_file({"path": bad, "key": "ab" * 32, "mac": ""}, False)
+
+
+class Safety(unittest.TestCase):
+    """Owner's rule: the agent deletes no directories and no system files, NetBox cannot make it run a shell."""
+
+    def test_no_dangerous_delete(self):
+        agent = (ROOT / "agent_dist" / "netbox-linux-agent").read_text()
+        for bad in ("rmtree", "removedirs", "rmdir", "os.remove", "os.system", "shell=True", '"rm"', "rm -", "autoremove", "purge"):
+            self.assertNotIn(bad, agent)
+        self.assertEqual(re.findall(r"os\.unlink\((.*?)\)", agent), ["path", "secret", "path", "new"])  # only its own: a backup not finished, the secret of a deleted account, a backup deleted in NetBox, an unused .new file
+        self.assertEqual(re.findall(r"userdel.*", agent.split("def delete_user", 1)[1].split("\ndef ", 1)[0].split('"""', 2)[2])[0], 'userdel", "-r", name], 1800)[0]')
+        self.assertEqual(agent.count('"userdel"'), 1)
+        sh = (ROOT.parent / "agent" / "install.sh").read_text()
+        rms = re.findall(r"^\s*(rm .*)$", sh, re.M)
+        self.assertEqual(rms, ["rm -f /usr/local/sbin/netbox-linux-agent /usr/local/sbin/netbox-linux-agent.old "
+                               "/etc/systemd/system/netbox-linux-agent.service"])
+        self.assertNotRegex(sh, r"rm\s+-\w*r|find .*-delete")
+
+    def test_apt_never_removes_packages(self):
+        with mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "native_arch", return_value="amd64"):
+            for action in ("update_all", "update_security", "update_packages"):
+                self.assertIn("--no-remove", nla.job_command(action, ["jq"], [pkg("jq", security=True)]))
+
+    def test_dist_upgrade_removes_only_approved(self):
+        sim = "Remv old [1]\nInst jq [1] (2 Debian [amd64])\nInst linux-image-9 (9 Debian [amd64])\nConf jq (2 Debian [amd64])\n"
+        with mock.patch.object(nla, "run", return_value=(0, sim)) as r:
+            plan, text = nla.dist_plan()
+        self.assertIn("-s", r.call_args[0][0])
+        self.assertEqual(plan, ["old"])
+        self.assertIn("INSTALLING (1): linux-image-9", text)
+        self.assertIsNone(nla.dist_command(plan, []))
+        self.assertIsNone(nla.dist_command(["old", "dhcp"], ["old"]))
+        self.assertNotIn("--no-remove", nla.dist_command(plan, ["old"]))
+        self.assertIn("--no-remove", nla.dist_command([], ["old"]))
+
+    def test_reboot_only_when_needed(self):
+        with mock.patch.object(nla, "run", return_value=(0, "")) as r, mock.patch.object(nla, "apt_busy", return_value=False):
+            with mock.patch.object(nla, "reboot_required", return_value=False):
+                self.assertEqual(nla.may_reboot()[0], "failed")
+            with mock.patch.object(nla, "reboot_required", return_value=True):
+                self.assertEqual(nla.may_reboot()[0], "rebooting")
+            r.assert_not_called()
+
+    def test_reboot_job_ends_after_the_boot(self):
+        self.assertRegex(nla.boot_id(), r"^[0-9a-f-]{36}:\d+$")
+        a, job = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k")), {"id": 9, "action": "reboot"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log"), \
+                mock.patch.object(a, "post") as post, mock.patch.object(nla, "boot_id", return_value="one") as boot, \
+                mock.patch.object(nla, "run", return_value=(0, "")) as r, \
+                mock.patch.object(a, "execute", return_value=("rebooting", "x")) as ex:
+            last = lambda: post.call_args[0][1]["status"]  # noqa: E731
+            for _ in range(2):  # before the reboot, also when the agent restarts
+                self.assertEqual((a.handle(job), last()), (10, "running"))
+            boot.return_value = "two"
+            a.handle(job)
+            self.assertEqual((last(), ex.call_count), ("ok", 1))
+            r.assert_called_once_with(["systemctl", "reboot"])
+            boot.return_value = "one"
+            with mock.patch.object(nla.time, "time", return_value=nla.time.time() + 700):
+                a.handle(job)
+            self.assertEqual(last(), "failed")
+
+    @unittest.skipUnless(nla.have("dpkg"), "needs dpkg")
+    def test_newer_kernel(self):
+        a, b = "6.12.121+deb13-amd64", "6.12.122+deb13-amd64"
+        self.assertTrue(nla.newer_kernel(a, [a, b]))
+        self.assertFalse(nla.newer_kernel(b, [a, b]))  # rebooted, also by hand
+        self.assertFalse(nla.newer_kernel(a, [a, "6.12.122+deb13-cloud-amd64"]))
+        self.assertTrue(nla.newer_kernel("6.8.0-9-generic", ["6.8.0-9-generic", "6.8.0-50-generic"]))
+        self.assertFalse(nla.newer_kernel(a, []))
+
+
+def rec(tag, text, uid="0", exe="", t=1000, **kw):
+    return dict({"SYSLOG_IDENTIFIER": tag, "MESSAGE": text, "_UID": uid, "_EXE": exe, "_PID": "50", "__REALTIME_TIMESTAMP": str(t * 1000000)}, **kw)
+
+
+class Events(unittest.TestCase):
+    """The texts are from Debian 12, 13 and Ubuntu 24.04."""
+    SUDO = "   jozko : TTY=pts/0 ; PWD=/home/jozko ; USER=%s ; COMMAND=%s"
+
+    def one(self, *a, **kw):
+        res = nla.parse_events([rec(*a, **kw)])
+        return res[0] if res else None
+
+    def test_logins(self):
+        e = nla.parse_events([
+            rec("sshd-session", "Accepted publickey for jozko from 192.0.2.1 port 5 ssh2: ED25519 SHA256:abc/+x"),
+            rec("sshd-session", "pam_unix(sshd:session): session closed for user jozko", t=1001),
+            rec("sshd", "Connection closed by invalid user admin 192.0.2.7 port 4 [preauth]", t=1002),
+            rec("sshd", "Connection closed by authenticating user root 192.0.2.7 port 4 [preauth]", t=1003)])
+        self.assertEqual([(x["kind"], x["user"], x["ip"]) for x in e], [("login", "jozko", "192.0.2.1"), ("logout", "jozko", "192.0.2.1"), ("login_failed", "", "192.0.2.7")])
+        self.assertEqual((e[0]["fp"], e[2]["n"], e[2]["text"]), ("SHA256:abc/+x", 2, "admin, root"))
+
+    def test_forged_records(self):
+        """logger -t sudo: everybody can write such a text, journald adds who really wrote it."""
+        self.assertIsNone(self.one("sudo", self.SUDO % ("root", "/bin/x"), uid="1000"))
+        self.assertIsNone(self.one("sudo", self.SUDO % ("root", "/bin/x"), uid="1000", exe="/home/jozko/sudo"))
+        self.assertIsNone(self.one("sshd", "Accepted publickey for root from 6.6.6.6 port 1 ssh2: ED25519 SHA256:F", uid="1000", exe="/usr/sbin/sshd"))
+        self.assertIsNone(nla.parse_events([rec("systemd", "x", uid="1000", UNIT="p.service", MESSAGE_ID=nla.STARTED)], {"p.service": "firmax"}) or None)
+
+    def test_sudo(self):
+        exe = {"uid": "1000", "exe": "/usr/bin/sudo"}
+        for cmd, kind, text in (("/bin/bash", "switch", ""), ("/bin/bash --login", "switch", ""), ("/usr/bin/su - firmax", "switch", ""),
+                                ("/bin/bash --login -c 'systemctl restart x'", "sudo", "systemctl restart x"), ("/usr/bin/systemctl restart x", "sudo", "systemctl restart x")):
+            e = self.one("sudo", self.SUDO % ("firmax", cmd), **exe)
+            self.assertEqual((e["kind"], e["text"], e["target"], e["user"]), (kind, text, "firmax", "jozko"), cmd)
+        e = self.one("sudo", "fero : user NOT in sudoers ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id", **exe)
+        self.assertEqual((e["kind"], e["user"]), ("sudo_failed", "fero"))
+        self.assertEqual(self.one("su", "FAILED SU (to firmax) jozko on none", uid="1000", exe="/usr/bin/su")["kind"], "switch_failed")
+
+    def test_no_secrets(self):
+        for cmd in ("/usr/bin/mysql -uroot -pHESLO", "/bin/sh -c 'echo HESLO'", "/usr/bin/curl -u a:HESLO x", "/usr/sbin/useradd -p HESLO x", "/usr/sbin/usermod --password HESLO x",
+                    "/usr/bin/apt install https://u:HESLO@x/a", "/usr/bin/systemctl set-environment DB_PASSWORD=HESLO", "/usr/bin/env HESLO", "/bin/bash --login -c 'TOKEN=HESLO x'", "/bin/bash --login -c 'mysql -pHESLO'"):
+            self.assertNotIn("HESLO", json.dumps(self.one("sudo", self.SUDO % ("root", cmd))), cmd)
+        self.assertEqual(nla.cron_line("*/5 * * * * firmax /opt/p/run.sh --password HESLO", "firmax"), ("*/5 * * * *", "/opt/p/run.sh …"))
+        self.assertIsNone(nla.cron_line("*/5 * * * * root /x", "firmax"))
+        self.assertEqual(nla.cron_line("@daily TOKEN=HESLO /x", False)[1].count("HESLO"), 0)
+
+    def test_restart_has_a_name(self):
+        unit = {"_PID": "1", "UNIT": "p.service"}
+        rows = [rec("sudo", self.SUDO % ("root", "/usr/bin/systemctl restart p"), uid="1000", exe="/usr/bin/sudo"),
+                rec("systemd", "", MESSAGE_ID=nla.STOPPED, JOB_TYPE="restart", **unit), rec("systemd", "", MESSAGE_ID=nla.STARTED, t=1001, **unit),
+                rec("systemd", "", MESSAGE_ID=nla.STOPPED, JOB_TYPE="stop", t=5000, **unit), rec("systemd", "", MESSAGE_ID=nla.STARTED, _PID="1", UNIT="other.service")]
+        e = nla.parse_events(rows, {"p.service": "firmax"})
+        self.assertEqual([(x["kind"], x["user"], x["target"]) for x in e[1:]], [("service_restart", "jozko", "firmax"), ("service_stop", "", "firmax")])
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.php", "logs/x", "b.log", "sub/c"):
+                pathlib.Path(d, name).parent.mkdir(exist_ok=True)
+                pathlib.Path(d, name).write_text("1")
+            os.symlink("/etc", d + "/link")
+            old = nla.scan_dir(d)
+            self.assertEqual(sorted(old), ["a.php", "sub/c"])
+            pathlib.Path(d, "a.php").write_text("22")
+            pathlib.Path(d, "n").write_text("1")
+            os.rename(d + "/sub/c", d + "/z.log")
+            e = nla.file_events(old, nla.scan_dir(d), d, "firmax")
+            self.assertEqual([(x["kind"], x["text"]) for x in e], [("file", d + "/a.php"), ("file_new", d + "/n"), ("file_gone", d + "/sub/c")])
+            self.assertEqual(len(nla.file_events({}, {str(i): "1 1" for i in range(99)}, d, "x")), 1)
+        self.assertEqual([nla.good_dir(x) for x in ("/etc", "/", "/proc/1", "relative", "/nic", "", None)], [""] * 7)
+
+    def test_place_moves_only_after_netbox_has_it(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k"))
+        row = rec("sshd", "Accepted password for jozko from 192.0.2.1 port 5 ssh2")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "read_journal", return_value=([row], "C1")) as journal, \
+                mock.patch.object(a, "post", side_effect=OSError) as post:
+            self.assertRaises(OSError, a.send_events, {"accounts": [], "dirs": {}})
+            self.assertFalse(os.listdir(d))
+            post.side_effect = None
+            a.send_events({"accounts": [], "dirs": {}})
+            self.assertEqual(json.loads(pathlib.Path(d, "events.json").read_text())["cursor"], "C1")
+            a.send_events({"accounts": [], "dirs": {}})
+            self.assertEqual(journal.call_count, 2)  # at most once a minute
+
+
+class Stamp(unittest.TestCase):
+    def test_kept_and_sent(self):
+        agent = nla.Agent.__new__(nla.Agent)
+        agent.conf, sent = dict(nla.DEFAULTS), []
+
+        def post(path, data):
+            sent.append(data["stamp"])
+            return {"stamp": {"n": data["stamp"].get("n", 0) + 1, "t": "x"}}
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log"), mock.patch.object(agent, "post", post):
+            agent.checkin()
+            agent.checkin()
+            with mock.patch.object(agent, "save", side_effect=OSError("full")):
+                agent.checkin()  # goes on without it
+            pathlib.Path(d, "stamp.json").write_text("{broken")
+            agent.checkin()
+        self.assertEqual(sent, [{}, {"n": 1, "t": "x"}, {"n": 2, "t": "x"}, {}])
+
+
+class PackagesChanged(unittest.TestCase):
+    def test_sent_at_once(self):
+        agent = nla.Agent.__new__(nla.Agent)
+        agent.conf, agent.fresh, sent = {}, True, []
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "status")
+
+            def write(age):
+                with open(db, "a") as f:
+                    f.write("x")
+                os.utime(db, (time.time() - age,) * 2)
+
+            def contact(answer=None):
+                sent.clear()
+                with mock.patch.object(nla, "PACKAGE_DB", (db, d + "/none")), mock.patch.object(nla, "inventory", lambda force: {"packages": []}), \
+                        mock.patch.object(nla, "log"), mock.patch.object(agent, "checkin", lambda: answer or {}), \
+                        mock.patch.object(agent, "post", lambda path, data: sent.append(path)):
+                    agent.contact()
+                return len(sent)
+
+            write(500)
+            self.assertEqual([contact(), contact()], [1, 0])  # after the start, then nothing new
+            write(2)
+            self.assertEqual(contact(), 0)  # still being written
+            write(60)
+            self.assertEqual([contact(), contact()], [1, 0])
+            self.assertEqual(contact({"inventory": True}), 1)  # the whole list once an hour stays
+
+
+class Kernel(unittest.TestCase):
+    def missing(self, running, images, extra=(), depends="", version="24.04"):
+        def run(cmd, *a):
+            if cmd[0] == "apt-cache":
+                return 0, "  Depends: linux-image-6.11.0-9-generic\n" if "hwe" in cmd[2] else "  Depends: linux-image-6.8.0-50-generic\n"
+            return 0, "".join("%s\t%s\t%s\n" % (st, x, needs) for st, x, needs in images)
+
+        with mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "run", run), mock.patch.object(nla.os, "uname", return_value=mock.Mock(release=running)), \
+                mock.patch.object(nla, "installed", return_value=dict.fromkeys(extra)), mock.patch.object(nla, "os_release", return_value={"VERSION_ID": version}):
+            return nla.kernel_missing()
+
+    def test_missing(self):
+        for running, want in (("6.12.122+deb13-amd64", "amd64"), ("6.1.0-18-cloud-amd64", "cloud-amd64"), ("6.1.0-18-rt-amd64", "rt-amd64"), ("6.12.9+bpo-arm64", "arm64"), ("6.8.0-1021-aws", "aws"),
+                              ("6.8.0-49-generic", "virtual"), ("6.11.0-8-generic", "virtual-hwe-24.04")):
+            with self.subTest(running):
+                one = ("ii ", "linux-image-" + running, "kmod")
+                self.assertEqual(self.missing(running, [one]), "linux-image-" + want)
+                self.assertEqual(self.missing(running, [one, ("ii ", "linux-image-x", "linux-image-" + running + " (= 1)")]), "")
+                self.assertEqual(self.missing(running, [one, ("rc ", "linux-image-x", "linux-image-" + running)]), "linux-image-" + want)  # removed
+        self.assertEqual(self.missing("6.8.0-49-generic", [("ii ", "linux-image-6.8.0-49-generic", "")], ["linux-modules-extra-6.8.0-49-generic"]), "linux-image-generic")
+
+    def test_kernel_from_elsewhere(self):
+        self.assertEqual(self.missing("6.8.12-4-pve", []), "")
+        self.assertEqual(self.missing("6.18.44-host", [("ii ", "linux-image-6.12.1+deb13-amd64", "")]), "")  # a container
+
+
+class BaseEquipment(unittest.TestCase):
+    WISH = {"packages": ["mc", "curl"], "time": "time.example", "minutes": 5}
+
+    def on(self, d, have=("curl", "chrony", "cron"), removed=("chrony",)):
+        """A server where chrony runs; returns the list of commands that really changed something."""
+        done = []
+        for name, value in (("manager", lambda: "apt"), ("kernel_missing", lambda: ""), ("installed", lambda: {x: {"time-daemon"} if x == "chrony" else set() for x in have}), ("in_repositories", lambda x: x != "typo"),
+                            ("have", lambda x: x == "ntpdate"), ("other_ntpdate", lambda: ""), ("simulate", lambda n, a="install": (True, list(removed) if a == "remove" else [])),
+                            ("TIME_CRON", d + "/time"), ("run", lambda *a, **k: (0, "")), ("run_job_command", lambda cmd, p: (done.append(cmd), (0, "x"))[1])):
+            self.enterContext(mock.patch.object(nla, name, value))
+        return done
+
+    def test_kernel(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla.os, "statvfs") as space:
+            self.on(d)
+            with mock.patch.object(nla, "kernel_missing", return_value="linux-image-amd64"):
+                for free, want in ((300, (["linux-image-amd64"], [])), (100, ([], ["boot_small linux-image-amd64"]))):
+                    space.return_value = mock.Mock(f_bavail=free << 10, f_frsize=1024)
+                    plan = nla.base_plan({"packages": [], "time": "", "minutes": 5})
+                    self.assertEqual((plan["install"], plan["notes"]), want)
+
+    def test_plan_and_apply(self):
+        with tempfile.TemporaryDirectory() as d:
+            done = self.on(d)
+            plan = nla.base_plan({**self.WISH, "packages": ["mc", "curl", "typo"]})
+            self.assertEqual((plan["install"], plan["unknown"], plan["removes"], plan["cron"]), (["mc"], ["typo"], ["chrony"], True))
+            self.assertEqual(done, [])  # a check changes nothing
+            self.assertEqual(nla.base_apply(self.WISH, [], None)[0], "failed")
+            self.assertEqual(done, [])  # chrony was not approved
+            self.assertEqual(nla.base_apply(self.WISH, ["chrony"], None)[0], "ok")
+            self.assertIn("--no-remove", done[0])
+            self.assertEqual(done[1], ["ntpdate", "-q", "-4", "time.example"])  # first the server must answer
+            self.assertEqual(done[2][-2:], ["remove", "chrony"])
+            self.assertIn("*/5 * * * * root ", pathlib.Path(d, "time").read_text())
+            self.assertFalse(nla.base_plan(self.WISH)["cron"])
+
+    def test_daemon_stays(self):
+        with tempfile.TemporaryDirectory() as d:
+            done = self.on(d, removed=("chrony", "important"))
+            self.assertIn("important", nla.base_apply(self.WISH, ["chrony"], None)[1])
+            self.assertFalse([x for x in done if "remove" in x])
+            with mock.patch.object(nla, "run_job_command", side_effect=lambda cmd, p: (done.append(cmd), (int(cmd[0] == "ntpdate"), ""))[1]):
+                os.replace(d + "/time", d + "/old")
+                self.assertIn("does not answer", nla.base_apply(self.WISH, ["chrony"], None)[1])
+            self.assertFalse(os.path.exists(d + "/time"))
+            self.assertFalse([x for x in done if "remove" in x])
+
+    def test_only_checked_values(self):
+        for bad in ({"packages": ["-o"]}, {"packages": ["a;b"]}, {"packages": ["a\n"]}, {"packages": "mc"}, {"time": "x y", "minutes": 5}, {"time": "x\n* * * * * root id", "minutes": 5},
+                    {"time": "x", "minutes": 7}, {"time": "-x", "minutes": 5}, {"time": "x", "minutes": "5"}):
+            self.assertRaises(ValueError, nla.base_plan, bad)
+
+
+class Mirror(unittest.TestCase):
+    TEXT = ("# deb http://old.example/debian trixie main\ndeb [signed-by=/k] http://old.example/debian/ trixie main\ndeb http://old.example/debian-security trixie-security main\n"
+            "deb https://download.docker.com/linux/debian trixie stable\n")
+
+    def on(self, d, now=None, error=""):
+        os.makedirs(d + "/sources.list.d")
+        os.makedirs(d + "/lists")
+        pathlib.Path(d, "sources.list").write_text(self.TEXT)
+        pathlib.Path(d, "sources.list.d", "x.sources").write_text("Types: deb\nURIs: http://old.example/debian\nSuites: trixie\n")
+
+        def release(host, date):
+            pathlib.Path(d, "lists", host + "_debian_dists_trixie_InRelease").write_text("Origin: Debian\nLabel: Debian\nSuite: stable\nDate: %s\n" % date)
+
+        release("old.example", "Sat, 05 Dec 2026 10:00:00 UTC")
+
+        def refresh(force=False):
+            if force and now:
+                release("new.example", now)
+            return error if force else ""
+
+        indexes = "http://old.example/debian/|Debian|Debian\nhttp://old.example/debian-security/|Debian|Debian-Security\nhttps://me:pw@download.docker.com/linux/debian/|Docker|Docker CE\n"
+        for name, value in (("APT_DIR", d), ("APT_LISTS", d + "/lists"), ("STATE_DIR", d), ("manager", lambda: "apt"), ("os_release", lambda: {"ID": "debian"}),
+                            ("refresh_metadata", refresh), ("run", lambda *a, **k: (0, indexes))):
+            self.enterContext(mock.patch.object(nla, name, value))
+        return nla.mirror_plan({"mirrors": {"debian": "http://new.example/debian", "ubuntu": ""}}, [])
+
+    def test_only_the_own_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan = self.on(d, "Fri, 04 Dec 2026 10:00:00 UTC")
+            self.assertEqual(plan, {"from": ["http://old.example/debian"], "to": "http://new.example/debian"})
+            self.assertTrue(nla.set_mirror(plan)[0])
+            self.assertEqual(pathlib.Path(d, "sources.list").read_text(), self.TEXT.replace("] http://old.example/debian/", "] http://new.example/debian"))
+            self.assertIn("URIs: http://new.example/debian\n", pathlib.Path(d, "sources.list.d", "x.sources").read_text())
+            self.assertEqual(pathlib.Path(d, "before-sources.list").read_text(), self.TEXT)
+
+    def test_bad_mirror_is_put_back(self):
+        for now, error, why in (("Tue, 01 Dec 2026 09:00:00 UTC", "", "out of date: stable"), (None, "", "no list"), ("Sat, 05 Dec 2026 10:00:00 UTC", "Err:1 http://new.example", "Err:1")):
+            with self.subTest(why), tempfile.TemporaryDirectory() as d:
+                ok, text = nla.set_mirror(self.on(d, now, error))
+                self.assertFalse(ok)
+                self.assertIn(why, text)
+                self.assertEqual(pathlib.Path(d, "sources.list").read_text(), self.TEXT)
+
+    def test_only_checked_address(self):
+        for bad in ("ftp://x/debian", "http://x/a b", "http://x/debian\n", "http://u:p@x/debian", "file:/x", 5):
+            self.assertRaises(ValueError, nla.mirror_plan, {"mirrors": {"debian": bad}}, [])
+
+
+class OtherSource(unittest.TestCase):
+    KEY = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEAAAA\n=abcd\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    P = {"name": "firma-x", "url": "http://repo.example/deb", "suite": "", "components": "main", "key": KEY, "packages": ["program"], "replace": False}
+
+    def on(self, d, error="", known=True, others=()):
+        self.done = []
+        rows = [("https://deb.debian.org/debian", "Debian", True), *others] + ([(self.P["url"], "Firma", False)] if known else [])
+        for name, value in (("APT_DIR", d), ("manager", lambda: "apt"), ("os_release", lambda: {"ID": "debian", "VERSION_CODENAME": "trixie"}), ("repositories", lambda: rows),
+                            ("refresh_metadata", lambda force=False: error if force else ""), ("installed", lambda: {}), ("in_repositories", lambda x: True), ("simulate", lambda n: (True, [])),
+                            ("run_job_command", lambda cmd, p: (self.done.append(cmd), (0, ""))[1])):
+            self.enterContext(mock.patch.object(nla, name, value))
+        return [pathlib.Path(x) for x in nla.source_files("firma-x")]
+
+    def test_add_and_switch_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            key, src, pin = self.on(d)
+            self.assertEqual(nla.source_set(self.P, None)[::2], ("ok", True))
+            self.assertIn("Suites: trixie\nComponents: main\nSigned-By: %s" % key, src.read_text())
+            self.assertIn('Pin: origin "repo.example"\nPin-Priority: 100', pin.read_text())
+            self.assertIn("--no-remove", self.done[0])
+            self.assertEqual(nla.source_set({**self.P, "replace": True}, None)[0], "ok")
+            self.assertNotIn("Pin", pin.read_text())
+            for _ in range(2):
+                self.assertEqual(nla.source_off({"name": "firma-x"})[2], False)
+            self.assertEqual(src.read_text().count("Enabled: no"), 1)
+
+    def test_bad_source_is_put_back(self):
+        for error, known, others in (("Err:1 http://repo.example/deb", True, ()), ("", False, ()), ("", True, [("http://repo.example/debian", "Firma", False)])):
+            with self.subTest(error, known=known), tempfile.TemporaryDirectory() as d:
+                _key, src, _pin = self.on(d, error, known, others)
+                self.assertEqual(nla.source_set(self.P, None)[::2], ("failed", False))
+                self.assertIn("\nEnabled: no\n", src.read_text())
+                src.write_text("old\n")
+                self.assertEqual(nla.source_set(self.P, None)[::2], ("failed", True))
+                self.assertEqual((src.read_text(), self.done), ("old\n", []))
+
+    def test_only_checked_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.on(d)
+            for bad in ({"name": "../x"}, {"name": "x\n"}, {"url": "http://x/a b"}, {"url": "file:/x"}, {"suite": "a b"}, {"suite": "x\nTrusted: yes"}, {"components": "a\nb"}, {"components": ""},
+                        {"key": "x"}, {"key": self.KEY + "x"}, {"packages": ["-o"]}):
+                self.assertRaises(ValueError, nla.source_set, {**self.P, **bad}, None)
+            self.assertEqual(os.listdir(d), [])
+
+
+class Software(unittest.TestCase):
+    def test_agent_does_not_show_itself(self):
+        names = {"/usr/local/sbin": ["netbox-linux-agent", "netbox-linux-agent.old", "tool"]}
+        with mock.patch.object(nla.os, "listdir", lambda p: names.get(p, [])), mock.patch.object(nla.os.path, "isfile", return_value=True), mock.patch.object(nla.os, "access", return_value=True), \
+                mock.patch.object(nla.os, "stat"), mock.patch.object(nla, "owner_name", return_value="root"), mock.patch.object(nla, "have", return_value=False):
+            self.assertEqual([x["name"] for x in nla.software()], ["tool"])
+
+
+class Notice(unittest.TestCase):
+    def test_frame(self):
+        self.assertEqual((nla.notice_frame(""), nla.notice_frame("\n \n")), ("", ""))
+        rows = re.sub(r"\033\[[0-9;]*m", "", nla.notice_frame("T\x1b\x07\n" + "x" * 200 + "\nc" * 50)).strip("\n").split("\n")
+        self.assertEqual(({len(x) for x in rows}, len(rows)), ({80}, 23))  # fits the smallest terminal
+        self.assertNotIn("\x1b", "".join(rows))
+
+    def test_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            real, there = open, os.path.join(d, "motd")
+
+            def opened(path, *a, **k):
+                return real(os.path.join(d, "new") if "/etc/." in path else there if path == "/etc/motd.d/netbox-linux-agent" else path, *a, **k)
+
+            with mock.patch("builtins.open", opened), mock.patch.object(nla.os, "makedirs"), mock.patch.object(nla.os, "chmod"), \
+                    mock.patch.object(nla.os, "replace", side_effect=lambda a, b: shutil.move(os.path.join(d, "new"), there)) as replace:
+                nla.write_notice("")
+                self.assertFalse(os.path.exists(there))  # nothing wanted, nothing made
+                nla.write_notice("  Server\x1b[2J web1\n\tb")
+                self.assertEqual(pathlib.Path(there).read_text(), nla.notice_frame("  Server[2J web1\nb"))  # no control characters of a terminal
+                nla.write_notice("  Server\x1b[2J web1\n\tb")
+                self.assertEqual(replace.call_count, 1)
+                nla.write_notice("")
+                self.assertEqual(pathlib.Path(there).read_text(), "")
+
+
+class RootSsh(unittest.TestCase):
+    KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"a" * 32).decode() + " me"
+    CONF = {"permitrootlogin": "yes", "pubkeyauthentication": "yes", "authorizedkeysfile": ".ssh/authorized_keys .ssh/authorized_keys2", "authenticationmethods": "any"}
+
+    def go(self, on, before="yes", after="prohibit-password", why="", match="", reload=True, old=""):
+        written = []
+        with mock.patch.object(nla, "sshd_config", side_effect=[{"permitrootlogin": before}, {"permitrootlogin": after}]), mock.patch.object(nla, "read", return_value=old), \
+                mock.patch.object(nla, "root_key_works", return_value=why), mock.patch.object(nla, "match_for_root", return_value=match), mock.patch.object(nla, "reload_sshd", return_value=reload), \
+                mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "write_sshd", written.append):
+            return nla.root_ssh(on)[0], written
+
+    def test_switch(self):
+        on, off = nla.SSHD_ON, nla.SSHD_OFF
+        self.assertEqual(self.go(True), ("ok", [on]))
+        self.assertEqual(self.go(False, "prohibit-password", "yes", old=on), ("ok", [off]))
+        self.assertEqual(self.go(True, after="yes"), ("failed", [on, off]))  # another file wins
+        self.assertEqual(self.go(True, after=None), ("failed", [on, off]))
+        self.assertEqual(self.go(True, reload=False), ("failed", [on, off]))
+        self.assertNotIn("yes", on + off)
+
+    def test_nothing_done(self):
+        for want, args in (("failed", {"why": "no key"}), ("failed", {"match": "x"}), ("ok", {"before": "no"}), ("ok", {"before": "prohibit-password"}), ("failed", {"before": None})):
+            with self.subTest(args):
+                self.assertEqual(self.go(True, **args), (want, []))
+        self.assertEqual((self.go("yes"), self.go(False)), (("failed", []), ("ok", [])))
+
+    def test_key_works(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(nla.os, "stat") as stat:
+            stat.return_value = mock.Mock(st_uid=0, st_mode=0o700)
+            os.mkdir(home + "/.ssh")
+
+            def why(text, **conf):
+                pathlib.Path(home + "/.ssh/authorized_keys").write_text(text)
+                return nla.root_key_works({**self.CONF, **conf}, home)
+
+            self.assertEqual(why("# x\n" + self.KEY + "\n"), "")
+            for bad in ("", "#" + self.KEY, 'command="echo login as ubuntu" ' + self.KEY, "ssh-ed25519 AAAA x"):
+                self.assertIn("no valid key", why(bad))
+            for conf in ({"pubkeyauthentication": "no"}, {"authenticationmethods": "publickey,password"}, {"authorizedkeysfile": "/etc/keys/%u"}):
+                self.assertTrue(why(self.KEY, **conf))
+            stat.return_value = mock.Mock(st_uid=0, st_mode=0o777)
+            self.assertIn("wrong owner", why(self.KEY))
+
+    def test_match(self):
+        for text, found in (("PermitRootLogin yes\n", False), ("Match Address 10.0.0.0/8\n  PermitRootLogin yes\n", True), ("Match User x\nMatch all\nPermitRootLogin yes\n", False)):
+            with mock.patch.object(nla, "read", return_value=text), mock.patch.object(nla.glob, "glob", return_value=[]):
+                self.assertEqual(bool(nla.match_for_root()), found)
+
+
+class RootPassword(unittest.TestCase):
+    GOOD = "$6$" + "a" * 16 + "$" + "b" * 86
+
+    def job(self, new, after):
+        with mock.patch.object(nla.subprocess, "run") as run, mock.patch.object(nla, "read", return_value="daemon:*:1::\nroot:%s:1::\n" % after):
+            return nla.root_password({"hash": new})[0], run
+
+    def test_set(self):
+        status, run = self.job(self.GOOD, self.GOOD)
+        self.assertEqual((status, run.call_args[0][0], run.call_args[1]["input"]), ("ok", ["chpasswd", "-e"], ("root:%s\n" % self.GOOD).encode()))
+        self.assertEqual(self.job(self.GOOD, "$6$old")[0], "failed")  # what the file says, not the exit code
+
+    def test_nothing_done(self):
+        for bad in (None, 5, "", "plain", "!", "*", self.GOOD + "\n", self.GOOD + "\neva:x", "$1$" + self.GOOD[3:], self.GOOD.replace("b", ":", 1)):
+            with self.subTest(bad):
+                status, run = self.job(bad, self.GOOD)
+                self.assertEqual((status, run.called), ("failed", False))
+
+
+class NewUser(unittest.TestCase):
+    def add(self, users=(), groups=("sudo",), sudo_here=True, install=True, **params):
+        """add_user on a server with these accounts; the commands are only written down."""
+        done, users = [], set(users)
+
+        def find(known):
+            def get(name):
+                if name not in known:
+                    raise KeyError(name)
+                return mock.Mock(pw_uid=1001, pw_dir="/home/x")
+            return get
+
+        def run(cmd, *a):
+            done.append(cmd)
+            if cmd[0] == "useradd":
+                users.add(cmd[-1])
+            return 0, ""
+
+        with mock.patch.object(nla.pwd, "getpwnam", find(users)), mock.patch.object(nla.grp, "getgrnam", find(groups)), mock.patch.object(nla, "run", run), \
+                mock.patch.object(nla, "manager", return_value="apt"), mock.patch.object(nla, "have", lambda x: x == "sudo" and sudo_here), mock.patch.object(nla, "refresh_metadata"), \
+                mock.patch.object(nla, "run_job_command", lambda cmd, p: (done.append(cmd), (0, ""))[1]), mock.patch.object(nla.os, "chmod"), \
+                mock.patch.object(nla, "as_user", lambda u, f: (done.append("key"), (True, "added"))[1]):
+            return nla.add_user({"user": "nla-test-x", "name": "Ľuboš: Nový,", **params}, install, None)[0], done
+
+    def test_add(self):
+        status, done = self.add()
+        self.assertEqual((status, done), ("ok", [["useradd", "-m", "-d", "/home/nla-test-x", "-s", "/bin/bash", "-c", "Lubos Novy", "nla-test-x"]]))
+        status, done = self.add(sudo=True, sudo_here=False, key="ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"a" * 32).decode())
+        self.assertEqual((status, done[0][-2:], done[2], done[3]), ("ok", ["install", "sudo"], ["usermod", "-aG", "sudo", "nla-test-x"], "key"))
+        self.assertIn("--no-remove", done[0])
+
+    def test_nothing_done(self):
+        for bad in ({"user": "root"}, {"user": "-x"}, {"user": "a b"}, {"user": "x\n"}, {"user": 5}, {"key": "x"}, {"users": ["nla-test-x"]}, {"groups": ["nla-test-x"]}, {"sudo": True, "groups": []},
+                    {"sudo": True, "sudo_here": False, "install": False}):
+            with self.subTest(bad):
+                self.assertEqual(self.add(**bad), ("failed", []))
+
+
+class SameAsPlugin(unittest.TestCase):
+    def test_actions_and_version(self):
+        models = (ROOT / "models.py").read_text()
+        self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
+        plugin = re.search(r'^__version__ = "([\d.]+)"', (ROOT / "version.py").read_text(), re.M)[1]
+        self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
+        # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
+        raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.11", "ebf47f9e6a4ec74525df4be105375d0fe7edb3a95e5c20f52fba0089bbfea881"))
+
+
+if __name__ == "__main__":
+    unittest.main()

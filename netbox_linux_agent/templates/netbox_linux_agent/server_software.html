@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}
+{% block tab %}
+<p class="text-secondary">{% t "Čo nie je z apt / dnf: adresáre v /opt, /srv, /var/www a /usr/local, programy v /usr/local/bin, snap, flatpak a kontajnery." "What does not come from apt / dnf: directories in /opt, /srv, /var/www and /usr/local, programs in /usr/local/bin, snap, flatpak and containers." %}</p>
+<div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Názov" "Name" %}</th><th>{% t "Verzia" "Version" %}</th><th>{% t "Typ" "Type" %}</th><th>{% t "Cesta" "Path" %}</th><th>{% t "Vlastník" "Owner" %}</th><th>{% t "Podrobnosti" "Details" %}</th></tr></thead><tbody>
+{% for s in server.software %}<tr><td><strong>{{ s.name }}</strong></td><td>{{ s.version|default:"—" }}</td><td>{{ s.kind|kind }}</td><td>{{ s.path }}</td><td>{{ s.owner }}</td><td class="text-secondary">{{ s.info }}</td></tr>
+{% empty %}<tr><td colspan="6" class="text-secondary">{% t "Nič sa nenašlo." "Nothing found." %}</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}

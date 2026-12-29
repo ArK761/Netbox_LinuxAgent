@@ -1,0 +1,4 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Zmeny kľúčov a používateľov" "Changes of keys and users" %}: {{ server.name }}{% endblock %}
+{% block content %}<form method="post" class="btn-list">{% csrf_token %}{% if server.accounts_on %}<button class="btn" name="on" value="0">{% t "Vypnúť na tomto serveri" "Switch off on this server" %}</button>{% else %}<button class="btn btn-primary" name="on" value="1">{% t "Zapnúť na tomto serveri" "Switch on on this server" %}</button>{% endif %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'users' %}">{% t "Späť" "Back" %}</a></form>{% endblock %}

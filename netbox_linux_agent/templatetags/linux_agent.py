@@ -1,0 +1,274 @@
+import datetime
+
+from django import template
+from django.utils import timezone
+from django.utils.html import format_html
+
+from ..i18n import t as _t
+from ..version import __version__, git_ref
+
+register = template.Library()
+
+
+@register.simple_tag
+def t(sk, en):
+    return _t(sk, en)
+
+
+@register.simple_tag
+def plugin_version():
+    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin), under it the line for
+    /opt/netbox/local_requirements.txt, ready to be copied before an upgrade of NetBox (owner)."""
+    ref = git_ref()
+    return format_html('<span id="linux-agent-version" class="badge text-bg-primary" title="{}">Linux Agent v{}{}</span>'
+                       '<div class="small text-secondary mt-1">/opt/netbox/local_requirements.txt<br><code id="linux-agent-line" class="user-select-all text-break">{}</code></div>',
+                       ref, __version__, "" if ref == "main" else " · " + ref[:7], f"netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@{__version__}")
+
+
+@register.filter
+def ago(when):
+    if not when:
+        return _t("nikdy", "never")
+    s = int((timezone.now() - when).total_seconds())
+    for size, sk, en in ((86400, "d", "d"), (3600, "h", "h"), (60, "min", "min")):
+        if s >= size:
+            return _t(f"pred {s // size} {sk}", f"{s // size} {en} ago")
+    return _t("teraz", "now")
+
+
+@register.filter
+def unixtime(ts):
+    return timezone.localtime(datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)).strftime("%d.%m.%Y %H:%M") if ts else ""
+
+
+@register.filter
+def duration(seconds):
+    d, h = divmod(int(seconds or 0) // 3600, 24)
+    return f"{d} d {h} h"
+
+
+@register.filter
+def gib(n):
+    return f"{(n or 0) / 1024 ** 3:.1f} GB"
+
+
+def _badge(color, text):
+    return format_html('<span class="badge text-bg-{}">{}</span>', color, text)
+
+
+@register.simple_tag
+def online(server):
+    if not server.enabled:
+        return _badge("secondary", _t("vypnutý", "disabled"))
+    if not server.last_seen:
+        return _badge("secondary", _t("bez agenta", "no agent"))
+    if server.rebooting:
+        return _badge("blue", _t("reštartuje sa", "rebooting"))
+    return _badge("green", "online") if server.online else _badge("red", "offline")
+
+
+@register.filter
+def level(value):
+    return _badge(*{
+        "root": ("red", "root"),
+        "admin": ("red", _t("správca (sudo všetko)", "administrator (full sudo)")),
+        "root_group": ("orange", _t("root cez skupinu", "root through a group")),
+        "limited": ("yellow", _t("obmedzené sudo", "limited sudo")),
+        "user": ("secondary", _t("bežný", "regular")),
+    }.get(value, ("secondary", value)))
+
+
+@register.filter
+def password(value):
+    return {"set": _t("nastavené", "set"), "locked": _t("zamknuté", "locked"), "none": _t("BEZ HESLA", "NO PASSWORD")}.get(value, "?")
+
+
+@register.filter
+def kind(value):
+    return {"dir": _t("adresár", "directory"), "bin": _t("program", "program")}.get(value, value)
+
+
+@register.filter
+def root_tab(server, user):
+    """An administrator, or a person chosen to see the password of this server."""
+    from .. import accounts, rootpw
+
+    return server.status == "approved" and accounts.switched_on() and (accounts.can_manage(user) or rootpw.may_see(user).filter(server=server).exists())
+
+
+@register.filter
+def envelope_bad(server):
+    from ..envelope import state
+    from ..models import RootPassword
+
+    return state(RootPassword.objects.filter(server=server).first()) not in ("", "ok")
+
+
+@register.filter
+def by_four(text):
+    return [text[i:i + 4] for i in range(0, len(text), 4)]
+
+
+@register.filter
+def action(value):
+    return {"key_add": _t("Pridať SSH kľúč", "Add an SSH key"), "key_remove": _t("Odobrať SSH kľúč", "Remove an SSH key"),
+            "key_pause": _t("Pozastaviť SSH kľúč", "Pause an SSH key"), "key_resume": _t("Obnoviť SSH kľúč", "Resume an SSH key"),
+            "login_on": _t("Zapnúť prihlásenie s kódom z mobilu", "Login with a code from the phone"), "login_pin": _t("Povoliť prvé prihlásenie", "Allow the first login"),
+            "login_root": _t("Právo prejsť do roota", "Right to become root"), "login_set": _t("Ako dlho platí kód", "How long a code is valid"),
+            "login_reset": _t("Reset 2FA", "Reset of 2FA"),
+            "user_add": _t("Vytvoriť účet", "Make an account"),
+            "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
+            "root_password": _t("Nové heslo roota", "New password of root"),
+            "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zálohovať a zmazať účet", "Back up and delete an account"),
+            "backup_list": _t("Zobraziť obsah zálohy účtu", "Show the contents of the backup of an account"), "backup_open": _t("Rozbaliť zálohu účtu", "Decrypt the backup of an account"), "backup_restore": _t("Obnoviť účet zo zálohy", "Restore an account from the backup"),
+            "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
+            "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),
+            "base_check": _t("Kontrola základnej výbavy", "Check of the basic equipment"), "base_apply": _t("Základná výbava", "Basic equipment"),
+            "source_set": _t("Pridať zdroj balíkov", "Add a source of packages"), "source_off": _t("Vypnúť zdroj balíkov", "Switch off a source of packages"),
+            "dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
+            "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
+            "update_packages": _t("Aktualizovať vybrané", "Update selected"), "update_agent": _t("Aktualizovať agenta", "Update the agent")}.get(value, value)
+
+
+@register.filter
+def status(value):
+    return _badge(*{"queued": ("secondary", _t("čaká na agenta", "waiting for the agent")), "sent": ("blue", _t("odoslaná", "sent")),
+                    "running": ("blue", _t("beží", "running")), "ok": ("green", "OK"), "failed": ("red", _t("chyba", "failed")),
+                    "cancelled": ("secondary", _t("zrušená", "cancelled"))}.get(value, ("secondary", value)))
+
+
+@register.filter
+def code_state(code):
+    """The login with a code from the phone of one account."""
+    color, text = {"ready": ("green", _t("kód z mobilu", "code from the phone")), "open": ("blue", _t("čaká na prvé prihlásenie", "waits for the first login")),
+                   "setup": ("orange", _t("čaká na telefonát", "waits for the call")), "broken": ("red", _t("ochrana nesedí", "protection is not right"))}[code["state"]]
+    badge = format_html('<span class="badge text-bg-{}" title="{}">{}</span>', color, code.get("why", ""), text)
+    return badge + format_html(' <span class="badge text-bg-red">{}</span>', _t("blokovaný, 5 zlých kódov", "blocked, 5 wrong codes")) if code.get("blocked") else badge
+
+
+@register.filter
+def disk_color(pct):
+    return "red" if pct >= 85 else "yellow" if pct >= 60 else "green"
+
+
+@register.filter
+def event(e):
+    """Text of an audit event."""
+    if e.code.startswith(("job_", "done_")):
+        kind, name = e.code.split("_", 1)
+        return (_t("Úloha: ", "Job: ") if kind == "job" else _t("Dokončené: ", "Finished: ")) + action(name)
+    return {
+        "enroll": _t("Nový server žiada o potvrdenie", "A new server asks for approval"), "approve": _t("Server potvrdený", "Server approved"),
+        "reject": _t("Server odmietnutý", "Server rejected"), "token": _t("Vygenerovaný nový token", "New token generated"),
+        "edit": _t("Server upravený", "Server edited"), "delete": _t("Server zmazaný z NetBoxu", "Server deleted from NetBox"),
+        "cancel": _t("Úloha zrušená", "Job cancelled"), "agent_fetch": _t("Stiahnutá nová verzia agenta", "New agent downloaded"),
+        "settings": _t("Zmenené nastavenia", "Settings changed"),
+        "no_update_ok": _t("NEAKTUALIZOVAŤ stále platí", "DO NOT UPDATE is still true"), "owner": _t("Určené, komu patrí účet alebo kľúč", "Owner of an account or key set"),
+        "person_add": _t("Pridaná osoba", "Person added"), "person_edit": _t("Upravená osoba", "Person edited"), "person_mail": _t("Zmenený mail osoby", "Mail of a person changed"),
+        "person_pin": _t("Odoslaná prvá polovica PIN-u a nový kľúč", "First half of the PIN sent, new key made"), "person_key": _t("Odoslaný kľúč", "Key sent"),
+        "key_forgotten": _t("PIN a kľúč zahodené, posledný účet je zmazaný", "PIN and key forgotten, the last account is deleted"),
+        "rekey": _t("Tajomstvá prešifrované novým kľúčom", "Secrets encrypted with the new key"),
+        "login_hours": _t("Zmenené, ako dlho platí kód", "Changed how long a code is valid"),
+        "person_new_pin": _t("Odoslaná prvá polovica nového PIN-u, kľúč ostáva", "First half of a new PIN sent, the key stays"),
+        "seen_code_on": _t("Osoba si nastavila kód z mobilu", "The code from the phone was set up"), "seen_code_blocked": _t("Päťkrát zlý kód z mobilu, prihlásenie blokované", "Five wrong codes, login blocked"),
+        "seen_code_broken": _t("Ochrana prihlásenia na serveri nesedí", "Protection of the login on the server is not right"), "seen_code_gone": _t("Kód z mobilu na serveri zmizol", "Code from the phone gone from the server"),
+        "code_mail_failed": _t("Mail o kóde z mobilu sa neposlal", "Mail about the code was not sent"),
+        "person_call": _t("Telefonát: overenie prvej polovice PIN-u", "Call: check of the first half of the PIN"), "person_verified": _t("Mail osoby je overený", "Mail of the person verified"),
+        "person_own_key": _t("Osoba dodala vlastný kľúč", "The person gave an own key"), "person_end": _t("Osoba ukončená", "Person ended"), "person_reopen": _t("Osoba znova otvorená", "Person opened again"),
+        "person_texts": _t("Zmenené maily osobám", "Mails for persons changed"),
+        "source_saved": _t("Zdroj balíkov uložený", "Source of packages saved"), "source_deleted": _t("Zdroj balíkov zmazaný z NetBoxu", "Source of packages deleted from NetBox"),
+        "source_refused": _t("Pridanie zdroja odmietnuté (PIN alebo 2FA)", "Adding of a source refused (PIN or 2FA)"),
+        "base_settings": _t("Zmenená základná výbava", "Basic equipment changed"),
+        "envelope_shown": _t("Heslo roota zobrazené na tlač do obálky", "Password of root shown to print it"), "envelope_stored": _t("Obálka vytlačená a uložená", "Envelope printed and stored"),
+        "envelope_leaked": _t("Heslo do obálky niekto videl, vytvára sa nové", "Somebody saw the password of the envelope, a new one is made"),
+        "envelope_people": _t("Určené, komu chodia maily o obálke", "Who gets mails about the envelope set"), "envelope_mail_failed": _t("Mail o obálke sa neposlal", "Mail about the envelope was not sent"),
+        "mail": _t("Nastavenie mailu", "Mail settings"),
+        "root_viewers": _t("Určené, kto vidí heslo roota", "Who sees the password of root set"), "root_shown": _t("Heslo roota zobrazené", "Password of root shown"),
+        "caretakers": _t("Určené, kto sa stará", "Who looks after it set"),
+        "critical_on": _t("Účet označený ako kritický", "Account marked as critical"), "critical_off": _t("Účet už nie je kritický", "Account is not critical any more"),
+        "critical_refused": _t("Kritický účet: PIN alebo 2FA nesedí", "Critical account: wrong PIN or 2FA"),
+        "company_add": _t("Pridaná firma", "Company added"), "company_delete": _t("Firma odobratá", "Company removed"),
+        "company_account": _t("Účet firmy", "Account of a company"), "company_dirs": _t("Strážené priečinky", "Watched directories"),
+        "ev_login": _t("Prihlásenie", "Login"), "ev_logout": _t("Odhlásenie", "Logout"), "ev_login_failed": _t("Odmietnuté prihlásenie", "Login refused"),
+        "ev_switch": _t("Prechod do účtu", "Switched to the account"), "ev_switch_failed": _t("Odmietnutý prechod do účtu", "Switch to the account refused"),
+        "ev_sudo": _t("Príkaz cez sudo", "Command with sudo"), "ev_sudo_failed": _t("Odmietnutý príkaz cez sudo", "Command with sudo refused"),
+        "ev_service_start": _t("Služba spustená", "Service started"), "ev_service_stop": _t("Služba zastavená", "Service stopped"),
+        "ev_service_restart": _t("Služba reštartovaná", "Service restarted"), "ev_service_failed": _t("Služba spadla", "Service failed"),
+        "ev_file": _t("Zmenený súbor", "File changed"), "ev_file_new": _t("Nový súbor", "New file"), "ev_file_gone": _t("Súbor zmizol", "File gone"),
+        "seen_user_new": _t("Na serveri pribudol používateľ", "New user on the server"), "seen_user_gone": _t("Na serveri zmizol používateľ", "User gone from the server"),
+        "seen_rights": _t("Na serveri sa zmenili práva", "Rights changed on the server"), "seen_locked": _t("Na serveri je zablokovaný používateľ", "User locked on the server"),
+        "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
+        "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
+        "seen_key_paused": _t("Na serveri je pozastavený SSH kľúč", "SSH key paused on the server"), "seen_key_resumed": _t("Na serveri je obnovený SSH kľúč", "SSH key resumed on the server"),
+        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
+        "seen_restored": _t("Server bol obnovený zo starej zálohy", "The server was restored from an old copy"), "restored_closed": _t("Obnova servera vybavená", "Restore of the server closed"),
+        "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
+        "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),
+        "seen_accounts_on": _t("Agent už vie spravovať účty", "The agent can manage accounts now"),
+        "seen_accounts_off": _t("Na serveri zakázaná správa účtov", "Managing of accounts forbidden on the server"),
+    }.get(e.code, e.code)
+
+
+@register.filter
+def strength(key):
+    """Badge weak / medium / strong of an SSH key, the reason in the tooltip."""
+    from ..accounts import key_strength
+
+    size = f"RSA {key['bits']} bit" if key["type"] == "ssh-rsa" else "DSA" if key["type"] == "ssh-dss" else key["type"]
+    color, text, why = (
+        ("red", _t("slabý", "weak"), _t("dá sa prelomiť, vymeň ho za nový", "can be broken, replace it")),
+        ("orange", _t("stredný", "medium"), _t("zatiaľ stačí, nový sprav radšej ed25519", "enough for now, make the next one ed25519")),
+        ("green", _t("silný", "strong"), _t("v poriadku", "fine")),
+    )[key_strength(key)]
+    return format_html('<span class="badge text-bg-{}" title="{}: {}">{}</span>', color, size, why, text)
+
+
+@register.filter
+def person_state(p):
+    return _badge(*{"new": ("secondary", _t("PIN ešte neodoslaný", "PIN not sent yet")), "waiting": ("blue", _t("čaká na telefonát", "waiting for the call")),
+                    "expired": ("orange", _t("PIN už neplatí", "PIN not valid any more")), "verified": ("green", _t("mail overený", "mail verified")),
+                    "ended": ("red", _t("ukončená", "ended"))}[p.state])
+
+
+@register.simple_tag
+def owner(o):
+    """Whose key or account it is (KeyOwner / AccountOwner or None)."""
+    if not o:
+        return format_html('<span class="text-secondary">{}</span>', _t("nikto", "nobody"))
+    link = format_html('<a href="{}">{}</a>', o.person.get_absolute_url(), o.person.name)
+    if o.service:
+        link = format_html("{} ({} {})", _t("služba", "service"), _t("zodpovedá", "responsible:"), link)
+    return format_html("{} {}", link, _badge("red", _t("ukončená osoba", "ended person"))) if o.person.ended else link
+
+
+@register.simple_tag
+def who(e):
+    """Who did it: a user of NetBox, a person on a server, only an account, or honestly unknown."""
+    if e.username:
+        return format_html("<strong>{}</strong>", e.username)
+    if e.person:
+        return format_html('<a href="{}"><strong>{}</strong></a><br><small class="text-secondary">{}</small>', e.person.get_absolute_url(), e.person.name, e.account)
+    if e.person_login:
+        return format_html("<strong>{}</strong>", e.person_login)
+    if e.account:
+        return format_html('{}<br><small class="text-secondary">{}</small>', e.account, _t("osoba neznáma", "person unknown"))
+    if e.code == "ev_login_failed":
+        return "—"
+    if e.code.startswith("ev_service"):
+        return format_html('<span class="text-secondary">{}</span>', _t("systém alebo root", "system or root"))
+    return format_html('<span class="text-secondary">{}</span>', "—" if e.code.startswith("ev_") else "agent")
+
+
+@register.filter
+def unixtime(value):
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(value, timezone.utc) if isinstance(value, int) and value else None
+
+
+@register.simple_tag
+def people_from():
+    """Where people are chosen from (Settings), "" = nobody has chosen yet."""
+    from ..models import Settings
+
+    return Settings.load().people_from

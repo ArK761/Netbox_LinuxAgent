@@ -1,0 +1,30 @@
+{% extends 'generic/_base.html' %}
+{% load linux_agent %}
+{% block page-header %}<div class="container-fluid text-end mt-2 d-print-none">{% plugin_version %}</div>{{ block.super }}{% endblock %}
+{% block alerts %}{{ block.super }}<div id="la-live" data-url="{% url 'plugins:netbox_linux_agent:live' %}?server={% if server.pk %}{{ server.pk }}{% else %}{{ only|urlencode }}{% endif %}" aria-live="polite"></div>
+<script>{# what runs, without F5: waiting, running, OK and away; then the parts with data-live are drawn again #}
+(()=>{const box=document.getElementById('la-live'),rows=new Map();let dirty=false,seen;{# a field filled by the browser itself has no focus and does not count #}const quiet={credentials:'same-origin',headers:{'X-Linux-Agent-Live':'1'}};{# asked by the page, not by a person: never makes the PIN last longer #}
+document.addEventListener('input',e=>{if(e.target===document.activeElement&&e.target.closest('[data-live]'))dirty=true});
+const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text)x.textContent=text;return x};
+{# a question on the page itself, right by the button, never a window of the browser (owner) #}
+window.laAsk=(text,b)=>{document.getElementById('la-ask')?.remove();const d=el('div','alert alert-warning d-print-none w-100 my-2'),yes=el('button','btn btn-warning',"{% t 'Áno, pokračovať' 'Yes, go on' %}"),no=el('button','btn',"{% t 'Zrušiť' 'Cancel' %}"),r=el('div','btn-list mt-2'),q=el('div','',text),w=el('div','w-100');
+d.id='la-ask';d.setAttribute('role','alert');q.style.whiteSpace='pre-line';yes.type=no.type='button';r.append(yes,no);w.append(q,r);d.append(w);
+if(b.closest('[data-live]'))dirty=true;no.onclick=()=>{d.remove();dirty=false;b.focus()};yes.onclick=()=>{yes.disabled=true;b.asked=true;b.form.requestSubmit(b);b.asked=false;d.remove()};
+const at=b.closest('.card-footer,.card-body,td');if(at)at.append(d);else box.before(d);d.scrollIntoView({block:'nearest'});no.focus({preventScroll:true})};
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-ask]');if(!b||b.asked)return;e.preventDefault();if(!b.form.reportValidity())return;let q=b.dataset.ask;if(b.dataset.askWith){const s=b.form.elements[b.dataset.askWith];if(!s.value){s.focus();return}q+=' '+s.selectedOptions[0].text+'?'}laAsk(q,b)});
+const swap=async()=>{if(dirty||!document.querySelector('[data-live]'))return;const r=await fetch(location.href,quiet);if(!r.ok||r.redirected)return;const d=new DOMParser().parseFromString(await r.text(),'text/html');
+if(dirty)return;document.querySelectorAll('[data-live]').forEach(a=>{const b=d.querySelector(`[data-live="${a.dataset.live}"]`);if(b)a.innerHTML=b.innerHTML})};
+const draw=j=>{let x=rows.get(j.id);if(!x){x={};x.box=el('div');box.append(x.box);rows.set(j.id,x)}
+x.end=j.end;x.box.className='alert alert-'+j.color;x.box.style.transition='opacity .6s';const d=el('div','w-100'),top=el('div','d-flex align-items-center gap-2 flex-wrap');
+top.append(el('i',!j.end?'spinner-border spinner-border-sm':'mdi mdi-'+(j.color==='success'?'check-circle text-green':j.color==='danger'?'alert-circle text-red':'cancel')+' fs-2'));top.append(el('strong','',j.title),el('span','',j.state));
+if(j.url){const a=el('a','ms-auto',j.link);a.href=j.url;top.append(a)}
+if(j.end&&!j.gone){const c=el('button','btn-close'+(j.url?'':' ms-auto'));c.type='button';c.ariaLabel='×';c.onclick=()=>x.box.remove();top.append(c)}
+d.append(top);if(j.text)d.append(el('small','d-block text-secondary text-truncate',j.text));x.box.replaceChildren(d);
+if(j.end){swap();if(j.gone)setTimeout(()=>{x.box.style.opacity=0;setTimeout(()=>x.box.remove(),600);swap()},6000)}};
+const again=ms=>setTimeout(()=>document.hidden?document.addEventListener('visibilitychange',ask,{once:true}):ask(),ms);
+const ask=async()=>{let d;try{const r=await fetch(box.dataset.url+'&ids='+[...rows].filter(([,x])=>!x.end).map(([i])=>i).join(','),quiet);if(!r.ok||r.redirected)return;d=await r.json()}catch(e){again(10000);return}
+d.jobs.forEach(j=>{const x=rows.get(j.id);if(!x||!x.end)draw(j)});if(seen!==undefined&&seen!==d.state)swap();seen=d.state;again([...rows.values()].some(x=>!x.end)?2000:10000)};
+ask()})()</script>{% if server.testing or srv.testing %}
+<script>{# NetBox marks "Servers" in the menu by the address; a test server belongs under "Test servers" #}
+(()=>{const item=u=>document.querySelector(`.navbar-nav .dropdown-item > a[href="${u}"]`)?.parentElement,a=item("{% url 'plugins:netbox_linux_agent:servers' %}"),b=item("{% url 'plugins:netbox_linux_agent:testing' %}");
+if(!a||!b)return;const move=()=>{if(a.classList.contains('active')){a.classList.remove('active');b.classList.add('active')}};move();new MutationObserver(move).observe(a,{attributeFilter:['class']})})()</script>{% endif %}{% endblock %}

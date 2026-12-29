@@ -1,0 +1,6 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Komu patrí" "Whose it is" %}: {{ title }}{% endblock %}
+{% block content %}<form method="post" class="card">{% csrf_token %}<div class="card-body"><p>{% t "Kľúč patrí" "The key belongs to" %}: {% owner o %}</p>
+<p class="mb-0 text-secondary">{% t "Jeden kľúč patrí iba jednej osobe. Ak je priradený omylom, najprv priradenie zruš a potom vyber správnu osobu. Na serveroch sa nič nezmení." "One key belongs to one person. If it is wrong, cancel it first and then choose the right person. Nothing changes on the servers." %}</p></div>
+<div class="card-footer btn-list">{% if not o.mailed %}<button class="btn btn-danger" name="cancel" value="1">{% t "Zrušiť priradenie" "Cancel it" %}</button>{% endif %}<a class="btn" href="{{ back }}">{% t "Späť" "Back" %}</a></div></form>{% endblock %}

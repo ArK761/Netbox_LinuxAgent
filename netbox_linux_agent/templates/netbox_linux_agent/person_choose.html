@@ -1,0 +1,17 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}
+{% block title %}{% t "Vybrať osobu z NetBoxu" "Choose a person from NetBox" %}{% endblock %}
+{% block control-buttons %}{% if perms.tenancy.add_contact %}<a class="btn" href="{% url 'tenancy:contact_add' %}"><i class="mdi mdi-card-account-details-outline"></i> {% t "Nový kontakt" "New contact" %}</a>{% endif %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:persons' %}">{% t "Späť" "Back" %}</a>{% endblock %}
+{% block content %}
+{% include "netbox_linux_agent/_people_from.html" %}
+{% people_from as source %}{% if source %}<form class="mb-3 d-flex gap-3 flex-wrap align-items-center" method="get">{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}<input class="form-control w-auto" type="search" name="q" value="{{ q }}" placeholder="{% t 'Meno alebo mail' 'Name or mail' %}" aria-label="{% t 'Hľadať' 'Search' %}">
+<select class="form-select" style="width:22rem" name="group" onchange="this.form.submit()" aria-label="{% t 'Skupina kontaktov' 'Contact group' %}"><option value="">{% t "Skupina: všetky" "Group: all" %}</option>{% for pk, name in groups %}<option value="{{ pk }}"{% if pk|stringformat:"d" == group %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+<button class="btn btn-primary">{% t "Hľadať" "Search" %}</button></form>
+<p class="text-secondary">{% t "Kto tu nie je, toho najprv založ v NetBoxe ako kontakt." "Who is not here, make a contact in NetBox first." %}</p>
+<div class="row">{% if source != "users" %}<div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">{% t "Kontakty" "Contacts" %}</h2><div class="table-responsive"><table class="table card-table"><tbody>
+{% for c in contacts %}<tr><td><strong>{{ c.name }}</strong><br><small class="text-secondary">{{ c.email|default:"—" }} · {{ c.phone|default:"—" }}{% if c.where %}<br>{{ c.where }}{% endif %}</small></td><td class="text-end"><a class="btn btn-sm btn-primary" href="{% url 'plugins:netbox_linux_agent:person_add_contact' c.pk %}{% if next %}?next={{ next|urlencode:'' }}{% endif %}">{% t "Vybrať" "Choose" %}</a></td></tr>
+{% empty %}<tr><td class="text-secondary">{% t "Žiadny kontakt." "No contact." %}</td></tr>{% endfor %}</tbody></table></div></div></div>{% endif %}
+{% if source != "contacts" %}<div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">{% t "Používatelia NetBoxu" "NetBox users" %}</h2><div class="table-responsive"><table class="table card-table"><tbody>
+{% for u in users %}<tr><td><strong>{{ u.get_full_name|default:u.username }}</strong> {{ u.username }}<br><small class="text-secondary">{{ u.email|default:"—" }}</small></td><td class="text-end"><a class="btn btn-sm btn-primary" href="{% url 'plugins:netbox_linux_agent:person_add_user' u.pk %}{% if next %}?next={{ next|urlencode:'' }}{% endif %}">{% t "Vybrať" "Choose" %}</a></td></tr>
+{% empty %}<tr><td class="text-secondary">{% t "Žiadny používateľ." "No user." %}</td></tr>{% endfor %}</tbody></table></div></div></div>{% endif %}</div>
+{% endif %}{% endblock %}

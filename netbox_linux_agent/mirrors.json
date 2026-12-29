@@ -1,0 +1,1378 @@
+{
+"AE": {
+"debian": [],
+"ubuntu": [
+"https://ae.archive.ubuntu.com/ubuntu"
+]
+},
+"AM": {
+"debian": [],
+"ubuntu": [
+"http://mirrors.asnet.am/ubuntu",
+"http://ubuntu.mirror.gnc.am/ubuntu"
+]
+},
+"AR": {
+"debian": [
+"http://mirror.sitsa.com.ar/debian"
+],
+"ubuntu": [
+"https://mirrors.dc.clear.net.ar/ubuntu",
+"https://ubuntu.zero.com.ar/ubuntu",
+"http://ubuntu.unc.edu.ar/ubuntu"
+]
+},
+"AT": {
+"debian": [
+"http://debian.anexia.at/debian",
+"http://debian.lagis.at/debian",
+"http://ftp.tugraz.at/mirror/debian",
+"http://mirror.alwyzon.net/debian",
+"http://ftp.at.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.alwyzon.net/ubuntu",
+"https://ubuntu.anexia.at/ubuntu",
+"https://ubuntu.lagis.at/ubuntu",
+"https://mirror.kumi.systems/ubuntu",
+"http://ubuntu.uni-klu.ac.at/ubuntu"
+]
+},
+"AU": {
+"debian": [
+"http://mirror.amaze.com.au/debian",
+"http://mirror.overthewire.com.au/debian",
+"http://debian.mirror.serversaustralia.com.au/debian",
+"http://mirror.aarnet.edu.au/debian",
+"http://mirror.linux.org.au/debian",
+"http://mirrors.xtom.au/debian",
+"http://mirror.gsl.icu/debian",
+"http://ftp.au.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.aarnet.edu.au/pub/ubuntu/archive",
+"https://mirror.gsl.icu/ubuntu",
+"https://mirror.internet.asn.au/pub/ubuntu/archive",
+"https://ubuntu.mirror.digitalpacific.com.au/archive",
+"https://mirror.datamossa.io/ubuntu/archive",
+"https://ubuntu.mirror.serversaustralia.com.au/ubuntu",
+"http://ftp.iinet.net.au/pub/ubuntu",
+"http://mirror.netspace.net.au/pub/ubuntu",
+"http://mirror.overthewire.com.au/ubuntu",
+"http://mirror.solnode.io/ubuntu/releases"
+]
+},
+"AZ": {
+"debian": [
+"http://mirror.ourhost.az/debian"
+],
+"ubuntu": [
+"https://mirror.yer.az/ubuntu/archive",
+"http://mirror.datacenter.az/ubuntu",
+"https://mirror.ourhost.az/ubuntu"
+]
+},
+"BA": {
+"debian": [],
+"ubuntu": [
+"http://archive.ubuntu.mirror.ba/ubuntu",
+"http://ubuntu-mirror.bhtelecom.ba/ubuntu"
+]
+},
+"BD": {
+"debian": [
+"http://mirror.xeonbd.com/debian",
+"http://mirror.limda.net/debian"
+],
+"ubuntu": [
+"https://mirror.icn.com.bd/ubuntu",
+"https://mirror.limda.net/ubuntu-archive",
+"https://mirror.visiontech.com.bd/ubuntu",
+"https://mirror.xeonbd.com/ubuntu-archive",
+"http://mirror.exid.us/ubuntu-archive"
+]
+},
+"BE": {
+"debian": [
+"http://mirror.unix-solutions.be/debian",
+"http://mirror.as35701.net/debian",
+"http://debian-mirror.behostings.net/debian",
+"http://ftp.be.debian.org/debian"
+],
+"ubuntu": [
+"http://ftp.belnet.be/ubuntu",
+"https://mirror.unix-solutions.be/ubuntu",
+"https://mirrors-ubuntu.behostings.com/ubuntu"
+]
+},
+"BF": {
+"debian": [
+"http://debian.ipsys.bf/debian"
+],
+"ubuntu": []
+},
+"BG": {
+"debian": [
+"http://debian.a1.bg/debian",
+"http://debian.mnet.bg/debian",
+"http://debian.telecoms.bg/debian",
+"http://mirror.telepoint.bg/debian",
+"http://ftp.uni-sofia.bg/debian",
+"http://debian.ipacct.com/debian",
+"http://debian.ludost.net/debian",
+"http://mirrors.netix.net/debian",
+"http://ftp.bg.debian.org/debian"
+],
+"ubuntu": [
+"https://mirrors.neterra.net/ubuntu/archive",
+"https://mirrors.netix.net/ubuntu/archive",
+"https://ubuntu.ipacct.com/ubuntu",
+"https://mirrors.storpool.com/ubuntu/archive",
+"http://ubuntu.linux-bg.org/ubuntu",
+"http://mirror.bg.host.ag/ubuntu"
+]
+},
+"BR": {
+"debian": [
+"http://mirror.blue3.com.br/debian",
+"http://debian.pop-sc.rnp.br/debian",
+"http://mirror.uepg.br/debian",
+"http://debian.c3sl.ufpr.br/debian",
+"http://mirror.ufscar.br/debian",
+"http://mirrors.ic.unicamp.br/debian",
+"http://ftp.br.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.uepg.br/ubuntu",
+"https://ubuntu-mirror.ufes.br/ubuntu",
+"http://ubuntu.c3sl.ufpr.br/ubuntu",
+"https://ubuntu.mirror.letscloud.io",
+"http://mirror.ufam.edu.br/ubuntu",
+"http://mirror.ufscar.br/ubuntu",
+"https://deb.campolargo.pr.gov.br/ubuntu/archive",
+"http://mirror.unesp.br/ubuntu",
+"http://sft.if.usp.br/ubuntu",
+"http://ubuntu-archive.locaweb.com.br/ubuntu",
+"http://ubuntu.hostdime.org/ubuntu",
+"https://ubuntu.letscloud.io/ubuntu",
+"http://ubuntu.mti.mt.gov.br"
+]
+},
+"BW": {
+"debian": [],
+"ubuntu": [
+"http://mirror.retentionrange.co.bw/ubuntu"
+]
+},
+"BY": {
+"debian": [
+"http://ftp.byfly.by/debian",
+"http://mirror.datacenter.by/debian",
+"http://ftp.by.debian.org/debian"
+],
+"ubuntu": [
+"http://ftp.byfly.by/ubuntu",
+"http://mirror.datacenter.by/ubuntu",
+"https://mirror.unet.by/ubuntu"
+]
+},
+"CA": {
+"debian": [
+"http://mirror.dst.ca/debian",
+"http://mirror.estone.ca/debian",
+"http://debian.linux.n0c.ca/debian",
+"http://debian.mirror.rafal.ca/debian",
+"http://mirror.it.ubc.ca/debian",
+"http://mirror.cpsc.ucalgary.ca/debian",
+"http://mirror.csclub.uwaterloo.ca/debian",
+"http://mirror.radishnetworks.net/debian",
+"http://ftp.ca.debian.org/debian",
+"http://debian.mirror.globo.tech/debian"
+],
+"ubuntu": [
+"https://mirrors.arcuslayer.com/ubuntu",
+"http://mirrors.layeronline.com/ubuntu",
+"http://ubuntu.linux.n0c.ca/ubuntuarchive",
+"https://mirror.csclub.uwaterloo.ca/ubuntu",
+"https://mirror.it.ubc.ca/ubuntu",
+"https://muug.ca/mirror/ubuntu",
+"https://mirror.hep.gg/ubuntu",
+"http://archive.ubuntu.mirror.rafal.ca/ubuntu",
+"https://gpl.savoirfairelinux.net/pub/mirrors/ubuntu",
+"https://mirror.esecuredata.com/ubuntu-archive",
+"http://mirror.rcg.sfu.ca/mirror/ubuntu",
+"http://mirrors-ca.muzzy.us/ubuntu",
+"https://mirrors.leafwolf.net/ubuntu",
+"https://ubuntu.mirror.globo.tech",
+"http://ubuntu.mirror.rafal.ca/ubuntu"
+]
+},
+"CH": {
+"debian": [
+"http://pkg.adfinis-on-exoscale.ch/debian",
+"http://linuxsoft.cern.ch/debian",
+"http://debian.ethz.ch/debian",
+"http://mirror.iway.ch/debian",
+"http://mirror.metanet.ch/debian",
+"http://deb.nextgen.ch/debian",
+"http://mirror.sinavps.ch/debian",
+"http://mirror1.infomaniak.com/debian",
+"http://mirror2.infomaniak.com/debian",
+"http://mirror.init7.net/debian",
+"http://ftp.ch.debian.org/debian"
+],
+"ubuntu": [
+"http://mirror.infomaniak.ch/ubuntu",
+"https://mirror.init7.net/ubuntu",
+"https://mirror.gofoss.xyz/ubuntu",
+"https://mirror.gofoss.xyz/ubuntu-ports",
+"https://mirror.solnet.ch/ubuntu",
+"https://pkg.adfinis-on-exoscale.ch/ubuntu",
+"https://ubuntu.ethz.ch/ubuntu",
+"http://pkg.adfinis.com/ubuntu"
+]
+},
+"CL": {
+"debian": [
+"http://debian-mirror.puq.apoapsis.cl/debian",
+"http://mirror.hnd.cl/debian",
+"http://mirror.insacom.cl/debian",
+"http://debian.redlibre.cl/debian",
+"http://ftp.cl.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.hnd.cl/ubuntu",
+"https://ubuntu-mirror.puq.apoapsis.cl/ubuntu",
+"http://mirror.uchile.cl/ubuntu",
+"http://storage.dim.uchile.cl/ubuntu"
+]
+},
+"CN": {
+"debian": [
+"http://mirrors.bfsu.edu.cn/debian",
+"http://mirrors.jlu.edu.cn/debian",
+"http://mirror.lzu.edu.cn/debian",
+"http://mirror.nju.edu.cn/debian",
+"http://mirror.nyist.edu.cn/debian",
+"http://mirrors.qlu.edu.cn/debian",
+"http://mirrors.tuna.tsinghua.edu.cn/debian",
+"http://mirrors.ustc.edu.cn/debian",
+"http://mirrors.zju.edu.cn/debian",
+"http://ftp.cn.debian.org/debian"
+],
+"ubuntu": [
+"https://mirrors.qlu.edu.cn/ubuntu",
+"https://mirrors.tuna.tsinghua.edu.cn/ubuntu",
+"https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports",
+"https://mirror.nju.edu.cn/ubuntu",
+"https://mirror.nyist.edu.cn/ubuntu",
+"https://mirror.nyist.edu.cn/ubuntu-ports",
+"https://mirrors.ustc.edu.cn/ubuntu",
+"https://mirrors.cloud.tencent.com/ubuntu",
+"https://mirrors.sdu.edu.cn/ubuntu",
+"https://repo.huaweicloud.com/ubuntu",
+"http://ftp.sjtu.edu.cn/ubuntu",
+"http://mirrors.cn99.com/ubuntu",
+"http://mirrors.huaweicloud.com/repository/ubuntu",
+"https://mirrors.jlu.edu.cn/ubuntu",
+"https://mirrors.sjtug.sjtu.edu.cn/ubuntu",
+"http://mirrors.sohu.com/ubuntu",
+"https://mirrors.xjtu.edu.cn/ubuntu",
+"https://mirrors.zju.edu.cn/ubuntu",
+"http://mirrors.dgut.edu.cn/ubuntu"
+]
+},
+"CO": {
+"debian": [
+"http://mirror.eviltech.co/debian"
+],
+"ubuntu": []
+},
+"CR": {
+"debian": [
+"http://mirrors.ucr.ac.cr/debian",
+"http://debianmirror.una.ac.cr/debian"
+],
+"ubuntu": [
+"http://ubuntu.ucr.ac.cr/ubuntu"
+]
+},
+"CZ": {
+"debian": [
+"http://ftp.sh.cvut.cz/debian",
+"http://ftp.debian.cz/debian",
+"http://mirror.dkm.cz/debian",
+"http://mirror.it4i.cz/debian",
+"http://debian.superhosting.cz/debian",
+"http://merlin.fit.vutbr.cz/debian",
+"http://debian.mirror.web4u.cz",
+"http://ftp.zcu.cz/debian",
+"http://ftp.cz.debian.org/debian",
+"http://ftp.cvut.cz/debian",
+"http://debian.nic.cz/debian"
+],
+"ubuntu": [
+"https://cz.archive.ubuntu.com/ubuntu",
+"http://ftp.linux.cz/pub/linux/ubuntu",
+"https://ftp.sh.cvut.cz/ubuntu",
+"https://mirror.dkm.cz/ubuntu",
+"http://ftp.cvut.cz/ubuntu",
+"http://ucho.ignum.cz/ubuntu"
+]
+},
+"DE": {
+"debian": [
+"http://mirror.23m.com/debian",
+"http://debian.charite.de/debian",
+"http://mirror.dogado.de/debian",
+"http://ftp.fau.de/debian",
+"http://ftp.gwdg.de/debian",
+"http://ftp.hosteurope.de/mirror/ftp.debian.org/debian",
+"http://ftp-stud.hs-esslingen.de/debian",
+"http://debian.mirror.lrz.de/debian",
+"http://mirror.mk.de/debian",
+"http://debian.netcologne.de/debian",
+"http://pubmirror.plutex.de/debian",
+"http://ftp.halifax.rwth-aachen.de/debian",
+"http://ftp.stw-bonn.de/debian",
+"http://debian.tu-bs.de/debian",
+"http://ftp.tu-chemnitz.de/debian",
+"http://debian.inf.tu-dresden.de/debian",
+"http://debian.uni-due.de/debian",
+"http://ftp.uni-hannover.de/debian/debian",
+"http://ftp.uni-kl.de/debian",
+"http://ftp.uni-mainz.de/debian",
+"http://ftp.uni-stuttgart.de/debian",
+"http://mirror.united-gameserver.de/debian",
+"http://mirror.wtnet.de/debian",
+"http://mirrors.xtom.de/debian",
+"http://de.mirrors.clouvider.net/debian",
+"http://mirror.creoline.net/debian",
+"http://debian.mirror.iphh.net/debian",
+"http://mirror.de.leaseweb.net/debian",
+"http://mirror.eu.oneandone.net/debian",
+"http://mirror.plusline.net/debian",
+"http://ftp.de.debian.org/debian",
+"http://ftp2.de.debian.org/debian"
+],
+"ubuntu": [
+"https://ftp.uni-stuttgart.de/ubuntu",
+"http://ftp.halifax.rwth-aachen.de/ubuntu",
+"https://mirror.dogado.de/ubuntu",
+"https://mirror.netcologne.de/ubuntu",
+"https://mirror.vsm.sh/ubuntu",
+"http://ubuntu.mirror.lrz.de/ubuntu",
+"https://de.mirrors.clouvider.net/ubuntu",
+"https://debian.charite.de/ubuntu",
+"http://ftp.stw-bonn.de/ubuntu",
+"https://mirror.creoline.net/ubuntu",
+"https://mirror.de.leaseweb.net/ubuntu",
+"http://mirror.ipb.de/ubuntu",
+"http://mirror.wtnet.de/ubuntu",
+"https://mirrors.xtom.de/ubuntu",
+"http://ubuntu.mirror.tudos.de/ubuntu",
+"http://ftp.fau.de/ubuntu",
+"https://drmirror.physi.uni-heidelberg.de/ubuntu",
+"http://ftp-stud.hs-esslingen.de/ubuntu",
+"http://ftp.uni-kl.de/pub/linux/ubuntu",
+"https://mirror.netzwerge.de/ubuntu",
+"http://mirror.serverloft.eu/ubuntu/ubuntu",
+"http://ftp.rz.tu-bs.de/pub/mirror/ubuntu-packages",
+"http://ftp.tu-chemnitz.de/pub/linux/ubuntu-ports",
+"http://ftp.uni-mainz.de/ubuntu",
+"http://ftp5.gwdg.de/pub/linux/debian/ubuntu",
+"https://mirror.23m.com/ubuntu",
+"http://mirror.daniel-jost.net/ubuntu",
+"http://mirror.eu-fr.kamatera.com/ubuntu",
+"http://mirror.kamp.de/ubuntu",
+"http://mirror.plustech.de/ubuntu",
+"https://mirror.rabisu.com/mirrors/ubuntu",
+"http://mirror.ratiokontakt.de/mirror/ubuntu",
+"https://mirror.scaleuptech.com/ubuntu",
+"https://mirror.united-gameserver.de/ubuntu",
+"http://mirror2.tuxinator.org/ubuntu",
+"http://ftp.hosteurope.de/mirror/archive.ubuntu.com",
+"http://mirror.funkfreundelandshut.de/ubuntu"
+]
+},
+"DK": {
+"debian": [
+"http://ftp.dk.debian.org/debian",
+"http://mirrors.dotsrc.org/debian"
+],
+"ubuntu": [
+"http://mirrors.dotsrc.org/ubuntu",
+"https://mirrors.fibianet.dk/ubuntu",
+"https://mirror.group.one/ubuntu",
+"https://mirror.netsite.dk/ubuntu/archive",
+"http://mirror.one.com/ubuntu",
+"http://ftp.klid.dk/ftp/ubuntu",
+"https://mirrors.c0urier.net/linux/ubuntu"
+]
+},
+"DZ": {
+"debian": [],
+"ubuntu": [
+"https://mirror.hostarts.dz/ubuntu"
+]
+},
+"EC": {
+"debian": [],
+"ubuntu": [
+"http://mirror.cedia.org.ec/ubuntu"
+]
+},
+"EE": {
+"debian": [
+"http://ftp.eenet.ee/debian",
+"http://mirrors.xtom.ee/debian",
+"http://ftp.ee.debian.org/debian"
+],
+"ubuntu": [
+"https://mirrors.xtom.ee/ubuntu"
+]
+},
+"ES": {
+"debian": [
+"http://ftp.caliu.cat/debian",
+"http://debian.grn.cat/debian",
+"http://mirror.raiolanetworks.com/debian",
+"http://debian.redparra.com/debian",
+"http://ftp.cica.es/debian",
+"http://repo.ifca.es/debian",
+"http://debian.redimadrid.es/debian",
+"http://ftp.udc.es/debian",
+"http://softlibre.unizar.es/debian"
+],
+"ubuntu": [
+"http://mirror.raiolanetworks.com/ubuntu",
+"https://labs.eif.urjc.es/mirror/ubuntu",
+"http://ubuntu.cica.es/ubuntu",
+"http://ftp.caliu.cat/pub/distribucions/ubuntu/archive",
+"https://ftp.csuc.cat/ubuntu/archive",
+"http://softlibre.unizar.es/ubuntu/archive",
+"https://ubuntu.depo.gal",
+"https://ubuntu.uvigo.es",
+"http://ubuntu.grn.cat/ubuntu"
+]
+},
+"FI": {
+"debian": [
+"http://mirror.5i.fi/debian",
+"http://debian.web.trex.fi/debian",
+"http://ftp.fi.debian.org/debian"
+],
+"ubuntu": [
+"http://mirrors.nic.funet.fi/ubuntu",
+"https://mirror.5i.fi/ubuntu",
+"https://ubuntu.web.trex.fi/ubuntu",
+"https://mirror.clientvps.com/ubuntu",
+"https://mirror.fi.ossplanet.net/ubuntu"
+]
+},
+"FR": {
+"debian": [
+"http://mirror.debian.ikoula.com/debian",
+"http://debian.apt-mirror.de/debian",
+"http://mirror.apio-sys.fr/debian",
+"http://ftp.ec-m.fr/debian",
+"http://mirror.ibcp.fr/debian",
+"http://mirrors.ircam.fr/pub/debian",
+"http://mirror.johnnybegood.fr/debian",
+"http://ftp.lip6.fr/pub/linux/distributions/debian",
+"http://debian.obspm.fr/debian",
+"http://debian.polytech-lille.fr/debian",
+"http://deb.syxpi.fr/debian",
+"http://ftp.u-strasbg.fr/debian",
+"http://miroir.univ-lorraine.fr/debian",
+"http://mirror.abaclouda.net/debian",
+"http://mirror.gitoyen.net/debian",
+"http://deb-mir1.naitways.net/debian",
+"http://debian.mirrors.ovh.net/debian",
+"http://debian.proxad.net/debian",
+"http://apt.tetaneutral.net/debian",
+"http://ftp.fr.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.geekonweb.fr/ubuntu",
+"https://mirror.ubuntu.ikoula.com",
+"http://ubuntu.univ-reims.fr/ubuntu",
+"https://ubuntu.mirrors.ovh.net/ubuntu",
+"http://mirror.plusserver.com/ubuntu/ubuntu",
+"http://miroir.univ-lorraine.fr/ubuntu",
+"https://mirror.cosmiclinux.com/ubuntu",
+"https://mirror.its-tps.fr/ubuntu",
+"https://mirror.johnnybegood.fr/ubuntu",
+"http://mirrors.ircam.fr/pub/ubuntu/archive",
+"http://ubuntu.univ-nantes.fr/ubuntu",
+"https://www-ftp.lip6.fr/pub/linux/distributions/Ubuntu/archive",
+"https://ftp.u-picardie.fr/mirror/ubuntu/ubuntu",
+"http://distrib-coffee.ipsl.jussieu.fr/pub/linux/ubuntu"
+]
+},
+"GB": {
+"debian": [
+"http://free.hands.com/debian",
+"http://mirror.mythic-beasts.com/debian",
+"http://mirror.cov.ukservers.com/debian",
+"http://ukdebian.mirror.anlx.net/debian",
+"http://uk.mirrors.clouvider.net/debian",
+"http://mirrors.coreix.net/debian",
+"http://mirror.uk.hyehost.net/debian",
+"http://mirror.lchost.net/debian",
+"http://debian.mirror.uk.sargasso.net/debian",
+"http://mirror.vinehost.net/debian",
+"http://ftp.uk.debian.org/debian",
+"http://mirrorservice.org/sites/ftp.debian.org/debian",
+"http://mirror.ox.ac.uk/debian"
+],
+"ubuntu": [
+"http://a.mirror.uk.isp.sky/archive.ubuntu.org/ubuntu",
+"http://b.mirror.uk.isp.sky/archive.ubuntu.org/ubuntu",
+"https://downloads.exascale.co.uk/ubuntu",
+"https://mirror.freethought-internet.co.uk/ubuntu",
+"https://mirror.server.net/ubuntu",
+"http://mirror.vorboss.net/ubuntu-archive",
+"http://mirrors.ukfast.co.uk/sites/archive.ubuntu.com",
+"http://www.mirrorservice.org/sites/archive.ubuntu.com/ubuntu",
+"https://uk.mirrors.clouvider.net/ubuntu",
+"http://mirror.as29550.net/archive.ubuntu.com",
+"http://mirror.eu-lo.kamatera.com/ubuntu",
+"https://mirror.marcusn.net/ubuntu",
+"http://mirror.mythic-beasts.com/ubuntu",
+"http://mirror.ox.ac.uk/sites/archive.ubuntu.com/ubuntu",
+"https://mirror.vinehost.net/ubuntu",
+"http://mirrors.coreix.net/ubuntu",
+"http://mirrors.melbourne.co.uk/ubuntu",
+"http://archive.ubuntu.com/ubuntu"
+]
+},
+"GE": {
+"debian": [
+"http://debian.grena.ge/debian"
+],
+"ubuntu": [
+"https://ubuntu.grena.ge/ubuntu",
+"https://mirror.ordunet.ge/ubuntu"
+]
+},
+"GL": {
+"debian": [],
+"ubuntu": [
+"http://mirror.greennet.gl/ubuntu"
+]
+},
+"GR": {
+"debian": [
+"http://debian.otenet.gr/debian"
+],
+"ubuntu": [
+"http://ftp.cc.uoc.gr/mirrors/linux/ubuntu/packages",
+"http://ubuntu.otenet.gr"
+]
+},
+"HK": {
+"debian": [
+"http://mirror.xtom.com.hk/debian",
+"http://ftp.hk.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.01link.hk/ubuntu",
+"https://mirror.xtom.com.hk/ubuntu",
+"http://ftp.hostrino.com/pub/ubuntu/archive",
+"http://mirror.as.kamatera.com/ubuntu"
+]
+},
+"HR": {
+"debian": [
+"http://debian.carnet.hr/debian",
+"http://debian.iskon.hr/debian",
+"http://ftp.hr.debian.org/debian"
+],
+"ubuntu": [
+"http://ubuntu.grad.hr/ubuntu"
+]
+},
+"HU": {
+"debian": [
+"http://ftp.bme.hu/debian",
+"http://repo.jztkft.hu/debian"
+],
+"ubuntu": [
+"http://repo.jztkft.hu/ubuntu"
+]
+},
+"ID": {
+"debian": [
+"http://mirror.unair.ac.id/debian",
+"http://mr.heru.id/debian",
+"http://kartolo.sby.datautama.net.id/debian"
+],
+"ubuntu": [
+"https://cdn.repo.cloudeka.id/ubuntu",
+"https://cdn.ubuntu.repo.cloudeka.id/ubuntu",
+"https://mr.heru.id/ubuntu",
+"https://linux.domainesia.com/ubuntu/ubuntu-archive",
+"https://mirror.amscloud.co.id/ubuntu",
+"https://mirror.herza.id/ubuntu",
+"https://mirror.nevacloud.com/ubuntu/ubuntu-archive",
+"https://mirror.jagoanhosting.id/ubuntu",
+"http://kartolo.sby.datautama.net.id/ubuntu",
+"https://mirror-gw.elastis.id/ubuntu",
+"https://mirror.citrahost.com/ubuntu",
+"https://mirror.dewabiz.com/ubuntu",
+"https://mirror.hostnic.id/ubuntu",
+"https://mirror.papua.go.id/ubuntu",
+"http://mirror.poliwangi.ac.id/ubuntu",
+"https://mirrors.idcloudhost.com/ubuntu",
+"http://repo.ugm.ac.id/ubuntu",
+"https://repo.usk.ac.id/ubuntu",
+"http://suro.ubaya.ac.id/ubuntu",
+"http://ubuntu.repo.unpas.ac.id/ubuntu"
+]
+},
+"IL": {
+"debian": [
+"http://debian.interhost.co.il/debian"
+],
+"ubuntu": [
+"http://mirror.il-ha.kamatera.com/ubuntu",
+"http://mirror.il-pt.kamatera.com/ubuntu",
+"http://mirror.il-rh.kamatera.com/ubuntu",
+"http://mirror.il-ta.kamatera.com/ubuntu",
+"http://mirror.il.kamatera.com/ubuntu",
+"http://rep-ubuntu-il.upress.io/ubuntu"
+]
+},
+"IN": {
+"debian": [
+"http://mirror.nitc.ac.in/debian",
+"http://debian.mirror.net.in/debian"
+],
+"ubuntu": [
+"https://ubuntu.joy.services/os/linux/ubuntu",
+"http://repos.del.extreme-ix.org/ubuntu",
+"https://ubuntu.excellmedia.net",
+"https://mirror.bharatdatacenter.com/ubuntu",
+"http://mirror.cse.iitk.ac.in/ubuntu",
+"https://mirror.nitc.ac.in/ubuntu",
+"https://mirrors.nxtgen.com/ubuntu-mirror/ubuntu",
+"http://ftp.iitm.ac.in/ubuntu"
+]
+},
+"IR": {
+"debian": [
+"http://mirror.famaserver.com/debian"
+],
+"ubuntu": [
+"https://mirror.iranserver.com/ubuntu",
+"https://ir.archive.ubuntu.com/ubuntu",
+"https://ubuntu.mobinhost.com/ubuntu",
+"https://ubuntu.pishgaman.net/ubuntu",
+"https://mirror.arvancloud.ir/archived",
+"https://mirror.arvancloud.ir/ubuntu",
+"https://mirror.famaserver.com/archive",
+"https://mirror.rasanegar.com/ubuntu",
+"https://repo.linuxmirrors.ir/ubuntu",
+"https://ubuntu.pars.host",
+"https://ubuntu.parsvds.com/ubuntu",
+"http://mirror.faraso.org/ubuntu",
+"https://mirrors.ubuntu.dimit.cloud",
+"http://repo.iut.ac.ir/repo/Ubuntu"
+]
+},
+"IS": {
+"debian": [
+"http://ftp.is.debian.org/debian"
+],
+"ubuntu": [
+"https://ubuntu.hysing.is/ubuntu",
+"https://mirrors.opensource.is/ubuntu"
+]
+},
+"IT": {
+"debian": [
+"http://debian.connesi.it/debian",
+"http://debian.dynamica.it/debian",
+"http://debian.mirror.garr.it/debian",
+"http://ftp.linux.it/debian",
+"http://giano.com.dist.unige.it/debian",
+"http://mirror.units.it/debian",
+"http://ftp.it.debian.org/debian"
+],
+"ubuntu": [
+"https://ubuntu.mirror.garr.it/ubuntu",
+"http://giano.com.dist.unige.it/ubuntu"
+]
+},
+"JP": {
+"debian": [
+"http://ftp.jaist.ac.jp/debian",
+"http://ftp.yz.yamagata-u.ac.jp/debian",
+"http://ftp.maru.co.jp/debian",
+"http://mirrors.xtom.jp/debian"
+],
+"ubuntu": [
+"https://ftp.udx.icscoe.jp/Linux/ubuntu",
+"https://mirror.hashy0917.net/ubuntu",
+"https://mirror.hashy0917.net/ubuntu-ports",
+"https://mirror.kairun.jp/ubuntu",
+"https://mirror.lc/ubuntu",
+"http://archive.g4t1.pro/ubuntu",
+"http://ftp.tsukuba.wide.ad.jp/Linux/ubuntu",
+"https://linux.yz.yamagata-u.ac.jp/ubuntu",
+"https://linux.yz.yamagata-u.ac.jp/pub/linux/ubuntu-ports",
+"https://mirror.nogame-no.life/ubuntu",
+"https://mirrors.krnk.org/ubuntu",
+"https://ftp.sakura.ad.jp/ubuntu"
+]
+},
+"KE": {
+"debian": [
+"http://debian.mirror.liquidtelecom.com/debian",
+"http://debian.mirror.ac.ke/debian"
+],
+"ubuntu": [
+"http://linux.limefiber.ke/ubuntu",
+"http://ubuntu-archive.mirror.liquidtelecom.com/ubuntu",
+"https://ubuntu.mirror.ac.ke/ubuntu"
+]
+},
+"KG": {
+"debian": [],
+"ubuntu": [
+"http://mir.linux.kg/ubuntu"
+]
+},
+"KH": {
+"debian": [
+"http://mirror.sabay.com.kh/debian"
+],
+"ubuntu": [
+"http://mirror.telcotech.com.kh/Linux/ubuntu-releases"
+]
+},
+"KR": {
+"debian": [
+"http://ftp.kaist.ac.kr/debian",
+"http://ftp.lanet.kr/debian",
+"http://ftp.kr.debian.org/debian",
+"http://mirror.yuki.net.uk/debian",
+"http://mirror.pangkin.com/debian"
+],
+"ubuntu": [
+"https://ftp.kaist.ac.kr/ubuntu",
+"https://ftp.kaist.ac.kr/ubuntu-ports",
+"https://mirror.krfoss.org/ubuntu",
+"https://mirror.techlabs.co.kr/ubuntu",
+"https://mirror5.krfoss.org/ubuntu",
+"https://mirror6.krfoss.org/ubuntu",
+"https://mirrors.krfoss.org/ubuntu-ports",
+"https://mirror.eliv.digital/ubuntu",
+"https://mirror.yuki.net.uk/ubuntu",
+"https://mirror.kakao.com/ubuntu",
+"https://mirror.zzunipark.com/ubuntu",
+"https://ftp.lanet.kr/ubuntu",
+"https://mirror.elice.io/ubuntu",
+"https://mirror.wonchan.net/ubuntu",
+"https://repo.morgan.kr/ubuntu"
+]
+},
+"KZ": {
+"debian": [
+"http://mirror.hoster.kz/debian",
+"http://mirror.ps.kz/debian"
+],
+"ubuntu": [
+"https://mirror.fst.kz/ubuntu",
+"http://mirror.hoster.kz/ubuntu",
+"http://mirror.neolabs.kz/ubuntu",
+"http://mirror.ps.kz/ubuntu"
+]
+},
+"LT": {
+"debian": [
+"http://mirror.litnet.lt/debian",
+"http://debian.mirror.vu.lt/debian",
+"http://debian.balt.net/debian",
+"http://ftp.lt.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.bacloud.com/ubuntu-mirror/archive",
+"https://mirror.vpsnet.com/ubuntu",
+"http://ubuntu-archive.mirror.serveriai.lt",
+"http://ubuntu.mirror.vu.lt/ubuntu",
+"http://ftp.litnet.lt/ubuntu"
+]
+},
+"LU": {
+"debian": [
+"http://debian.mirror.root.lu/debian"
+],
+"ubuntu": [
+"http://ubuntu.mirror.root.lu/ubuntu"
+]
+},
+"LV": {
+"debian": [
+"http://mirror.veesp.com/debian",
+"http://mirror.cloudhosting.lv/debian",
+"http://ftp.linux.edu.lv/debian",
+"http://debian.koyanet.lv/debian"
+],
+"ubuntu": [
+"https://ftp.linux.edu.lv/ubuntu",
+"http://mirror.veesp.com/ubuntu",
+"http://mirror.cloudhosting.lv/ubuntu"
+]
+},
+"MA": {
+"debian": [
+"http://mirror.marwan.ma/debian"
+],
+"ubuntu": [
+"https://mirror.marwan.ma/ubuntu"
+]
+},
+"MD": {
+"debian": [
+"http://mirror.ihost.md/debian"
+],
+"ubuntu": [
+"http://mirror.as43289.net/ubuntu",
+"https://mirror.ihost.md/ubuntu"
+]
+},
+"MK": {
+"debian": [
+"http://mirror-mk.interspace.com/debian",
+"http://mirror.a1.mk/debian"
+],
+"ubuntu": [
+"http://mirror-mk.interspace.com/ubuntu",
+"http://mirror.a1.mk/ubuntu",
+"http://mirror.t-home.mk/ubuntu"
+]
+},
+"MX": {
+"debian": [
+"http://debian.vranetworks.lat/debian",
+"http://lidsol.fi-b.unam.mx/debian"
+],
+"ubuntu": []
+},
+"MY": {
+"debian": [
+"http://debian.tuxuri.com/debian"
+],
+"ubuntu": [
+"https://mirrors.ipserverone.com/ubuntu",
+"https://ubuntu.mirror.thegigabit.com/ubuntu",
+"https://ubuntu.tuxuri.com/ubuntu"
+]
+},
+"NA": {
+"debian": [],
+"ubuntu": [
+"http://download.nust.na/pub/ubuntu/ubuntu"
+]
+},
+"NC": {
+"debian": [
+"http://debian.nautile.nc/debian",
+"http://ftp.nc.debian.org/debian"
+],
+"ubuntu": [
+"http://ubuntu.lagoon.nc/ubuntu",
+"http://archive.ubuntu.nautile.nc/ubuntu"
+]
+},
+"NL": {
+"debian": [
+"http://mirror.nl.cdn-perfprod.com/debian",
+"http://mirrors.hostiserver.com/debian",
+"http://mirror.tngnet.com/debian",
+"http://mirror.vpgrp.io/debian",
+"http://mirror.duocast.net/debian",
+"http://mirror.nl.leaseweb.net/debian",
+"http://mirror.pixelhosting.nl/debian",
+"http://debian.snt.utwente.nl/debian",
+"http://mirrors.xtom.nl/debian",
+"http://ftp.nl.debian.org/debian",
+"http://mirror.bgp.rodeo/debian"
+],
+"ubuntu": [
+"http://ubuntu.mirror.true.nl/ubuntu",
+"http://ftp.nluug.nl/os/Linux/distr/ubuntu",
+"http://ftp.snt.utwente.nl/pub/os/linux/ubuntu",
+"https://mirror.bgp.rodeo/ubuntu",
+"https://mirror.lyrahosting.com/ubuntuarchive",
+"https://mirror.nl.altushost.com/ubuntu",
+"https://mirror.nl.leaseweb.net/ubuntu",
+"https://mirror.rtin.bz/ubuntu-archive",
+"https://mirror.tngnet.com/ubuntu",
+"http://mirror.vpgrp.io/ubuntu",
+"https://mirrors.hostiserver.com/ubuntu",
+"https://mirrors.xtom.nl/ubuntu",
+"https://nl.mirrors.clouvider.net/ubuntu",
+"https://ubuntu.mirror.intermax.nl",
+"https://ubuntu.mirror.wearetriple.com/archive",
+"https://mirrors.as215248.net/ubuntu",
+"http://nl3.archive.ubuntu.com/ubuntu",
+"http://ftp.tudelft.nl/archive.ubuntu.com",
+"https://mirror.digitalrepository.eu/ubuntu",
+"http://mirror.eu.kamatera.com/ubuntu",
+"https://mirror.previder.nl/ubuntu",
+"https://nl.mirror.flokinet.net/ubuntu"
+]
+},
+"NO": {
+"debian": [
+"http://ftp.uio.no/debian",
+"http://ftp.no.debian.org/debian"
+],
+"ubuntu": [
+"http://no.mirrors.blix.com/ubuntu",
+"https://ubuntu.hi.no/archive",
+"http://ftp.uninett.no/ubuntu",
+"http://ubuntu.uib.no/archive"
+]
+},
+"NZ": {
+"debian": [
+"http://mirror.fsmg.org.nz/debian",
+"http://ftp.nz.debian.org/debian"
+],
+"ubuntu": [
+"https://mirror.fsmg.org.nz/ubuntu",
+"https://mirror.2degrees.nz/ubuntu",
+"https://ubuntu.btit.nz/ubuntu"
+]
+},
+"PH": {
+"debian": [],
+"ubuntu": [
+"http://mirror.rise.ph/ubuntu"
+]
+},
+"PL": {
+"debian": [
+"http://ftp.pl.debian.org/debian",
+"http://ftp.agh.edu.pl/debian",
+"http://ftp.task.gda.pl/debian",
+"http://ftp.psnc.pl/debian"
+],
+"ubuntu": [
+"https://ubuntu.task.gda.pl/ubuntu",
+"http://ftp.icm.edu.pl/pub/Linux/ubuntu",
+"https://ftp.psnc.pl/linux/ubuntu",
+"http://ubuntu.man.lodz.pl/ubuntu",
+"http://ftp.agh.edu.pl/ubuntu"
+]
+},
+"PR": {
+"debian": [
+"http://mirrors.upr.edu/debian"
+],
+"ubuntu": [
+"https://mirrors.upr.edu/ubuntu"
+]
+},
+"PT": {
+"debian": [
+"http://ftp.pt.debian.org/debian",
+"http://ftp.eq.uc.pt/software/Linux/debian",
+"http://debian.uevora.pt/debian",
+"http://ftp.rnl.tecnico.ulisboa.pt/pub/debian",
+"http://mirrors.up.pt/debian"
+],
+"ubuntu": [
+"http://mirrors.up.pt/ubuntu",
+"http://ubuntu.dcc.fc.up.pt",
+"http://archive.ubuntumirror.dei.uc.pt/ubuntu",
+"http://ftp.dei.uc.pt/pub/linux/ubuntu",
+"http://ftp.rnl.tecnico.ulisboa.pt/pub/ubuntu/archive",
+"http://glua.ua.pt/pub/ubuntu",
+"https://mirrors.webhs.pt/ubuntu"
+]
+},
+"RE": {
+"debian": [
+"http://depot-debian.univ-reunion.fr/debian"
+],
+"ubuntu": []
+},
+"RO": {
+"debian": [
+"http://mirrors.nxthost.com/debian",
+"http://mirrors.pidginhost.com/debian",
+"http://ro.mirror.flokinet.net/debian",
+"http://mirrors.hosterion.ro/debian",
+"http://mirrors.hostico.ro/debian",
+"http://mirror.linux.ro/debian",
+"http://mirrors.nav.ro/debian"
+],
+"ubuntu": [
+"https://mirrors.hosterion.ro/ubuntu",
+"https://mirror.efect.ro/ubuntu/archive",
+"https://mirror.eu.4psacloud.com/ubuntu",
+"https://mirrors.nav.ro/ubuntu",
+"https://mirrors.nxthost.com/ubuntu",
+"https://mirror.flo.c-f.ro/ubuntu",
+"https://mirror.flokinet.net/ubuntu",
+"https://mirrors.chroot.ro/ubuntu",
+"https://mirrors.hostico.ro/ubuntu/archive",
+"http://mirrors.pidginhost.com/ubuntu",
+"http://ubuntu.mirrors.linux.ro/archive"
+]
+},
+"RS": {
+"debian": [],
+"ubuntu": [
+"http://mirror1.sox.rs/ubuntu/ubuntu",
+"https://mirror1.sox.rs/ubuntu/ubuntu"
+]
+},
+"RU": {
+"debian": [
+"http://ftp.ru.debian.org/debian",
+"http://mirrors.powernet.com.ru/debian",
+"http://mirror.docker.ru/debian",
+"http://mirror.kpfu.ru/debian",
+"http://mirror.mephi.ru/debian",
+"http://mirror.neftm.ru/debian",
+"http://ftp.psn.ru/debian",
+"http://mirror.sprinthost.ru/debian",
+"http://mirror.truenetwork.ru/debian",
+"http://mirror.yandex.ru/debian",
+"http://repository.su/debian"
+],
+"ubuntu": [
+"https://mirror.truenetwork.ru/ubuntu",
+"https://mirror.docker.ru/ubuntu",
+"https://mirror.sprinthost.ru/ubuntu",
+"https://mirror.team-host.ru/ubuntu",
+"https://mirror.neftm.ru/ubuntu",
+"https://mirror.timeweb.ru/ubuntu",
+"https://mirror.nevaedge.net/ubuntu",
+"http://mirror.yandex.ru/ubuntu",
+"http://mirrors.powernet.com.ru/ubuntu",
+"http://mirror.logol.ru/ubuntu"
+]
+},
+"SA": {
+"debian": [
+"http://mirror.maeen.sa/debian"
+],
+"ubuntu": [
+"https://mirror.maeen.sa/apt-mirror"
+]
+},
+"SE": {
+"debian": [
+"http://mirrors.glesys.net/debian",
+"http://ftpmirror1.infania.net/debian",
+"http://mirror.braindrainlan.nu/debian",
+"http://ftp.se.debian.org/debian",
+"http://mirror.zyner.org/debian",
+"http://debian.lth.se/debian",
+"http://mirror.retropc.se/debian",
+"http://debian.mirror.su.se/debian",
+"http://ftp.acc.umu.se/debian"
+],
+"ubuntu": [
+"http://ftp.acc.umu.se/ubuntu",
+"https://mirror.zyner.org/ubuntu",
+"https://ftp.ludd.ltu.se/mirrors/ubuntu",
+"https://mirror.bahnhof.net/ubuntu",
+"http://ftp.lysator.liu.se/ubuntu",
+"https://mirror.improve.nordlo.cloud/ubuntu",
+"https://ftpmirror1.infania.net/ubuntu"
+]
+},
+"SG": {
+"debian": [
+"http://mirror.sg.gs/debian",
+"http://mirror.djvg.sg/debian"
+],
+"ubuntu": [
+"http://ossmirror.mycloud.services/os/linux/ubuntu",
+"http://mirror.sg.gs/ubuntu",
+"https://mirror.freedif.org/ubuntu",
+"https://mirror.sg/ubuntu",
+"http://mirror.soonkeat.sg/ubuntu",
+"http://mirror.aktkn.sg/ubuntu",
+"http://mirror.kst.asia/ubuntu",
+"https://mirror.mvizn.com/ubuntu",
+"https://sg-mirrors.vhost.vn/ubuntu"
+]
+},
+"SI": {
+"debian": [],
+"ubuntu": [
+"http://ftp.arnes.si/pub/mirrors/ubuntu"
+]
+},
+"SK": {
+"debian": [
+"http://ftp.sk.debian.org/debian",
+"http://ftp.antik.sk/debian",
+"http://deb.bbxnet.sk/debian",
+"http://ftp.debian.sk/debian"
+],
+"ubuntu": [
+"https://mirror.vnet.sk/ubuntu",
+"http://ftp.energotel.sk/pub/linux/ubuntu",
+"https://mirror.tuke.sk/ubuntu",
+"http://tux.rainside.sk/ubuntu"
+]
+},
+"TH": {
+"debian": [
+"http://ftp.debianclub.org/debian",
+"http://mirror.kku.ac.th/debian",
+"http://mirrors.cloudforest.co.th/debian"
+],
+"ubuntu": [
+"https://mirror.kku.ac.th/ubuntu",
+"https://mirrors.cloudforest.co.th/ubuntu",
+"https://mirror.cmkl.ac.th/ubuntu",
+"http://mirror1.totbb.net/ubuntu",
+"http://mirrors.bangmod.cloud/ubuntu",
+"https://mirrors.psu.ac.th/ubuntu",
+"https://mirror.thaidns.co.th/ubuntu",
+"http://mirror1.ku.ac.th/ubuntu"
+]
+},
+"TR": {
+"debian": [
+"http://ftp.tr.debian.org/debian",
+"http://ftp.linux.org.tr/debian",
+"http://mirror.alastyr.com/debian"
+],
+"ubuntu": [
+"https://mirror.ekiphost.com/ubuntu",
+"https://mirror.netlen.com.tr/ubuntu",
+"https://mirror.premierdc.com.tr/ubuntu",
+"https://ftp.linux.org.tr/ubuntu",
+"https://mirror.alastyr.com/ubuntu/ubuntu-archive",
+"https://mirror.domainhizmetleri.com/ubuntu",
+"https://mirror.ixirhost.com/ubuntu",
+"https://mirror.verinomi.com/ubuntu/ubuntu-archive",
+"https://mirror.veritescil.com.tr/ubuntu",
+"http://mirror.kapteyan.com.tr/ubuntu",
+"https://mirror.rabisu.com/ubuntu/ubuntu-archive"
+]
+},
+"TW": {
+"debian": [
+"http://tw1.mirror.blendbyte.net/debian",
+"http://ftp.tw.debian.org/debian",
+"http://mirror.twds.com.tw/debian",
+"http://debian.ccns.ncku.edu.tw/debian",
+"http://debian.csie.ntu.edu.tw/debian",
+"http://debian.cs.nycu.edu.tw/debian",
+"http://opensource.nchc.org.tw/debian"
+],
+"ubuntu": [
+"https://mirror.twds.com.tw/ubuntu",
+"https://tw1.mirror.blendbyte.net/ubuntu",
+"http://free.nchc.org.tw/ubuntu",
+"http://ftp.tw.debian.org/ubuntu",
+"https://ubuntu.ccns.ncku.edu.tw/ubuntu",
+"https://mirror.ossplanet.net/ubuntu",
+"https://ftp.tc.edu.tw/Linux/ubuntu",
+"http://ftp.tku.edu.tw/ubuntu",
+"http://ubuntu.cs.nctu.edu.tw/ubuntu",
+"http://ftp.mirror.tw/pub/ubuntu/ubuntu"
+]
+},
+"TZ": {
+"debian": [],
+"ubuntu": [
+"http://mirror.aptus.co.tz/pub/ubuntuarchive"
+]
+},
+"UA": {
+"debian": [
+"http://mirror.ukrnames.com/debian",
+"http://mirror.mirohost.net/debian",
+"http://debian.volia.net/debian",
+"http://distrohub.kyiv.ua/debian"
+],
+"ubuntu": [
+"https://ubuntu.ip-connect.vn.ua",
+"http://ubuntu.volia.net/ubuntu-archive",
+"https://distrohub.kyiv.ua/ubuntu",
+"http://mirror.mirohost.net/ubuntu",
+"https://ubuntu.netforce.hosting/ubuntu"
+]
+},
+"UG": {
+"debian": [],
+"ubuntu": [
+"http://mirror.renu.ac.ug/ubuntu"
+]
+},
+"US": {
+"debian": [
+"http://mirror.0x626b.com/debian",
+"http://mirror.141networks.com/debian",
+"http://debian.mirror.constant.com/debian",
+"http://mirror.phoenix.ioflood.com/debian",
+"http://mirror.shomepower.com/debian",
+"http://mirror.tzulo.com/debian",
+"http://mirrors.xtom.com/debian",
+"http://mirrors.ocf.berkeley.edu/debian",
+"http://mirrors.bloomu.edu/debian",
+"http://repo.ialab.dsu.edu/debian",
+"http://debian.cc.lehigh.edu/debian",
+"http://debian.csail.mit.edu/debian",
+"http://mirrors.egr.msu.edu/debian",
+"http://mirrors.lug.mtu.edu/debian",
+"http://plug-mirror.rcac.purdue.edu/debian",
+"http://debian.cif.rochester.edu/debian",
+"http://mirror.siena.edu/debian",
+"http://debian.uchicago.edu/debian",
+"http://mirror.lug.umbc.edu/debian",
+"http://mirrors.vcea.wsu.edu/debian",
+"http://mirrors.accretive-networks.net/debian",
+"http://la.mirrors.clouvider.net/debian",
+"http://nyc.mirrors.clouvider.net/debian",
+"http://mirror.us.leaseweb.net/debian",
+"http://mirror.us.oneandone.net/debian",
+"http://mirror.steadfast.net/debian",
+"http://debian-archive.trafficmanager.net/debian",
+"http://lethe.chinstrap.org/debian",
+"http://ftp.us.debian.org/debian",
+"http://mirror.keystealth.org/debian",
+"http://debian.osuosl.org/debian"
+],
+"ubuntu": [
+"https://dtw-mirror.rackgenius.com/ubuntu",
+"https://mirror.enzu.com/ubuntu",
+"https://mirror.pilotfiber.com/ubuntu",
+"https://mirror.tzulo.com/ubuntu",
+"https://mirrors.iu13.net/ubuntu",
+"https://mirror.fmt-2.serverforge.org/ubuntu-ports",
+"http://mirror.math.princeton.edu/pub/ubuntu",
+"http://mirror.pit.teraswitch.com/ubuntu",
+"https://mirror.rnet.missouri.edu/ubuntu",
+"https://mirror.shomepower.com/ubuntu",
+"https://mirrors.idacore.com/ubuntu",
+"https://mirrors.vanoppen.com/ubuntu",
+"https://dal.mirrors.clouvider.net/ubuntu",
+"https://la.mirrors.clouvider.net/ubuntu",
+"http://mirror.lostpacket.org/ubuntu",
+"http://mirror.arizona.edu/ubuntu",
+"https://mirror.cs.odu.edu/ubuntu",
+"https://mirror.fcix.net/ubuntu",
+"https://mirror.hoobly.com/ubuntu",
+"https://mirror.its.umich.edu/ubuntu",
+"https://mirror.latigo.net/ubuntu",
+"https://mirror.liberty-connect.com/ubuntu",
+"https://mirror.lstn.net/ubuntu",
+"http://mirror.n5tech.com/ubuntu",
+"http://mirror.nodesdirect.com/ubuntu",
+"https://mirror.servaxnet.com/ubuntu",
+"https://mirror.ubuntu.serverforge.org",
+"https://mirror.umd.edu/ubuntu",
+"https://mirror.us.leaseweb.net/ubuntu",
+"https://mirrors.egr.msu.edu/ubuntu",
+"http://mirrors.rit.edu/ubuntu",
+"https://mirrors.tscak.com/ubuntu",
+"http://mirrors.usinternet.com/ubuntu/archive",
+"https://mirrors.xtom.com/ubuntu",
+"https://nyc.mirrors.clouvider.net/ubuntu",
+"http://plug-mirror.rcac.purdue.edu/ubuntu",
+"http://ubuntu.cs.utah.edu/ubuntu",
+"http://ubuntu.mirror.constant.com",
+"https://ubuntu.mirror.shastacoe.net/ubuntu",
+"https://mirrors.gigenet.com/ubuntu",
+"http://mirror.rustytel.net/ubuntu",
+"http://mirror.siena.edu/ubuntu",
+"http://mirrors.cmich.edu/ubuntu",
+"http://mirrors.us.kernel.org/ubuntu",
+"https://repo.ialab.dsu.edu/ubuntu",
+"http://ubuntu.osuosl.org/ubuntu",
+"http://ftp.usf.edu/pub/ubuntu",
+"https://mirror.clarkson.edu/ubuntu",
+"http://mirror.cogentco.com/pub/linux/ubuntu",
+"http://mirror.cs.jmu.edu/pub/ubuntu",
+"https://mirror.dal.nexril.net/ubuntu",
+"http://mirror.math.ucdavis.edu/ubuntu",
+"http://mirror.metrocast.net/ubuntu",
+"https://mirror.mrjester.net/ubuntu/archive",
+"http://mirror.steadfastnet.com/ubuntu",
+"https://mirror.team-cymru.com/ubuntu",
+"https://mirror.team-cymru.org/ubuntu",
+"http://mirror.uoregon.edu/ubuntu",
+"http://mirror.us-midwest-1.nexcess.net/ubuntu",
+"http://mirror.us-ny2.kamatera.com/ubuntu",
+"http://mirror.us-sc.kamatera.com/ubuntu",
+"http://mirror.us-tx.kamatera.com/ubuntu",
+"http://mirrors.accretive-networks.net/ubuntu",
+"http://mirrors.arpnetworks.com/Ubuntu",
+"https://mirrors.bmcc.edu/ubuntu",
+"http://mirrors.cat.pdx.edu/ubuntu",
+"http://mirrors.liquidweb.com/ubuntu",
+"http://mirrors.lug.mtu.edu/ubuntu",
+"http://mirrors.maine.edu/ubuntu",
+"http://mirrors.mit.edu/ubuntu",
+"http://mirrors.ocf.berkeley.edu/ubuntu",
+"https://mirrors.ocf.berkeley.edu/ubuntu-ports",
+"https://mirrors.sarak.as/ubuntu",
+"http://mirrors.sonic.net/ubuntu",
+"https://mirrors.vcea.wsu.edu/ubuntu",
+"http://mirrors.xmission.com/ubuntu",
+"http://pubmirrors.dal.corespace.com/ubuntu",
+"http://ubuntu.mirrors.pair.com/archive",
+"http://ubuntu.phoenixnap.com/ubuntu",
+"http://www.gtlib.gatech.edu/pub/ubuntu",
+"http://babylon.cs.uh.edu/mirror-sites/ubuntu",
+"https://mirror.d.umn.edu/ubuntu",
+"http://ubuntu.securedservers.com"
+]
+},
+"UY": {
+"debian": [
+"http://repos.interior.edu.uy/debian",
+"http://mirror.undernet.uy/debian"
+],
+"ubuntu": [
+"https://ubuntu.repo.cure.edu.uy/ubuntu",
+"http://repos.interior.edu.uy/ubuntu",
+"https://repos.interior.edu.uy/ubuntu"
+]
+},
+"VN": {
+"debian": [
+"http://debian.xtdv.net/debian",
+"http://mirror.bizflycloud.vn/debian"
+],
+"ubuntu": [
+"https://mirror.azvps.vn/ubuntu",
+"https://ubuntu.vpsttt.com/ubuntu",
+"http://mirror.bizflycloud.vn/ubuntu",
+"https://mirror.clearsky.vn/ubuntu",
+"http://mirror.vietnix.vn/ubuntu",
+"http://mirror.viettelcloud.vn/ubuntu",
+"https://mirrors.bkns.vn/ubuntu",
+"https://mirrors.gofiber.vn/ubuntu",
+"https://mirrors.tino.org/ubuntu",
+"https://vn-mirrors.vhost.vn/ubuntu",
+"http://mirrors.nhanhoa.com/ubuntu"
+]
+},
+"ZA": {
+"debian": [
+"http://debian.as3741.net/debian",
+"http://debian.saix.net"
+],
+"ubuntu": [
+"http://mirror.hostafrica.co.za/ubuntu",
+"https://ubuntu.mirror.net.za",
+"http://ubuntu.mirror.rain.co.za/ubuntu"
+]
+}
+}

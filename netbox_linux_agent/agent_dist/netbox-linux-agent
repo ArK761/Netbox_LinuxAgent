@@ -1,0 +1,3190 @@
+#!/usr/bin/env python3
+"""netbox-linux-agent - inventory and package updates of a Linux server for the NetBox plugin netbox_linux_agent.
+
+Runs as root (systemd). It only connects OUT to NetBox, nothing listens on this server.
+NetBox can ask only for the ACTIONS below; package names are accepted only from the agent's own list of available updates.
+Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).
+"""
+import argparse
+import base64
+import fcntl
+import getpass
+import glob
+import gzip
+import grp
+import hashlib
+import hmac
+import json
+import os
+import platform
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+from email.utils import mktime_tz, parsedate_tz
+
+VERSION = "0.9.11"
+MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
+CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
+STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
+DEFAULTS = {
+    "NETBOX_URL": "",        # https://<netbox>/api/plugins/linux-agent/agent/
+    "KEY": "",               # token: NetBox makes it when you approve this server, the agent downloads it by itself
+    "ALLOW_UPDATES": "yes",  # no = NetBox can only read, never install anything here
+    "ALLOW_SELF_UPDATE": "yes",  # no = NetBox cannot replace this agent with a newer version
+    "FORBID_ACCOUNTS": "no",  # yes = never change SSH keys and users here; otherwise the switch of this server in NetBox decides
+    "ALLOW_HTTP": "no",      # yes = plain http allowed (the key travels unencrypted)
+}
+# THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
+ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
+JOB_TIMEOUT = 2 * 3600
+METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
+ENV = dict(os.environ, LC_ALL="C", LANG="C", DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="l",
+           PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin")
+APT_OPTS = ["-y", "--no-remove", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+            "-o", "DPkg::Lock::Timeout=300"]
+
+
+def log(msg):
+    print(msg, flush=True)  # systemd journal
+
+
+# ---------------------------------------------------------------- config
+
+def load_conf():
+    conf = dict(DEFAULTS)
+    try:
+        with open(CONF_FILE) as f:
+            for line in f:
+                m = re.match(r'^\s*([A-Z_]+)\s*=\s*"?(.*?)"?\s*$', line)
+                if m and m.group(1) in conf:
+                    conf[m.group(1)] = m.group(2)
+    except FileNotFoundError:
+        pass
+    return conf
+
+
+def save_conf(conf):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF_FILE) or ".")  # mkstemp = 0600
+    with os.fdopen(fd, "w") as f:
+        f.write("# netbox-linux-agent (root only: it holds the key). Change: netbox-linux-agent --set NAME value\n")
+        for k in DEFAULTS:
+            f.write('%s="%s"\n' % (k, conf[k]))
+    os.replace(tmp, CONF_FILE)
+
+
+def machine_id():
+    """Hash of /etc/machine-id: NetBox binds the token to this machine, so a copied token does not work elsewhere."""
+    mid = read("/etc/machine-id").strip()
+    return hashlib.sha256(("netbox-linux-agent:" + mid).encode()).hexdigest()[:32] if mid else ""
+
+
+def yes(value):
+    return str(value).lower() in ("yes", "1", "true", "on")
+
+
+# ---------------------------------------------------------------- helpers
+
+def run(cmd, timeout=120):
+    """(exit code, stdout); never raises. No shell, ever."""
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                           env=ENV, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+
+
+def have(cmd):
+    return shutil.which(cmd, path=ENV["PATH"]) is not None
+
+
+def read(path, limit=65536):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(limit)
+    except (OSError, ValueError):
+        return ""
+
+
+# ---------------------------------------------------------------- packages
+
+def manager():
+    if have("apt-get") and have("dpkg-query"):
+        return "apt"
+    if have("dnf") and have("rpm"):
+        return "dnf"
+    return ""
+
+
+def parse_dpkg(out, manual=()):
+    rows = []
+    for line in out.splitlines():
+        p = line.split("\t")
+        if len(p) == 5 and p[0].startswith(("ii", "hi")):
+            rows.append({"name": p[1], "version": p[2], "arch": p[3], "summary": p[4], "manual": p[1] in manual,
+                         "held": p[0][0] == "h"})  # apt-mark hold
+    return rows
+
+
+def parse_rpm(out):
+    rows = []
+    for line in out.splitlines():
+        p = line.split("\t")
+        if len(p) == 4 and p[0] != "gpg-pubkey":
+            ver = p[1][len("(none):"):] if p[1].startswith("(none):") else p[1]
+            rows.append({"name": p[0], "version": ver, "arch": p[2], "summary": p[3], "manual": False})
+    return rows
+
+
+def parse_apt_upgradable(out):
+    """apt list --upgradable -> {(name, arch): (new version, security)}"""
+    res = {}
+    for line in out.splitlines():
+        m = re.match(r"^([^/\s]+)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from: ", line)
+        if m:
+            res[(m.group(1), m.group(4))] = (m.group(3), "-security" in m.group(2))
+    return res
+
+
+def parse_dnf_updates(out, security=""):
+    """dnf check-update -> {(name, arch): (new version, security)}; security = dnf updateinfo list security"""
+    sec = set(re.findall(r"(\S+)\s*$", security, re.M))
+    res = {}
+    for line in out.splitlines():
+        if line.startswith("Obsoleting"):
+            break
+        p = line.split()
+        if len(p) == 3 and "." in p[0] and re.match(r"^[\d:]*\w", p[1]):
+            name, arch = p[0].rsplit(".", 1)
+            res[(name, arch)] = (p[1], "%s-%s.%s" % (name, p[1].split(":", 1)[-1], arch) in sec)
+    return res
+
+
+def refresh_metadata(force=False):
+    """Refresh the repository lists when old. Returns an error text ('' = OK)."""
+    stamp = os.path.join(STATE_DIR, "metadata")
+    try:
+        fresh = 0 <= time.time() - os.path.getmtime(stamp) < METADATA_AGE
+    except OSError:
+        fresh = False
+    if fresh and not force:
+        return read(stamp)
+    cmd = {"apt": ["apt-get", "-q", "-o", "DPkg::Lock::Timeout=120", "update"], "dnf": ["dnf", "-q", "makecache"]}.get(manager())
+    if not cmd:
+        return "no supported package manager (apt, dnf)"
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, timeout=900)
+        text = p.stdout.decode("utf-8", "replace")
+        bad = [x for x in text.splitlines() if x.startswith(("E:", "W: Failed", "Err:", "Error"))]
+        err = "\n".join(bad or text.splitlines()[-3:])[:1000] if p.returncode or bad else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = str(e)[:1000]
+    with open(stamp, "w") as f:
+        f.write(err)
+    return err
+
+
+def packages():
+    """Every installed package; 'new' = version available in the repositories, 'security' = security update."""
+    if manager() == "apt":
+        fmt = "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${binary:Summary}\n"
+        manual = {x.split(":")[0] for x in run(["apt-mark", "showmanual"])[1].split()}
+        rows = parse_dpkg(run(["dpkg-query", "-W", "-f", fmt])[1], manual)
+        for name in run(["apt-mark", "showhold"])[1].split():
+            name, _, arch = name.partition(":")
+            mine = [r for r in rows if r["name"] == name and arch in ("", r["arch"])]
+            for r in mine:
+                r["held"] = True
+            if not mine:  # held, but not installed (nobody can install it by mistake): shown too
+                rows.append({"name": name, "version": "", "arch": arch, "summary": "", "manual": False, "held": True})
+        updates = parse_apt_upgradable(run(["apt", "list", "--upgradable"])[1])
+    elif manager() == "dnf":
+        rows = parse_rpm(run(["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SUMMARY}\n"])[1])
+        code, out = run(["dnf", "-q", "check-update"], 600)
+        updates = {}
+        if code == 100:
+            sec = run(["dnf", "-q", "updateinfo", "list", "--security"], 600)[1]
+            if not sec.strip():
+                sec = run(["dnf", "-q", "updateinfo", "list", "security"], 600)[1]
+            updates = parse_dnf_updates(out, sec)
+    else:
+        return []
+    seen = set()
+    for r in rows:
+        key = (r["name"], r["arch"])
+        # "all" packages are listed by apt with the native architecture on some releases
+        new = updates.get(key) or (updates.get((r["name"], native_arch())) if r["arch"] == "all" else None)
+        if new and key in seen:
+            new = None  # several installed versions (kernel): one update row is enough
+        seen.add(key)
+        r["new"], r["security"] = new if new else ("", False)
+        if r.get("held"):  # the admin stopped its updates: never offered, never counted, only shown
+            r["held_new"], r["new"], r["security"] = r["new"], "", False
+        r["summary"] = r["summary"][:200]
+    return sorted(rows, key=lambda r: (r["name"], r["arch"]))
+
+
+_arch = []
+
+
+def native_arch():
+    if not _arch:
+        _arch.append(run(["dpkg", "--print-architecture"])[1].strip())
+    return _arch[0]
+
+
+def reboot_required():
+    if os.path.exists("/run/reboot-required") or os.path.exists("/var/run/reboot-required"):
+        return True
+    if manager() == "dnf" and have("needs-restarting"):
+        return run(["needs-restarting", "-r"])[0] == 1
+    return manager() == "apt" and newer_kernel(os.uname().release, [os.path.basename(p)[8:] for p in glob.glob("/boot/vmlinuz-*")])
+
+
+def kernel_missing():
+    """The package that brings new kernels (Debian linux-image-amd64, Ubuntu linux-image-generic) when it is not here: without it the server stays
+    on its kernel for ever and says that it is up to date. "" = it is here, or the kernel is not from the distribution (a container, a provider)."""
+    if manager() != "apt":
+        return ""
+    running = os.uname().release
+    rows = [x.split("\t") for x in run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Depends}\n", "linux-image-*"])[1].splitlines()]
+    images = {r[1]: r[2] for r in rows if len(r) == 3 and r[0][1:2] == "i"}
+    if not {"linux-image-" + running, "linux-image-unsigned-" + running} & set(images):
+        return ""
+    if any(re.match(r"linux-image-(?!unsigned-)[a-z]", x) and re.search(r"linux-image-(unsigned-)?\d", needs) for x, needs in images.items()):
+        return ""
+    kind = re.match(r"^(\d+\.\d+)[^-]*(?:-\d+)*-([a-z][a-z0-9-]*)$", running)
+    if not kind:
+        return ""
+    if kind.group(2) != "generic":
+        return "linux-image-" + kind.group(2)
+    # Ubuntu: virtual = the same kernel without drivers for real hardware; hwe = the newer line of an LTS
+    name = "linux-image-generic" if "linux-modules-extra-" + running in installed() else "linux-image-virtual"
+    hwe = "%s-hwe-%s" % (name, os_release().get("VERSION_ID", ""))
+    for x in (name, hwe):
+        if re.search(r"Depends: linux-image-(unsigned-)?%s\." % re.escape(kind.group(1)), run(["apt-cache", "depends", x])[1]):
+            return x
+    return name
+
+
+def newer_kernel(running, installed):
+    """Is a newer kernel of the same kind installed than the running one? (Debian itself does not say it)"""
+    kind = re.compile(r"^(\d[^-]*(?:-\d+)*)-([a-z].*)$")
+    now = kind.match(running)
+    if not now or running not in installed:  # a container or a kernel from elsewhere
+        return False
+    others = [m.group(1) for m in map(kind.match, installed) if m and m.group(2) == now.group(2)]
+    return any(run(["dpkg", "--compare-versions", v, "gt", now.group(1)])[0] == 0 for v in others)
+
+
+def apt_busy():
+    """Does somebody install packages just now?"""
+    try:
+        with open("/var/lib/dpkg/lock-frontend", "a") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def boot_id():
+    """Different after every boot, in a container too (there boot_id belongs to the host, so the start of PID 1 is added)."""
+    return read("/proc/sys/kernel/random/boot_id").strip() + ":" + (read("/proc/1/stat").rpartition(")")[2].split() + [""] * 20)[19]
+
+
+def after_reboot(saved):
+    """The reboot job ends when the server is really back: (status, output)."""
+    if saved["boot"] != boot_id():
+        return "ok", "the server was rebooted and is back"
+    if time.time() - saved["time"] > 600:
+        return "failed", "the server did not reboot in 10 minutes, was the reboot cancelled?"
+    return "running", "the server is rebooting now"
+
+
+def may_reboot():
+    """Only when the system really needs it, whatever NetBox says."""
+    if not reboot_required():
+        return "failed", "this server does not need a reboot, nothing done"
+    if manager() == "apt" and apt_busy():
+        return "failed", "packages are being installed just now, nothing done"
+    return "rebooting", "the server is rebooting now"
+
+
+# ---------------------------------------------------------------- system
+
+def os_release():
+    data = {}
+    for line in (read("/etc/os-release") or read("/usr/lib/os-release")).splitlines():
+        k, _, v = line.partition("=")
+        data[k] = v.strip().strip("\"'")
+    point = read("/etc/debian_version").strip()  # 12.8, os-release has only 12
+    if data.get("ID") == "debian" and re.match(r"^\d+\.\d+$", point):
+        data["PRETTY_NAME"] = data.get("PRETTY_NAME", "").replace("Linux " + data.get("VERSION_ID", "?"), "Linux " + point)
+        data["VERSION_ID"] = point
+    return data
+
+
+def system():
+    osr = os_release()
+    mem = dict(re.findall(r"^(\w+):\s+(\d+)", read("/proc/meminfo"), re.M))
+    disks = []
+    seen = set()
+    for line in read("/proc/mounts").splitlines():
+        p = line.split()
+        if len(p) < 3 or not p[0].startswith("/dev/") or p[0].startswith("/dev/loop") or p[0] in seen:
+            continue
+        mnt = p[1].replace("\\040", " ")
+        if not os.path.isdir(mnt):
+            continue  # a single file bind-mounted (containers)
+        seen.add(p[0])
+        try:
+            s = os.statvfs(mnt)
+        except OSError:
+            continue
+        if s.f_flag & os.ST_RDONLY:
+            continue  # images (snap, squashfs, cdrom) are always full
+        total, used = s.f_blocks * s.f_frsize, (s.f_blocks - s.f_bfree) * s.f_frsize
+        if total:
+            disks.append({"mount": mnt, "total": total, "pct": round(100 * used / (used + s.f_bavail * s.f_frsize or 1))})
+    up = read("/proc/uptime").split()
+    ips = re.findall(r"^\d+:\s+(\S+)\s+inet6?\s+(\S+)", run(["ip", "-o", "addr", "show", "scope", "global"])[1], re.M)
+    return {
+        "hostname": socket.gethostname(), "os": osr.get("PRETTY_NAME", ""), "os_id": osr.get("ID", ""),
+        "os_version": osr.get("VERSION_ID", ""), "kernel": platform.release(), "arch": platform.machine(),
+        "cpus": os.cpu_count() or 0, "mem_total": int(mem.get("MemTotal", 0)) * 1024,
+        "mem_available": int(mem.get("MemAvailable", 0)) * 1024, "disks": disks,
+        "uptime": int(float(up[0])) if up else 0, "ips": ["%s %s" % x for x in ips][:50], "manager": manager(),
+        "kernel_missing": kernel_missing(), "root_ssh": sshd_config().get("permitrootlogin", ""),
+    }
+
+
+# ---------------------------------------------------------------- software outside packages
+
+VERSION_FILES = (  # (file, regex); the first match wins
+    ("release.yaml", r'^version:\s*["\']?([^"\'\s]+)'),
+    ("netbox/release.yaml", r'^version:\s*["\']?([^"\'\s]+)'),       # /opt/netbox
+    ("package.json", r'"version"\s*:\s*"([^"]+)"'),
+    ("pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
+    ("product-info.json", r'"version"\s*:\s*"([^"]+)"'),
+    ("version.php", r"\$OC_VersionString\s*=\s*'([^']+)'"),          # Nextcloud
+    ("wp-includes/version.php", r"\$wp_version\s*=\s*'([^']+)'"),    # WordPress
+    ("VERSION", r"^v?(\d[\w.+-]*)\s*$"),
+    ("version", r"^v?(\d[\w.+-]*)\s*$"),
+    ("version.txt", r"^v?(\d[\w.+-]*)\s*$"),
+    ("RELEASE", r"^v?(\d[\w.+-]*)\s*$"),
+)
+
+
+def dir_version(path):
+    for name, rx in VERSION_FILES:
+        f = os.path.join(path, name)
+        if os.path.isfile(f):
+            m = re.search(rx, read(f), re.M)
+            if m:
+                return m.group(1)[:60]
+    m = re.search(r"[-_]v?(\d+(?:\.\d+)+[\w.+-]*)$", os.path.basename(os.path.realpath(path)))  # app-1.2.3 / symlink to it
+    if m:
+        return m.group(1)
+    head = read(os.path.join(path, ".git", "HEAD")).strip()
+    if head:
+        return "git " + (head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else head[:10])
+    return ""
+
+
+def owner_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def package_of(path):
+    if manager() == "apt":
+        out = run(["dpkg", "-S", path])[1]
+        return out.split(":")[0].strip() if out else ""
+    if manager() == "dnf":
+        code, out = run(["rpm", "-qf", "--qf", "%{NAME}\n", path])
+        return out.split("\n")[0] if code == 0 else ""
+    return ""
+
+
+def software():
+    rows = []
+
+    def add(kind, name, version="", path="", owner="", info=""):
+        rows.append({"kind": kind, "name": name[:200], "version": version[:100], "path": path[:300], "owner": owner[:100], "info": info[:300]})
+
+    for base in ("/opt", "/srv", "/var/www", "/usr/local"):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in names[:200]:
+            p = os.path.join(base, n)
+            if n.startswith(".") or not os.path.isdir(p):
+                continue
+            if base == "/usr/local" and n in ("bin", "sbin", "lib", "lib64", "libexec", "share", "man", "etc", "include", "src", "games"):
+                continue
+            real = os.path.realpath(p)
+            pkg = package_of(p)
+            info = " · ".join(x for x in ("-> " + real if real != p else "", "package " + pkg if pkg else "",
+                                          "git" if os.path.isdir(os.path.join(p, ".git")) else "") if x)
+            add("dir", n, dir_version(p), p, owner_name(os.stat(p).st_uid), info)
+    for base in ("/usr/local/bin", "/usr/local/sbin"):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in names[:200]:
+            p = os.path.join(base, n)
+            if p in ("/usr/local/sbin/netbox-linux-agent", "/usr/local/sbin/netbox-linux-agent.old"):
+                continue  # this agent
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                real = os.path.realpath(p)
+                add("bin", n, "", p, owner_name(os.stat(p).st_uid), "-> " + real if real != p else "")
+    if have("snap"):
+        for line in run(["snap", "list"], 30)[1].splitlines()[1:]:
+            p = line.split()
+            if len(p) >= 4:
+                add("snap", p[0], p[1], "", "", p[3])
+    if have("flatpak"):
+        for line in run(["flatpak", "list", "--app", "--columns=application,version"], 30)[1].splitlines():
+            p = line.split("\t")
+            add("flatpak", p[0], p[1] if len(p) > 1 else "")
+    for tool in ("docker", "podman"):
+        if have(tool):
+            for line in run([tool, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"], 30)[1].splitlines():
+                p = line.split("\t")
+                if len(p) == 3:
+                    img, _, tag = p[1].rpartition(":")
+                    add(tool, p[0], tag if img and "/" not in tag else "", "", "", "%s · %s" % (p[1], p[2]))
+    return rows
+
+
+# ---------------------------------------------------------------- users and rights
+
+ROOT_GROUPS = {"docker", "lxd", "incus-admin", "libvirt", "disk", "shadow"}  # membership is (close to) root without sudo
+
+
+def parse_sudo(out):
+    """sudo -l -U <user> -> its rules, e.g. ['(ALL : ALL) ALL']"""
+    m = re.search(r"may run the following commands[^\n]*:\n(.*)", out, re.S)
+    if not m:
+        return []
+    rules = []
+    for line in m.group(1).splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("(") or not rules:
+            rules.append(s)
+        else:
+            rules[-1] += " " + s  # a wrapped long rule
+    return rules
+
+
+def level_of(uid, groups, rules):
+    if uid == 0:
+        return "root"
+    for r in rules:
+        if re.match(r"^\((ALL|root)\b[^)]*\)\s*(\w+:\s*)*ALL(,|$)", r):
+            return "admin"
+    if ROOT_GROUPS & set(groups):
+        return "root_group"
+    return "limited" if rules else "user"
+
+
+def accounts():
+    """All local accounts and the domain ones (AD, LDAP) that have a home directory or are named in a local group."""
+    found = {u.pw_name: u for u in pwd.getpwall()[:1000]}
+    ids = set()
+    for path in glob.glob("/home/*") + glob.glob("/home/*/*"):  # also /home/DOMAIN/user
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                ids.add(os.stat(path).st_uid)
+        except OSError:
+            pass
+    ids -= {u.pw_uid for u in found.values()}
+    names = {n for g in grp.getgrall() for n in g.gr_mem} - set(found)
+    for get, keys in ((pwd.getpwuid, ids), (pwd.getpwnam, names)):
+        for key in sorted(keys)[:500]:
+            try:
+                u = get(key)
+                found.setdefault(u.pw_name, u)
+            except KeyError:
+                pass  # deleted account
+    return list(found.values())
+
+
+def system_accounts():
+    """Names of the accounts made by the system or by a package. Only these may be hidden, an unknown account is always shown."""
+    names = set("""root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc gnats nobody _apt adm shutdown
+        halt operator ftp dbus messagebus sshd polkitd tss chrony rpc rpcuser nfsnobody apache nginx postfix postdrop""".split())
+    for line in read("/usr/share/base-passwd/passwd.master").splitlines():
+        names.add(line.split(":")[0])
+    for path in glob.glob("/usr/lib/sysusers.d/*.conf"):
+        names.update(re.findall(r"^u!?\s+\"?([\w.-]+)", read(path), re.M))
+    for path in glob.glob("/var/lib/dpkg/info/*.postinst") + glob.glob("/var/lib/dpkg/info/*.preinst"):
+        text = read(path, 1 << 20)
+        if "adduser" in text or "useradd" in text:
+            for command in re.findall(r"\b(?:adduser|useradd)\b((?:[^\n]*\\\n)*[^\n]*)", text):
+                names.update(re.findall(r"(?<![\w./=$-])[A-Za-z_][\w.-]*", command))
+            names.update(re.findall(r"^\s*\w*USER\w*=[\"']?([\w.-]+)[\"']?\s*$", text, re.M | re.I))
+    return names
+
+
+def groups_of(u):
+    names = set()
+    try:
+        ids = os.getgrouplist(u.pw_name, u.pw_gid)
+    except OSError:
+        ids = [u.pw_gid]
+    for gid in ids:
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            pass
+    return sorted(names)
+
+
+def last_logins(people):
+    """{uid: unix time} from lastlog2 (Debian 13+) or /var/log/lastlog."""
+    res, size = {}, struct.calcsize("=i32s256s")
+    db = "/var/lib/lastlog/lastlog2.db"
+    if os.path.isfile(db):
+        try:
+            import sqlite3  # not in python3-minimal
+            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=5)
+            try:
+                names = dict(con.execute("SELECT Name, Time FROM Lastlog2"))
+            finally:
+                con.close()
+            return {u.pw_uid: int(names[u.pw_name]) for u in people if names.get(u.pw_name)}
+        except Exception:  # noqa: BLE001 - only an information, never stop the inventory
+            return res
+    try:
+        with open("/var/log/lastlog", "rb") as f:
+            for u in people:
+                f.seek(u.pw_uid * size)
+                rec = f.read(size)
+                if len(rec) == size:
+                    ts = struct.unpack("=i32s256s", rec)[0]
+                    if ts:
+                        res[u.pw_uid] = ts
+    except (OSError, OverflowError):
+        pass
+    return res
+
+
+KEY_TYPES = r"(?:sk-)?(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+)(?:@openssh\.com)?"
+
+
+def parse_key(line):
+    """One line of authorized_keys -> {type, fp, comment, bits, blob} or None."""
+    line = line.strip()
+    m = None if line.startswith("#") else re.search(r"(?:^|\s)(" + KEY_TYPES + r")\s+([A-Za-z0-9+/]{20,}={0,2})(?:\s+(.*))?$", line)
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+        parts, pos = [], 0
+        while pos < len(raw):
+            size = struct.unpack(">I", raw[pos:pos + 4])[0]
+            if pos + 4 + size > len(raw):
+                return None
+            parts.append(raw[pos + 4:pos + 4 + size])
+            pos += 4 + size
+    except (ValueError, struct.error):
+        return None
+    if len(parts) < 2 or parts[0] != m.group(1).encode():
+        return None
+    number = {"ssh-rsa": 2, "ssh-dss": 1}.get(m.group(1))
+    bits = int.from_bytes(parts[number], "big").bit_length() if number and len(parts) > number else 0
+    return {"type": m.group(1), "fp": "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="),
+            "comment": (m.group(3) or "").strip()[:100], "bits": bits, "blob": m.group(2), "options": bool(line[:m.start(1)].strip())}
+
+
+PAUSED = re.compile(r'^\s*#[#\s]*((?:(?:agent-forwarding|cert-authority|command|environment|expiry-time|from|no-[a-z0-9-]+|permitlisten|permitopen|'
+                    r'port-forwarding|principals|pty|restrict|tunnel|user-rc|verify-required|x11-forwarding)(?:[^\s"]|"(?:[^"\\]|\\.)*")*\s+)?'
+                    + KEY_TYPES + r'\s.*)$', re.I | re.S)
+
+
+def key_line(line):
+    """(key or None, paused). A paused key is a whole good key line with # in front of it, sshd skips it."""
+    m = PAUSED.match(line)
+    return (parse_key(m.group(1)), True) if m else (parse_key(line), False)
+
+
+def ssh_keys(home):
+    """The authorized keys: type, comment, fingerprint and the public key, so that NetBox can carry it to another server.
+    A key with options (command=, from=) stays here: without them it could do more somewhere else, and they may hold a secret."""
+    keys = []
+    for name in ("authorized_keys", "authorized_keys2"):
+        path = os.path.join(home, ".ssh", name)
+        if not os.path.isfile(path):  # a user could put a pipe here: never open anything else than a file
+            continue
+        for line in read(path, 1 << 20).splitlines():
+            k, paused = key_line(line)
+            if k:
+                row = dict({x: k[x] for x in ("type", "fp", "comment", "bits", "options")}, paused=paused)
+                if not k["options"]:
+                    try:
+                        row["line"] = clean_key((k["type"] + " " + k["blob"] + " " + k["comment"]).strip())
+                    except ValueError:  # too weak to be given anywhere
+                        pass
+                keys.append(row)
+    return keys[:200]
+
+
+def users():
+    shadow, expired = {}, {}
+    local = {x.split(":")[0] for x in read("/etc/passwd", 1 << 20).splitlines()}
+    for line in read("/etc/shadow", 1 << 20).splitlines():
+        p = line.split(":")
+        if len(p) > 1:  # only the state leaves this server, never the hash
+            expired[p[0]] = len(p) > 7 and p[7].isdigit() and int(p[7]) <= time.time() // 86400
+            shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
+    people, sudo, codes = accounts(), have("sudo"), login_states()
+    logins, made_by_system = last_logins(people), system_accounts()
+    rows = []
+    for u in people:
+        groups, keys = groups_of(u), ssh_keys(u.pw_dir)
+        rules = parse_sudo(run(["sudo", "-n", "-l", "-U", u.pw_name], 20)[1]) if sudo and u.pw_uid else []
+        shell_ok = not u.pw_shell.endswith(("nologin", "false", "/sync", "/shutdown", "/halt"))
+        rows.append({
+            "name": u.pw_name, "uid": u.pw_uid, "gecos": u.pw_gecos.split(",")[0][:100], "home": u.pw_dir, "shell": u.pw_shell,
+            "groups": groups, "sudo": [r[:300] for r in rules[:30]], "level": level_of(u.pw_uid, groups, rules),
+            "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000 or u.pw_name not in made_by_system, "password": shadow.get(u.pw_name, ""),
+            "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys if not k["paused"]], "keys": keys,
+            "disabled": expired.get(u.pw_name, False), "local": u.pw_name in local, "last_login": logins.get(u.pw_uid, 0),
+        })
+        if u.pw_name in codes:
+            why = login_good(u.pw_name)
+            rows[-1].update(shell=login_state()["users"][u.pw_name].get("shell") or u.pw_shell, code=dict(codes[u.pw_name], **({"state": "broken", "why": why} if why else {})))
+            rows[-1]["sudo"] = [x for x in rows[-1]["sudo"] if "--login-window" not in x]  # the rule of the window is no right
+            rows[-1]["level"] = level_of(u.pw_uid, groups, rows[-1]["sudo"])
+    return rows
+
+
+# ---------------------------------------------------------------- changes of accounts (not with FORBID_ACCOUNTS=yes)
+
+def as_user(u, func):
+    """Run func() in a child process with the rights of this user: root must never write into a directory a user controls
+    (a link there could lead anywhere). Returns (ok, text)."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.initgroups(u.pw_name, u.pw_gid)
+            os.setgid(u.pw_gid)
+            os.setuid(u.pw_uid)
+            os.umask(0o077)
+            answer = "1" + func()
+        except Exception as e:  # noqa: BLE001 - reported to the parent
+            answer = "0%s" % e
+        os.write(w, answer.encode("utf-8", "replace")[:2000])
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as f:
+        text = f.read().decode("utf-8", "replace")
+    os.waitpid(pid, 0)
+    return text[:1] == "1", text[1:]
+
+
+def edit_keys(home, add="", fp="", do="remove"):
+    """Runs as the user. Adds one line, or removes / pauses (# in front) / resumes the lines with one fingerprint, everything else stays as it is."""
+    folder = os.path.join(home, ".ssh")
+    if not os.path.isdir(home):
+        raise ValueError("the home directory %s does not exist" % home)
+    if add and not os.path.isdir(folder):
+        os.mkdir(folder, 0o700)
+    changed = 0
+    for name in ("authorized_keys",) if add else ("authorized_keys", "authorized_keys2"):
+        path, text = os.path.join(folder, name), ""
+        if os.path.lexists(path):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_size > 1 << 20:
+                    raise ValueError("%s is not a usual file" % path)
+                text = f.read().decode("utf-8", "surrogateescape")
+        elif not add:
+            continue
+        lines = text.splitlines(True)
+        if add:
+            same = [paused for k, paused in map(key_line, lines) if k and k["fp"] == parse_key(add)["fp"]]
+            if same and all(same):
+                raise ValueError("the key is there but paused, resume it")
+            if same:
+                return "the key is already there"
+            new = text + ("\n" if text and not text.endswith("\n") else "") + add + "\n"
+        else:
+            new = ""
+            for x in lines:
+                k, paused = key_line(x)
+                if k and k["fp"] == fp:
+                    x = "" if do == "remove" else "# " + x if do == "pause" and not paused else PAUSED.match(x).group(1) if do == "resume" and paused else x
+                new += x
+        if new == text:
+            continue
+        fd = os.open(path + ".nla", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(new.encode("utf-8", "surrogateescape"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".nla", path)
+        changed += 1
+    if not changed:
+        raise ValueError("the key is not there" if do == "remove" else "there is no such key to " + do)
+    return "the key was " + ("added" if add else {"remove": "removed", "pause": "paused", "resume": "resumed"}[do])
+
+
+def clean_key(line):
+    """A new public key: exactly one, without options, strong enough. Returns the line to write."""
+    k = parse_key(line) if re.match(r"^" + KEY_TYPES + r" \S+( [^\n\r]*)?$", line) else None
+    if not k or k["type"] == "ssh-dss" or (k["type"] == "ssh-rsa" and k["bits"] < 2048):
+        raise ValueError("this is not a good public key")
+    return (k["type"] + " " + k["blob"] + " " + re.sub(r"[^\w@.+-]", "_", k["comment"])).strip()
+
+
+def account_job(action, params):
+    """Everything is checked here again, whatever NetBox says."""
+    name = str(params.get("user", ""))
+    people = users()
+    u = next((x for x in people if x["name"] == name), None)
+    if u is None or not u["human"]:
+        return "failed", "unknown or system account, nothing done"
+    try:
+        if action.startswith("key_"):
+            entry = pwd.getpwnam(name)
+            line = clean_key(str(params.get("key", ""))) if action == "key_add" else ""
+            ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line, fp=str(params.get("fp", "")), do=action[4:]))
+            if ok and have("restorecon"):
+                run(["restorecon", "-R", os.path.join(entry.pw_dir, ".ssh")])
+            return ("ok" if ok else "failed"), "%s: %s" % (name, text)
+        if u["uid"] == 0 or not u["local"]:
+            return "failed", "root and domain accounts cannot be locked here, nothing done"
+        return lock_user(u, people) if action == "user_lock" else unlock_user(name)
+    except (ValueError, OSError) as e:
+        return "failed", "%s: %s" % (name, e)
+
+
+def add_user(params, may_install, progress):
+    """A new account of one person: own home directory, NO password (sudo asks for the code from the phone, see login_on).
+    An account, a group or a directory that is already here is never touched."""
+    name, sudo = params.get("user"), params.get("sudo") is True
+    try:
+        if not isinstance(name, str) or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}\Z", name) or name == "root":
+            raise ValueError("bad name of an account, nothing done")
+        line = clean_key(str(params["key"])) if params.get("key") else ""
+        text = unicodedata.normalize("NFKD", str(params.get("name", ""))).encode("ascii", "ignore").decode()
+        full = re.sub(r"[^A-Za-z0-9 .'-]", "", text)[:60].strip()
+        for get, what in ((pwd.getpwnam, "account"), (grp.getgrnam, "group")):
+            try:
+                get(name)
+            except KeyError:
+                continue
+            raise ValueError("the %s %s is already here, nothing done" % (what, name))
+        home = "/home/" + name
+        if os.path.lexists(home):
+            raise ValueError("%s is already here and belongs to somebody else, nothing done" % home)
+        group = "sudo" if manager() == "apt" else "wheel"
+        if sudo and not have("sudo"):
+            if not may_install or not manager():
+                raise ValueError("sudo is not installed and installing is switched off here (ALLOW_UPDATES=no), nothing done")
+            refresh_metadata()
+            code, out = run_job_command((["apt-get"] + APT_OPTS + ["--no-install-recommends"] if manager() == "apt" else ["dnf", "-y"]) + ["install", "sudo"], progress)
+            if code:
+                raise ValueError("sudo cannot be installed, nothing done\n" + out)
+        if sudo:
+            grp.getgrnam(group)
+        code = run(["useradd"] + (["-K", "UID_MIN=%d" % (last_uid() + 1)] if last_uid() else []) + ["-m", "-d", home, "-s", "/bin/bash", "-c", full, name])[0]
+        if code:
+            raise ValueError("useradd: exit code %s" % code)
+        entry = pwd.getpwnam(name)
+        os.chmod(home, 0o700)  # /home belongs to root and the directory was made a moment ago
+        done = ["account %s (%s) made, without a password" % (name, entry.pw_uid)]
+        if sudo:
+            code = run(["usermod", "-aG", group, name])[0]
+            if code:
+                return "failed", "%s\nsudo was not given, usermod: exit code %s" % (done[0], code)
+            done.append("sudo: yes, with a code from the phone")
+        if line:
+            ok, text = as_user(entry, lambda: edit_keys(home, add=line))
+            if ok and have("restorecon"):
+                run(["restorecon", "-R", home + "/.ssh"])
+            done.append(text)
+            if not ok:
+                return "failed", "\n".join(done)
+        return "ok", "\n".join(done)
+    except KeyError:
+        return "failed", "there is no group for sudo here, nothing done"
+    except (ValueError, OSError) as e:
+        return "failed", str(e)
+
+
+def root_password(params):
+    """A new password of root. Only its hash comes here, the password itself never leaves NetBox. Nothing else of root is changed."""
+    new = params.get("hash")
+    if not isinstance(new, str) or not re.match(r"^\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}\Z", new):
+        return "failed", "bad hash of the password, nothing done"
+    try:
+        subprocess.run(["chpasswd", "-e"], input=("root:%s\n" % new).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the file says what happened
+    now = next((x.split(":")[1] for x in read("/etc/shadow", 1 << 20).splitlines() if x.startswith("root:")), "")
+    return ("ok", "root has a new password") if now == new else ("failed", "the password of root was not changed")
+
+
+# root over SSH only with a key. The one file of the agent; sshd takes the first value it finds, so this one is before the others.
+# sshd_config and the files of other people are never changed.
+SSHD_FILE = "/etc/ssh/sshd_config.d/00-netbox-linux-agent.conf"
+SSHD_OFF = "# netbox-linux-agent: nothing is set here\n"
+SSHD_ON = "# netbox-linux-agent: root only with a key (switched in NetBox)\nPermitRootLogin prohibit-password\n"
+
+
+def sshd_config():
+    """What sshd really uses for root, {} = no sshd here or its configuration is wrong."""
+    if not have("sshd"):
+        return {}
+    if not os.path.isdir("/run/sshd") and manager() == "apt":
+        os.makedirs("/run/sshd", mode=0o755, exist_ok=True)  # made at the start of ssh.service, sshd -T wants it too
+    code, out = run(["sshd", "-T", "-C", "user=root,host=example,addr=203.0.113.1"], 20)
+    conf = {}
+    for line in out.splitlines() if code == 0 else ():
+        name, _, value = line.partition(" ")
+        conf.setdefault(name.lower(), value.strip())
+    if conf.get("permitrootlogin") == "without-password":  # the old name of the same thing
+        conf["permitrootlogin"] = "prohibit-password"
+    return conf
+
+
+def match_for_root():
+    """A file where PermitRootLogin yes is only for some addresses or users (Match): our file cannot win over it."""
+    for path in ["/etc/ssh/sshd_config"] + sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf")):
+        inside = False
+        for line in read(path, 1 << 20).splitlines():
+            word = line.replace("=", " ").replace('"', "").lower().split()
+            if word[:1] == ["match"]:
+                inside = word[1:2] != ["all"]
+            elif inside and word[:2] == ["permitrootlogin", "yes"]:
+                return path
+    return ""
+
+
+def root_key_works(conf, home="/root"):
+    """"" or why root could not log in with a key: then the password must stay."""
+    if conf.get("pubkeyauthentication") != "yes" or conf.get("authenticationmethods", "any") not in ("any", "publickey"):
+        return "sshd does not take keys alone"
+    if not {".ssh/authorized_keys", "%h/.ssh/authorized_keys", home + "/.ssh/authorized_keys"} & set(conf.get("authorizedkeysfile", "").split()):
+        return "sshd reads the keys from another place"
+    path = home + "/.ssh/authorized_keys"
+    good = 0
+    for line in read(path, 1 << 20).splitlines():
+        try:
+            clean_key(line.strip())  # without options: a key with command= does not give a shell
+            good += 1
+        except ValueError:
+            pass
+    if not good:
+        return "root has no valid key"
+    for p in (home, home + "/.ssh", path):
+        st = os.stat(p)
+        if st.st_uid or st.st_mode & 0o022:
+            return "sshd refuses the keys, wrong owner or rights of " + p
+    return ""
+
+
+def reload_sshd():
+    """True = the running sshd took it (or none runs and it is read at the start, ssh.socket)."""
+    for unit in ("ssh.service", "sshd.service"):
+        if run(["systemctl", "is-active", unit])[0] == 0:
+            if run(["systemctl", "reload", unit], 60)[0]:
+                return False
+            time.sleep(1)
+            return run(["systemctl", "is-active", unit])[0] == 0
+    return True
+
+
+def root_ssh(on):
+    """on = root only with a key, off = as the server has it itself. Never PermitRootLogin yes from here. Open sessions go on."""
+    if not isinstance(on, bool):
+        return "failed", "bad request, nothing done"
+    conf, old = sshd_config(), read(SSHD_FILE)
+    now = conf.get("permitrootlogin")
+    if not now:
+        return "failed", "there is no sshd or its configuration is wrong, nothing done"
+    if on:
+        if now != "yes":
+            return "ok", "nothing to do, root over SSH is already: " + now
+        path = match_for_root()
+        why = "%s allows the password of root in a Match block" % path if path else root_key_works(conf)
+        if why:
+            return "failed", why + ", nothing done"
+        if not os.path.isdir(os.path.dirname(SSHD_FILE)):
+            return "failed", "this sshd does not read /etc/ssh/sshd_config.d, nothing done"
+    elif old in ("", SSHD_OFF):
+        return "ok", "nothing to do, root over SSH: " + now
+    try:
+        write_sshd(SSHD_ON if on else SSHD_OFF)
+        new = sshd_config().get("permitrootlogin")
+        if new and (not on or new == "prohibit-password") and reload_sshd():
+            return "ok", "root over SSH: " + new
+    except OSError as e:
+        log("sshd: %s" % e)
+    write_sshd(old or SSHD_OFF)
+    back = reload_sshd()
+    return "failed", "sshd did not take it, everything is as before" + ("" if back else ", but sshd does not run, look at it")
+
+
+def write_sshd(text):
+    new = SSHD_FILE + ".new"
+    with open(new, "w") as f:
+        f.write(text)
+    os.chmod(new, 0o644)
+    os.replace(new, SSHD_FILE)
+
+
+def lock_file():
+    try:
+        return json.loads(read(os.path.join(STATE_DIR, "locked.json"), 1 << 20) or "{}")
+    except ValueError:
+        return {}
+
+
+def last_admin(u, people):
+    return u["level"] in ("admin", "root_group") and not any(
+        x["level"] == "admin" and x["name"] != u["name"] and not x["disabled"] and x["login"]
+        and (x["password"] == "set" or any(not k["paused"] for k in x["keys"]) or not x["local"]) for x in people)
+
+
+def lock_user(u, people, unused=False):
+    """Password off and the account expired, so SSH keys do not work either. Nothing is deleted."""
+    if last_admin(u, people) and not unused:
+        return "failed", "%s is the last administrator of this server, nothing done" % u["name"]
+    if u["disabled"]:
+        return "ok", "%s is locked already" % u["name"]
+    old = next((x.split(":") for x in read("/etc/shadow", 1 << 20).splitlines() if x.startswith(u["name"] + ":")), [])
+    Agent.save(os.path.join(STATE_DIR, "locked.json"), dict(lock_file(), **{u["name"]: [old[7] if len(old) > 7 else "", u["password"]]}))
+    code = run(["usermod", "-L", "-e", "1", u["name"]])[0]
+    return ("ok", "%s is locked, a session that is already open goes on" % u["name"]) if code == 0 else ("failed", "usermod: exit code %s" % code)
+
+
+def delete_check(name):
+    """The account may be deleted with its home: raises ValueError why not. Only /home/<name>, a real directory of this very user."""
+    entry, home = pwd.getpwnam(name), "/home/" + name
+    if not re.match(LOGIN_NAME, name) or entry.pw_uid < 1000 or entry.pw_uid >= 60000:
+        raise ValueError("this is an account of the system")
+    if entry.pw_dir != home:
+        raise ValueError("its home is %s, only %s can be deleted" % (entry.pw_dir, home))
+    if os.path.lexists(home) and (os.path.realpath(home) != home or not stat.S_ISDIR(os.lstat(home).st_mode) or os.lstat(home).st_uid != entry.pw_uid):
+        raise ValueError("%s is a link or belongs to somebody else" % home)
+    for x in pwd.getpwall():
+        if x.pw_name != name and (x.pw_uid == entry.pw_uid or (x.pw_dir + "/").startswith(home + "/")):
+            raise ValueError("the account %s shares its number or its home" % x.pw_name)
+    for line in read("/proc/self/mountinfo", 1 << 20).splitlines():
+        where = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4])
+        if (where + "/").startswith(home + "/"):
+            raise ValueError("another disk or a network directory is mounted in %s" % where)
+    return entry
+
+
+def deletable(params):
+    """(account, all accounts, passwd entry); ValueError when it may not be deleted whatever runs there."""
+    name, people = params.get("user"), users()
+    u = next((x for x in people if x["name"] == name), None)
+    if u is None or not u["uid"] or not u["human"] or not u["local"]:
+        raise ValueError("unknown, system or domain account, nothing done")
+    if last_admin(u, people) and (u.get("code") or {}).get("state") not in ("setup", "open"):  # nobody has finished the first login: no way in is lost
+        raise ValueError("%s is the last administrator of this server, nothing done" % name)
+    return u, people, delete_check(name)
+
+
+def live_line(line):
+    """False for a comment: group.conf of every Debian has an example with "admin". #include of sudo is no comment."""
+    return not line.lstrip().startswith(("#", ";")) or line.lstrip().startswith("#include")
+
+
+def program_links(entry):
+    """What runs under the account; "stop" = it cannot be deleted because of it."""
+    name, rows = entry.pw_name, []
+    own = [cron_line(x, False) for path in cron_files(name) for x in read(path).splitlines()]
+    for x in programs([name]).get(name, []):
+        if x["kind"] == "service":
+            rows.append(("stop", x["name"]))
+        elif x["kind"] == "cron":
+            rows.append(("cron" if (x["state"], x["name"]) in own else "stop", "%s %s" % (x["state"], x["name"])))
+        else:
+            rows.append(("process", x["name"]))
+    return rows
+
+
+def account_links(entry):
+    """[(kind, text)] everything on this server connected with the account. "stop" = it cannot be deleted because of it, the others are a warning."""
+    name, home, rows = entry.pw_name, entry.pw_dir, program_links(entry)
+    try:
+        group = grp.getgrgid(entry.pw_gid)
+    except KeyError:
+        group = None
+    private = group is not None and group.gr_name == name
+    if private:
+        rows += [("member", x) for x in group.gr_mem if x != name]
+        rows += [("stop", "the group %s is the main group of %s" % (name, x.pw_name)) for x in pwd.getpwall() if x.pw_gid == entry.pw_gid and x.pw_name != name]
+    rows += [("group", x.gr_name) for x in grp.getgrall() if name in x.gr_mem and x.gr_name != name]
+    if os.path.isdir(home):
+        rows += [("foreign", x) for x in run(["find", home, "-xdev", "!", "-uid", str(entry.pw_uid), "-print"], 300)[1].splitlines()]
+    return rows + disk_links(entry, private)
+
+
+DISK_TYPES = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs")
+CONTAINER_DIRS = ("/var/lib/docker", "/var/lib/containers", "/var/lib/containerd", "/var/lib/lxc", "/var/lib/lxd", "/var/lib/machines", "/var/snap")  # numbers of users there mean somebody else
+TEXT_DIRS = ("/etc/", "/usr/local/", "/usr/bin/", "/usr/sbin/", "/opt/", "/srv/", "/root/", "/var/www/", "/var/spool/cron/", "/home/")
+
+
+def acl_ids(path, uid, gid):
+    """True when the ACL of the file names the user or the group."""
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            raw = os.getxattr(path, attr, follow_symlinks=False)
+        except OSError:
+            continue
+        for tag, _perm, who in struct.iter_unpack("<HHI", raw[4:4 + (len(raw) - 4) // 8 * 8]):
+            if tag == 2 and who == uid or tag == 8 and who == gid:
+                return True
+    return False
+
+
+def text_line(path, inside, word):
+    """Number of the first line that uses the home, or in settings of the system names the account; 0 = none."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            raw = f.read(4)
+            if raw == b"\x7fELF":
+                return 0
+            raw += f.read(1 << 20)
+    except OSError:
+        return 0
+    if b"\0" in raw:
+        return 0
+    names = re.match(r"/etc/(sudoers|ssh/|cron|systemd/|security/|logrotate|at\.)", path)
+    return next((n for n, x in enumerate(raw.decode("utf-8", "replace").splitlines(), 1) if live_line(x) and (inside.search(x) or names and word.search(x))), 0)
+
+
+def disk_links(entry, private):
+    """One walk over all local disks: files of the user or of the group, rights by ACL, links into the home, scripts and settings that use it."""
+    name, home, uid, gid = entry.pw_name, entry.pw_dir, entry.pw_uid, entry.pw_gid if private else -1
+    word, inside = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(name)), re.compile(re.escape(home) + r"(?![\w.-])")
+    mounts = [(x.split()[1].replace("\\040", " "), x.split()[2]) for x in read("/proc/mounts", 1 << 20).splitlines() if len(x.split()) > 2]
+    disks = {m for m, kind in mounts if kind in DISK_TYPES or m in ("/", "/tmp", "/var/tmp")}
+    rows = [("skipped", m) for m, kind in sorted(set(mounts)) if kind in ("nfs", "nfs4", "cifs", "smb3", "ceph", "glusterfs", "fuse.glusterfs", "fuse.sshfs", "9p", "virtiofs", "vfat", "exfat", "ntfs3", "fuseblk") and not m.startswith("/boot")]
+    rows += [("skipped", x) for x in CONTAINER_DIRS if os.path.isdir(x)]
+    points, own = {m for m, _ in mounts}, {home, "/proc", "/sys", "/dev", "/run", STATE_DIR, login_dir()} | set(CONTAINER_DIRS)
+    mine = {"/var/mail/" + name, "/var/spool/mail/" + name} | set(cron_files(name))
+    end, seen, todo = time.time() + 1500, set(), sorted(disks)
+    while todo:
+        folder = todo.pop()
+        try:
+            st = os.lstat(folder)
+            if (st.st_dev, st.st_ino) in seen or not stat.S_ISDIR(st.st_mode):
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        if time.time() > end:
+            rows.append(("unknown", "the search took too long, it ended at %s" % folder))
+            break
+        for x in entries:
+            try:
+                st = x.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            path, kind = x.path, stat.S_IFMT(st.st_mode)
+            if path in own or path in mine:
+                continue
+            if kind == stat.S_IFDIR and path not in points:
+                todo.append(path)
+            if st.st_uid == uid or st.st_gid == gid:
+                rows.append(("tool" if kind == stat.S_IFREG and (st.st_mode & 0o100 or re.search(SCRIPT_NAME, path)) else "file", path))
+                continue
+            if kind == stat.S_IFLNK:
+                try:
+                    if inside.match(os.path.normpath(os.path.join(folder, os.readlink(path)))):
+                        rows.append(("link", path))
+                except OSError:
+                    pass
+                continue
+            if kind in (stat.S_IFREG, stat.S_IFDIR) and acl_ids(path, uid, gid):
+                rows.append(("acl", path))
+            if kind == stat.S_IFREG and st.st_size <= 1 << 20 and path.startswith(TEXT_DIRS) and not re.match(r"/etc/(passwd|shadow|group|gshadow|subuid|subgid)-?$", path):
+                n = text_line(path, inside, word)
+                if n:
+                    rows.append(("ref", "%s:%d" % (path, n)))
+    return sorted(rows)
+
+
+def outside_files(links):
+    """Files elsewhere that go into the backup too: those of the account, links and files that use its home."""
+    paths = {re.sub(r":\d+\Z", "", text) if kind == "ref" else text for kind, text in links if kind in ("file", "tool", "link", "ref")}
+    res = []
+    for path in sorted(paths):
+        try:
+            if stat.S_IFMT(os.lstat(path).st_mode) in (stat.S_IFREG, stat.S_IFLNK, stat.S_IFDIR):
+                res.append(path)
+        except OSError:
+            pass
+    return res
+
+
+def clean_text(text):
+    return re.sub(r"[\x00-\x1f]", "?", text.encode("utf-8", "replace").decode())[:300]
+
+
+SCRIPT_NAME = r"\.(sh|bash|py|pl|rb|php|js|sql|ps1|awk|lua|tcl|exp)\Z"
+
+
+def home_scripts(home):
+    """Scripts and programs in the home, so that nobody loses work she did not know of."""
+    rows = []
+    for folder, _dirs, files in os.walk(home):
+        for f in files:
+            path = os.path.join(folder, f)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o100 or re.search(SCRIPT_NAME, f)):
+                rows.append(path)
+    return sorted(rows)
+
+
+def cron_files(name):
+    return [x for x in ("/var/spool/cron/crontabs/" + name, "/var/spool/cron/" + name) if os.path.isfile(x)]
+
+
+def kbytes(home, extra):
+    """Size of what goes into a backup."""
+    size = run(["du", "-sk", home], 600)[1].split()
+    return (int(size[0]) if size and size[0].isdigit() else 0) + sum(os.lstat(x).st_size // 1024 + 1 for x in extra if os.path.lexists(x))
+
+
+def user_check(params):
+    """Before an account is deleted: only looks. Lines "kind<tab>text" for NetBox."""
+    try:
+        u, _people, entry = deletable(params)
+        rows = account_links(entry) + [("script", x) for x in home_scripts(entry.pw_dir)]
+        size = kbytes(entry.pw_dir, outside_files(rows))
+    except (ValueError, OSError, KeyError) as e:
+        return "ok", "stop\t%s" % e
+    res, count = [], {}
+    for kind, text in rows:
+        count[kind] = count.get(kind, 0) + 1
+        if count[kind] <= 100:
+            res.append("%s\t%s" % (kind, clean_text(text)))
+    res += ["more\t%s %d" % (k, n - 100) for k, n in count.items() if n > 100]
+    return "ok", "\n".join(res + ["size\t%d" % size, "searched\t2"])
+
+
+# A backup: tar.gz of the account encrypted with AES-256 by openssl. The key is made by NetBox for this one file and is never written here;
+# without NetBox not even root can read it. HMAC-SHA256 (kept by NetBox) shows that nobody has changed the file.
+BACKUP_DIR = "/var/backups/netbox-linux-agent"
+BACKUP_NAME = r"^[a-z_][a-z0-9_.-]{0,31}-\d{8}-\d{6}\.tar\.gz\.enc\Z"
+
+
+def backup_dir(path, make=False):
+    """Only a directory nobody but root can change, all the way from /."""
+    if not isinstance(path, str) or not re.match(r"^(/[\w.-]+)+\Z", path) or os.path.normpath(path) != path or re.match(r"^/(proc|sys|dev|run|tmp|boot|home|etc)(/|\Z)", path):
+        raise ValueError("%s is no good place for a backup" % path)
+    if make:
+        mask = os.umask(0o077)  # also for the directories above it, mode= is only for the last one
+        try:
+            os.makedirs(path, exist_ok=True)
+        finally:
+            os.umask(mask)
+    if os.path.realpath(path) != path:
+        raise ValueError("%s is a link" % path)
+    part = path
+    while True:
+        st = os.stat(part)
+        if st.st_uid or st.st_mode & 0o022:
+            raise ValueError("somebody else than root can write to %s" % part)
+        if part == "/":
+            return path
+        part = os.path.dirname(part)
+
+
+def backup_key(params):
+    key = params.get("key")
+    if not isinstance(key, str) or not re.match(r"^[0-9a-f]{64}\Z", key):
+        raise ValueError("no key of the backup, nothing done")
+    return key
+
+
+def cipher(key, decrypt=False, **pipes):
+    return subprocess.Popen(["openssl", "enc"] + (["-d"] if decrypt else []) + ["-aes-256-cbc", "-salt", "-pbkdf2", "-iter", "10000", "-md", "sha256", "-pass", "env:NLA_KEY"],
+                            env=dict(ENV, NLA_KEY=key), stderr=subprocess.DEVNULL, **pipes)
+
+
+def backup_mac(path, key):
+    mac = hmac.new(hashlib.sha256(b"mac" + bytes.fromhex(key)).digest(), digestmod=hashlib.sha256)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            mac.update(block)
+    return mac.hexdigest()
+
+
+def tar_from(path, key, args):
+    """tar with the decrypted backup on its input. True = everything went well."""
+    with open(path, "rb") as f:
+        ssl_ = cipher(key, True, stdin=f, stdout=subprocess.PIPE)
+        tar = subprocess.Popen(["tar", "-z", "--numeric-owner", "-f", "-"] + args, stdin=ssl_.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
+        ssl_.stdout.close()
+        return tar.wait() == 0 and ssl_.wait() == 0
+
+
+def backup_files(path, key):
+    """{"files": [[path, size, is it a script], ...], "total": n}: what is in a backup, nothing is written on the disk."""
+    rows, total = [], 0
+    with open(path, "rb") as f:
+        ssl_ = cipher(key, True, stdin=f, stdout=subprocess.PIPE)
+        tar = subprocess.Popen(["tar", "-tvz", "--numeric-owner", "--quoting-style=literal", "-f", "-"], stdin=ssl_.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV)
+        ssl_.stdout.close()
+        for raw in tar.stdout:
+            m = re.match(r"([-l])(\S+) +\S+ +(\d+) \S+ \S+ (.+)$", raw.decode("utf-8", "replace"))
+            if not m or m[4] == "account.json":
+                continue
+            total += 1
+            script = m[1] == "-" and (m[2][2] in "xs" or bool(re.search(SCRIPT_NAME, m[4])))
+            if len(rows) < 1000 or script and len(rows) < 2000:
+                rows.append(["/" + re.sub(r"[\x00-\x1f]", "?", m[4])[:300], int(m[3]), script])
+        if tar.wait() or ssl_.wait():
+            raise ValueError("the list of the backup could not be read")
+    return {"files": rows, "total": total}
+
+
+def backup_make(u, entry, folder, key, extra=()):
+    """Returns {"path", "size", "mac"}; checked by reading it back and comparing with the disk."""
+    name = entry.pw_name
+    folder = backup_dir(folder, make=True)
+    size, free = kbytes(entry.pw_dir, extra), os.statvfs(folder)
+    if free.f_bavail * free.f_frsize < size * 1024 + (100 << 20):
+        raise ValueError("there is not enough free space in %s, the backup may need %d MB" % (folder, size // 1024 + 100))
+    shadow = next((x.split(":")[1] for x in read("/etc/shadow", 1 << 20).splitlines() if x.startswith(name + ":")), "")
+    info = {"name": name, "uid": entry.pw_uid, "gid": entry.pw_gid, "gecos": entry.pw_gecos, "shell": u["shell"], "groups": u["groups"], "hash": shadow.lstrip("!") if shadow.lstrip("!*") else ""}
+    members = [x[1:] for x in [entry.pw_dir, "/var/mail/" + name] + cron_files(name) if os.path.lexists(x)]
+    info["members"] = members  # what a restore puts back; the files elsewhere have stayed where they were
+    write_private(os.path.join(STATE_DIR, "account.json"), json.dumps(info))
+    more = os.path.join(STATE_DIR, "backup.list")
+    write_private(more, "")
+    with open(more, "wb") as f:
+        f.write(b"".join(os.fsencode(x)[1:] + b"\0" for x in extra))
+    elsewhere = ["--no-recursion", "--null", "-T", more] if extra else []
+    path = os.path.join(folder, "%s-%s.tar.gz.enc" % (name, time.strftime("%Y%m%d-%H%M%S")))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    good = False
+    try:
+        with os.fdopen(fd, "wb") as f:
+            tar = subprocess.Popen(["tar", "-cz", "--numeric-owner", "--acls", "--xattrs", "-f", "-", "-C", STATE_DIR, "account.json", "-C", "/"] + members + elsewhere,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV)
+            ssl_ = cipher(key, stdin=tar.stdout, stdout=f)
+            tar.stdout.close()
+            good = ssl_.wait() == 0 and tar.wait() == 0
+            os.fsync(f.fileno())
+        good = good and tar_from(path, key, ["-d", "-C", "/"] + members + elsewhere) and tar_from(path, key, ["-d", "-C", STATE_DIR, "account.json"])
+        if not good:
+            raise ValueError("the backup could not be made or read back, maybe something was writing into the files just now")
+        return dict(backup_files(path, key), path=path, size=os.path.getsize(path), mac=backup_mac(path, key))
+    finally:
+        write_private(more, "")
+        write_private(os.path.join(STATE_DIR, "account.json"), "")  # the hash of the password stays only in the backup
+        if not good:
+            os.unlink(path)
+
+
+def need_openssl(may_install, progress):
+    if have("openssl"):
+        return
+    if not may_install or not manager():
+        raise ValueError("openssl is not installed and installing is switched off here (ALLOW_UPDATES=no), nothing done")
+    refresh_metadata()
+    code, out = run_job_command((["apt-get"] + APT_OPTS + ["--no-install-recommends"] if manager() == "apt" else ["dnf", "-y"]) + ["install", "openssl"], progress)
+    if code or not have("openssl"):
+        raise ValueError("openssl cannot be installed, nothing done\n" + out)
+
+
+def needed(name, links):
+    stop = [text for kind, text in links if kind == "stop"]
+    if stop:
+        raise ValueError("%s: something of the server needs it: %s, nothing done" % (name, ", ".join(stop[:10])))
+
+
+def delete_user(params, may_install, progress, keep=lambda saved: None):
+    """The account, its group, home, mail and cron are gone (owner, 0.9.7; NetBox asks for the PIN and 2FA), but first there is a checked
+    backup. The work is done by userdel of the system. When anything is against it, the account stays as it was. Returns (status, text, backup)."""
+    saved = None
+    try:
+        key = backup_key(params)
+        u, people, entry = deletable(params)
+        name, uid = entry.pw_name, entry.pw_uid
+        need_openssl(may_install, progress)
+        needed(name, program_links(entry))
+        backup_dir(params.get("dir"), make=True)
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e), saved
+    if not u["disabled"]:
+        status, text = lock_user(u, people, True)  # nobody comes in from now on
+        if status != "ok":
+            return status, text, saved
+    try:
+        if have("loginctl"):
+            run(["loginctl", "disable-linger", name], 20)
+            run(["loginctl", "terminate-user", name], 20)
+        for _ in range(10):
+            left = {x.strip() for x in run(["ps", "-U", str(uid), "-o", "comm="])[1].split("\n") if x.strip()}
+            if not left:
+                break
+            time.sleep(1)
+        else:
+            raise ValueError("still runs: " + ", ".join(sorted(left)[:10]))
+        delete_check(name)  # once more, now nobody can change it
+        links = account_links(entry)  # locked and nothing runs: what is found now is all
+        needed(name, links)
+        extra = outside_files(links)
+        saved = backup_make(u, entry, params["dir"], key, extra)
+        keep(saved)  # NetBox learns of the backup also when the server goes down now
+        if cron_files(name):
+            run(["crontab", "-r", "-u", name], 20)
+        code = run(["userdel", "-r", name], 1800)[0]
+        if name in {x.pw_name for x in pwd.getpwall()}:
+            raise ValueError("userdel: exit code %s" % code)
+    except (ValueError, OSError, KeyError) as e:
+        if not u["disabled"]:
+            unlock_user(name)
+        return "failed", "%s: %s, not deleted" % (name, e), saved
+    login_state(lambda st: st["users"].pop(name, None))
+    secret = os.path.join(login_dir(), name)
+    if os.path.isfile(secret):
+        os.unlink(secret)
+    locked = lock_file()
+    locked.pop(name, None)
+    Agent.save(os.path.join(STATE_DIR, "locked.json"), locked)
+    if name in {x.gr_name for x in grp.getgrall()} and grp.getgrnam(name).gr_gid == entry.pw_gid and not grp.getgrnam(name).gr_mem:
+        run(["groupdel", name])
+    # its number is never given to a new account made from NetBox: files that stay elsewhere would belong to that one
+    write_private(os.path.join(STATE_DIR, "last_uid"), str(max(uid, last_uid())))
+    done = ["the account %s is deleted with its home, mail and cron" % name, "backup: " + saved["path"]]
+    if extra:
+        done.append("these files elsewhere stay and are in the backup too (%d):\n%s" % (len(extra), "\n".join(clean_text(x) for x in extra[:50])))
+    if os.path.lexists(entry.pw_dir):
+        return "failed", "\n".join(done + ["but %s could not be deleted" % entry.pw_dir]), saved
+    return "ok", "\n".join(done), saved
+
+
+def backup_file(params, check=True):
+    """The path of a backup this agent has made, nothing else can be opened or deleted. check = nobody has changed it."""
+    path = params.get("path")
+    if not isinstance(path, str) or not re.match(BACKUP_NAME, os.path.basename(path)):
+        raise ValueError("this is no backup of an account, nothing done")
+    path = os.path.join(backup_dir(os.path.dirname(path)), os.path.basename(path))
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid:
+        raise ValueError("%s is no file of root, nothing done" % path)
+    if check and not hmac.compare_digest(backup_mac(path, backup_key(params)), str(params.get("mac"))):
+        raise ValueError("the backup was changed or damaged, nothing done")
+    return path
+
+
+def backup_job(action, params, may_install, progress):
+    """open = decrypted into a directory only root can enter; restore = the account comes back, locked; delete = the file is deleted."""
+    try:
+        path = backup_file(params, check=action != "backup_delete")
+        if action == "backup_delete":
+            os.unlink(path)
+            return "ok", "%s is deleted" % path
+        need_openssl(may_install, progress)
+        key = backup_key(params)
+        if action == "backup_open":
+            folder = path[:-len(".tar.gz.enc")]
+            os.mkdir(folder, 0o700)
+            if not tar_from(path, key, ["-x", "--no-same-owner", "-C", folder]):
+                return "failed", "the backup could not be decrypted, see %s" % folder
+            return "ok", "decrypted into %s" % folder
+        return backup_restore(path, key)
+    except FileExistsError as e:
+        return "ok", "decrypted already: %s" % e.filename
+    except FileNotFoundError as e:
+        return "ok" if action == "backup_delete" else "failed", "%s is not there" % e.filename
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def backup_restore(path, key):
+    with open(path, "rb") as f:
+        ssl_ = cipher(key, True, stdin=f, stdout=subprocess.PIPE)
+        tar = subprocess.Popen(["tar", "-xzO", "-f", "-", "account.json"], stdin=ssl_.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV)
+        ssl_.stdout.close()
+        info = json.loads(tar.communicate()[0].decode() or "{}")
+        ssl_.wait()
+    name, uid, gid = info["name"], int(info["uid"]), int(info["gid"])
+    home = "/home/" + name
+    if not re.match(LOGIN_NAME, name) or not 1000 <= uid < 60000:
+        raise ValueError("bad account in the backup, nothing done")
+    if any(x.pw_name == name or x.pw_uid == uid for x in pwd.getpwall()):
+        raise ValueError("the account %s or its number %d is already here, nothing done" % (name, uid))
+    if os.path.lexists(home):
+        raise ValueError("%s is already here, nothing done" % home)
+    if not any(x.gr_gid == gid for x in grp.getgrall()) and run(["groupadd", "-g", str(gid), name])[0]:
+        raise ValueError("the group %s could not be made, nothing done" % name)
+    shell = info["shell"] if os.path.isfile(info["shell"]) else "/bin/bash"
+    code = run(["useradd", "-M", "-e", "1", "-u", str(uid), "-g", str(gid), "-d", home, "-s", shell, "-c", info["gecos"], name])[0]  # locked from the first moment
+    if code:
+        raise ValueError("useradd: exit code %s" % code)
+    if info["hash"]:
+        subprocess.run(["chpasswd", "-e"], input=("%s:%s\n" % (name, info["hash"])).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV, timeout=60)
+        run(["usermod", "-L", name])
+    Agent.save(os.path.join(STATE_DIR, "locked.json"), dict(lock_file(), **{name: ["", "set" if info["hash"] else "locked"]}))
+    done = tar_from(path, key, ["-x", "-p", "--same-owner", "--acls", "--xattrs", "-C", "/"] + (info.get("members") or ["--exclude=account.json"]))
+    text = ["the account %s (%d) is back and LOCKED, unlock it when you have checked it" % (name, uid)]
+    groups = [g for g in info["groups"] if g not in (name, LOGIN_GROUP, SETUP_GROUP)]
+    if groups:
+        text.append("it was in these groups, they are not given back: " + ", ".join(groups))
+    return ("ok", "\n".join(text)) if done else ("failed", "\n".join(text + ["but not all files could be restored"]))
+
+
+def last_uid():
+    text = read(os.path.join(STATE_DIR, "last_uid")).strip()
+    return int(text) if text.isdigit() else 0
+
+
+def unlock_user(name):
+    """Back to what it was before the lock: the old expiry date, the password only when there was one."""
+    expire, password = lock_file().get(name, ["", "set"])
+    code = run(["usermod", "-e", expire, name])[0]
+    if code == 0 and password == "set":
+        run(["usermod", "-U", name])  # fails for an account without a password, then there is nothing to unlock
+    return ("ok", "%s is unlocked" % name) if code == 0 else ("failed", "usermod: exit code %s" % code)
+
+
+# ---------------------------------------------------------------- login with a code from the phone (2FA) for the accounts of persons
+# The server itself checks the code, the agent only sets it up: nothing here needs NetBox or the running agent. Only members of
+# LOGIN_GROUP are concerned; root and everybody else log in as before. A new member is also in SETUP_GROUP: the key lets her only into a
+# window (login_window) that may ask for the PIN, shows the QR code and wants the first code. Everything fails closed.
+# sudo asks the members for a new code too, they have no password. The server remembers a code for the hours chosen in NetBox.
+
+LOGIN_GROUP, SETUP_GROUP = "nb-ssh", "nb-ssh-zmena"
+LOGIN_SSHD = "/etc/ssh/sshd_config.d/00-netbox-ssh.conf"
+LOGIN_SUDO = "/etc/sudoers.d/netbox-linux-agent"
+LOGIN_PAM = "/etc/pam.d/sshd"
+SUDO_PAM = ("/etc/pam.d/sudo", "/etc/pam.d/sudo-i")
+PAM_BEGIN, PAM_END = "# netbox-linux-agent: begin (code from the phone)\n", "# netbox-linux-agent: end\n"
+LOGIN_NAME = r"^[a-z_][a-z0-9_.-]{0,31}\Z"
+LOGIN_TRIES, LOGIN_BLOCK = 5, 900
+WORDS = {  # what the person reads in the window, without diacritics
+    "sk": {"hello": "Prve prihlasenie na server %s, ucet %s", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
+           "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov, pri pisani ho nevidno): ",
+           "badpin": "Nespravny PIN.", "scan": "Naskenujte v mobile v aplikacii Google alebo Microsoft Authenticator:",
+           "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "6 cislic z mobilu, riadok %s: ",
+           "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
+           "done": "Hotovo. Prihlaste sa znova: kluc a potom kod z mobilu.", "ask": "Kod z mobilu - %s: ",
+           "wrong": "Nespravny kod. Pockajte na dalsi. Nemate mobil? Volajte spravcu.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
+           "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
+    "en": {"hello": "First login to the server %s, account %s", "closed": "The setup is not allowed or it has expired. Call the administrator.",
+           "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters, not shown): ",
+           "badpin": "Wrong PIN.", "scan": "Scan it with Google or Microsoft Authenticator on your phone:",
+           "typed": "If it cannot be scanned, type this key into the application: %s", "code": "6 digits from the phone, row %s: ",
+           "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
+           "done": "Done. Log in again: the key and then the code from the phone.", "ask": "Code from the phone - %s: ",
+           "wrong": "Wrong code. Wait for the next one. No phone? Call the administrator.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
+           "failed": "It could not be saved. Call the administrator."}}
+
+
+def login_dir():
+    return os.path.join(STATE_DIR, "login")
+
+
+def login_state(change=None):
+    """{"cover", "lang", "users": {name: {...}}}. change(state) edits it; the agent, sshd and the window may come at once, so it is locked."""
+    path = os.path.join(STATE_DIR, "login.json")  # login_dir() holds only the secrets, a file for every user
+
+    def load():
+        try:
+            data = json.loads(read(path, 1 << 20) or "{}")
+        except ValueError:
+            data = {}
+        return data if isinstance(data.get("users"), dict) else {"cover": "", "lang": "sk", "users": {}}
+    if change is None:
+        return load()
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load()
+        change(data)
+        write_private(path, json.dumps(data))
+        return data
+
+
+def write_private(path, text, mode=0o600):
+    """Whole or not at all."""
+    fd = os.open(path + ".nla", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path + ".nla", mode)
+    os.replace(path + ".nla", path)
+
+
+def members(group):
+    try:
+        return set(grp.getgrnam(group).gr_mem)
+    except KeyError:
+        return set()
+
+
+def pam_modules():
+    """The directory of the PAM modules when everything needed is there, else ""."""
+    need = ("pam_succeed_if", "pam_exec", "pam_permit", "pam_deny", "pam_google_authenticator")
+    for d in glob.glob("/lib/*/security") + glob.glob("/usr/lib/*/security") + ["/lib/security", "/lib64/security"]:
+        if all(os.path.isfile("%s/%s.so" % (d, x)) for x in need):
+            return d
+    return ""
+
+
+def pam_text(old, cover, lang, hours=0):
+    """/etc/pam.d/sshd or sudo with our block in front of the usual password; everybody outside LOGIN_GROUP jumps over it."""
+    clean = re.sub(re.escape(PAM_BEGIN) + ".*?" + re.escape(PAM_END), "", old, flags=re.S)
+    m = re.search(r"^@include[ \t]+common-auth[ \t]*$", clean, re.M)
+    if not m:
+        raise ValueError("a file in /etc/pam.d is not the usual one, nothing done")
+    me = os.path.realpath(__file__)
+    block = PAM_BEGIN + "".join(x + "\n" for x in (
+        "auth [success=6 default=ignore] pam_succeed_if.so quiet user notingroup " + LOGIN_GROUP,
+        "auth requisite pam_exec.so quiet stdout %s --login-gate" % me,
+        "auth [success=2 default=ignore] pam_google_authenticator.so secret=%s/${USER} user=root%s [authtok_prompt=%s]" % (
+            login_dir(), " grace_period=%d" % (hours * 3600) if hours else "", WORDS[lang]["ask"] % cover),
+        "auth optional pam_exec.so quiet %s --login-bad" % me,
+        "auth requisite pam_deny.so",
+        "auth requisite pam_exec.so quiet %s --login-good" % me,
+        "auth sufficient pam_permit.so")) + PAM_END
+    return clean[:m.start()] + block + clean[m.start():]
+
+
+def login_sshd_text():
+    # the first value sshd finds is used, so the window comes first; a file with Match ends its Match itself
+    return ("# netbox-linux-agent: login of the persons from NetBox, nobody else is concerned\n"
+            "Match Group %s\n  AuthenticationMethods publickey\n  PasswordAuthentication no\n  ForceCommand sudo -n %s --login-window\n"
+            "  DisableForwarding yes\n  PermitUserRC no\n  MaxSessions 1\n"
+            "Match Group %s\n  AuthenticationMethods publickey,keyboard-interactive\n  KbdInteractiveAuthentication yes\n  PasswordAuthentication no\n"
+            "  AllowAgentForwarding no\n  PermitUserRC no\n  MaxSessions 1\n") % (SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP)
+
+
+def sshd_for(user):
+    """What sshd really uses for this user."""
+    conf = {}
+    for line in run(["sshd", "-T", "-C", "user=%s,host=example,addr=203.0.113.1" % user], 20)[1].splitlines():
+        name, _, value = line.partition(" ")
+        conf.setdefault(name.lower(), []).append(value.strip())
+    return conf
+
+
+def login_good(user):
+    """"" or what is wrong with the protection of this account: sshd and PAM as they really are."""
+    conf = sshd_for(user)
+    if user not in members(LOGIN_GROUP):
+        return "the account is not in the group " + LOGIN_GROUP
+    if user in members(SETUP_GROUP):
+        if conf.get("authenticationmethods") != ["publickey"] or "--login-window" not in (conf.get("forcecommand") or [""])[0]:
+            return "sshd does not keep the account in the window"
+        return ""
+    if conf.get("authenticationmethods") != ["publickey,keyboard-interactive"] or conf.get("usepam") != ["yes"]:
+        return "sshd does not ask for the code"
+    if PAM_BEGIN not in read(LOGIN_PAM):
+        return "the code is missing in " + LOGIN_PAM
+    if "root_hours" in login_state():
+        for p in SUDO_PAM:
+            if os.path.exists(p) and PAM_BEGIN not in read(p):
+                return "the code is missing in " + p
+    return ""
+
+
+def login_states():
+    """{user: state} for NetBox: setup = waits for the PIN, open = the PIN is allowed, ready = the code is on, broken = somebody changed the server."""
+    res, now = {}, time.time()
+    for name, u in login_state()["users"].items():
+        pin = u.get("pin") or {}
+        state = "ready" if u.get("ready") else "open" if pin.get("until", 0) > now and pin.get("tries", 0) < LOGIN_TRIES else "setup"
+        res[name] = {"state": state, "since": int(u.get("ready") or 0), "blocked": u.get("blocked", 0) > now}
+    return res
+
+
+def openssh_version():
+    try:
+        text = subprocess.run(["ssh", "-V"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, timeout=20).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return (0, 0)
+    m = re.match(r"OpenSSH_(\d+)\.(\d+)", text)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def login_packages(may_install, progress):
+    """The module for the code and the program for the QR code. No other package may change by it."""
+    need = [x for x, there in (("libpam-google-authenticator", pam_modules()), ("qrencode", have("qrencode")), ("sudo", have("sudo"))) if not there]
+    if not need:
+        return
+    if not may_install:
+        raise ValueError("%s is not installed and installing is switched off here (ALLOW_UPDATES=no), nothing done" % " ".join(need))
+    refresh_metadata()
+    code, out = run(["apt-get", "-s", "--no-install-recommends", "install"] + need, 300)
+    if code or re.search(r"^(Remv |Inst \S+ \[)", out, re.M):
+        raise ValueError("%s cannot be installed without a change of other packages, nothing done" % " ".join(need))
+    code, out = run_job_command(["apt-get"] + APT_OPTS + ["--no-install-recommends", "install"] + need, progress)
+    if code:
+        raise ValueError("%s cannot be installed, nothing done\n%s" % (" ".join(need), out))
+    if not pam_modules():
+        raise ValueError("a module of PAM is missing, nothing done")
+
+
+def login_settings(params):
+    """(cover, lang, hours a code is remembered at a login from one address, hours before sudo asks again)"""
+    cover, lang, hours = params.get("cover"), params.get("lang"), [params.get(x) for x in ("login_hours", "root_hours")]
+    if not isinstance(cover, str) or not re.match(r"^[A-Z]{3,12}\Z", cover) or lang not in WORDS or any(type(h) is not int or not 0 <= h <= 24 for h in hours):
+        raise ValueError("bad request, nothing done")
+    return (cover, lang) + tuple(hours)
+
+
+def login_server(cover, lang, login_hours, root_hours, may_install, progress):
+    """The server part. Checked by sshd itself; when anything differs for root, all files are put back."""
+    if manager() != "apt" or openssh_version() < (8, 7):
+        raise ValueError("this system cannot do it yet (Debian 12, 13 and Ubuntu 22.04, 24.04 can), nothing done")
+    if not next((x for x in read("/etc/shadow", 1 << 20).splitlines() if re.match(r"^root:[^!*:]", x)), ""):
+        raise ValueError("root has no password for an emergency, make the envelope first, nothing done")
+    before = dict(sshd_for("root"))
+    if not sshd_config() or not before:
+        raise ValueError("there is no sshd or its configuration is wrong, nothing done")
+    login_packages(may_install, progress)
+    for g in (LOGIN_GROUP, SETUP_GROUP):
+        try:
+            grp.getgrnam(g)
+        except KeyError:
+            if run(["groupadd", "--system", g])[0]:
+                raise ValueError("the group %s cannot be made, nothing done" % g)
+    os.makedirs(login_dir(), mode=0o700, exist_ok=True)
+    for d in (STATE_DIR, login_dir()):  # whatever the umask was when it was made
+        os.chmod(d, 0o700)
+    rule = ("# netbox-linux-agent: the window of the first login; how long sudo remembers a code, in all windows of the person\n"
+            "%%%s ALL=(root) NOPASSWD: %s --login-window\nDefaults:%%%s timestamp_timeout=%d, timestamp_type=global\n") % (
+        SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP, root_hours * 60)
+    pams = [LOGIN_PAM] + [p for p in SUDO_PAM if os.path.exists(p)]
+    old = {p: read(p, 1 << 20) for p in pams + [LOGIN_SSHD, LOGIN_SUDO]}
+    new = {p: (pam_text(old[p], cover, lang, login_hours if p == LOGIN_PAM else 0), 0o644) for p in pams}
+    test = os.path.join(STATE_DIR, "sudoers.test")
+    write_private(test, rule, 0o440)
+    if run(["visudo", "-c", "-f", test])[0]:
+        raise ValueError("sudo refused the rule, nothing done")
+    for p in pams:
+        keep = os.path.join(STATE_DIR, "pam-%s.before" % os.path.basename(p))
+        if not os.path.exists(keep):
+            write_private(keep, old[p])
+    new.update({LOGIN_SUDO: (rule, 0o440), LOGIN_SSHD: (login_sshd_text(), 0o644)})
+    if all(old[p] == new[p][0] for p in new):
+        return
+    try:
+        for p, (text, mode) in new.items():
+            etc_file(p, text, mode)
+        if run(["sshd", "-t"])[0] == 0 and sshd_for("root") == before and reload_sshd():
+            return
+    except OSError as e:
+        log("login: %s" % e)
+    for p in [LOGIN_SSHD] + pams + [LOGIN_SUDO]:
+        etc_file(p, old[p] or "# netbox-linux-agent: nothing is set here\n", new[p][1])
+    reload_sshd()
+    raise ValueError("sshd did not take it, everything is as before")
+
+
+def etc_file(path, text, mode):
+    """sshd, sudo and PAM skip or never look at a name like this, so a half written file is never used."""
+    if not os.path.isdir(os.path.dirname(path)):
+        raise OSError("there is no directory %s" % os.path.dirname(path))
+    write_private(path, text, mode)
+
+
+def in_group(user, group, yes_):
+    if (user in members(group)) != yes_:
+        run(["usermod", "-aG", group, user] if yes_ else ["gpasswd", "-d", user, group])
+    return (user in members(group)) == yes_
+
+
+def to_window(user):
+    """From now on the key of this account opens only the window. The plain /bin/sh starts no .bashrc; the own shell comes back at the end."""
+    shell = pwd.getpwnam(user).pw_shell
+
+    def change(st):
+        old = st["users"].get(user, {})
+        st["users"][user] = {"shell": old.get("shell") or shell, "ready": 0, "pin": None, "tries": 0, "blocked": 0}
+    login_state(change)
+    if not (in_group(user, SETUP_GROUP, True) and in_group(user, LOGIN_GROUP, True)) or run(["usermod", "-s", "/bin/sh", user])[0]:
+        raise ValueError("%s could not be put into the groups of the login" % user)
+    write_private(os.path.join(login_dir(), user), "")
+    forget_sudo(user)
+
+
+def forget_sudo(user):
+    """sudo asks for a code again at once."""
+    if have("sudo"):
+        run(["runuser", "-u", user, "--", "sudo", "-K"], 20)
+
+
+def login_user(params):
+    """The account of a person this may be done with, everything checked here again."""
+    name = params.get("user")
+    if not isinstance(name, str) or not re.match(LOGIN_NAME, name):
+        raise ValueError("bad name of an account, nothing done")
+    u = next((x for x in users() if x["name"] == name), None)
+    if u is None or not u["human"] or not u["local"] or not u["uid"]:
+        raise ValueError("unknown, system or domain account, nothing done")
+    return u
+
+
+def login_apply(chosen, may_install, progress):
+    login_server(*chosen, may_install=may_install, progress=progress)
+    return login_state(lambda st: st.update(zip(("cover", "lang", "login_hours", "root_hours"), chosen)))
+
+
+def login_set(params, may_install, progress):
+    """How long the server remembers a code. Only where some login with a code already is."""
+    try:
+        chosen = login_settings(params)
+        if not login_state()["users"]:
+            raise ValueError("nobody has a login with a code here, nothing done")
+        login_apply(chosen, may_install, progress)
+        return "ok", "a code is remembered: login %d h, root %d h" % chosen[2:]
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def login_root(params):
+    """May this person become root (sudo -i with a code)? Only for an account with a code, so nobody gets there with a password alone."""
+    try:
+        name, on = login_user(params)["name"], params.get("on")
+        if type(on) is not bool:
+            raise ValueError("bad request, nothing done")
+        if on and (name not in login_state()["users"] or login_good(name)):
+            raise ValueError("%s has no login with a code here, nothing done" % name)
+        group = "sudo" if manager() == "apt" else "wheel"
+        if not in_group(name, group, on):
+            raise ValueError("the group %s of %s could not be changed" % (group, name))
+        if not on:
+            forget_sudo(name)
+            left = [x for x in parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]) if "--login-window" not in x]
+            if left:
+                return "failed", "%s is out of the group %s, but another rule of sudo stays: %s" % (name, group, "; ".join(left)[:300])
+        return "ok", "%s: %s" % (name, "may become root with sudo -i and a code from the phone" if on else "may not become root any more; what already runs as root goes on")
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def login_on(params, may_install, progress):
+    """Key + code from the phone for one account. The key is added last, so it never works without the protection."""
+    try:
+        chosen = login_settings(params)
+        cover = chosen[0]
+        line = clean_key(str(params["key"])) if params.get("key") else ""
+        name = login_user(params)["name"]
+        if not line and not any(not k["paused"] for k in ssh_keys(pwd.getpwnam(name).pw_dir)):
+            raise ValueError("the account would have no key, nothing done")
+        known = login_apply(chosen, may_install, progress)["users"].get(name)
+        if not known:
+            to_window(name)
+        why = login_good(name)
+        if why:
+            raise ValueError(why)
+        done = ["%s: login with the key and a code from the phone (%s)" % (name, cover)]
+        if line:
+            entry = pwd.getpwnam(name)
+            ok, text = as_user(entry, lambda: edit_keys(entry.pw_dir, add=line))
+            done.append(text)
+            if not ok:
+                return "failed", "\n".join(done)
+        done.append("the code is already on" if known and known.get("ready") else "waits until the first login is allowed")
+        return "ok", "\n".join(done)
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def login_pin(params):
+    """The first login is allowed for a day. With an own key the window asks for the PIN, only its slow hash comes here; the key from NetBox
+    was opened with the PIN already, then it is empty."""
+    pin = params.get("pin")
+    try:
+        name = login_user(params)["name"]
+        if not isinstance(pin, str) or not re.match(r"^([0-9a-f]{32}\$[0-9a-f]{64})?\Z", pin):
+            raise ValueError("bad request, nothing done")
+        found = login_state()["users"].get(name)
+        if not found:
+            raise ValueError("%s has no login with a code here, nothing done" % name)
+        if found.get("ready"):
+            return "ok", "%s: the code is already on, nothing is needed" % name
+
+        def change(st):
+            st["users"][name].update(pin={"hash": pin, "until": int(time.time()) + 86400, "tries": 0}, tries=0, blocked=0)
+        login_state(change)
+        return "ok", "%s: the first login is allowed for 24 hours" % name
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def login_reset(params):
+    """A lost phone: the old code ends at once, the key opens only the window again and it waits until NetBox allows it."""
+    try:
+        name = login_user(params)["name"]
+        if name not in login_state()["users"]:
+            raise ValueError("%s has no login with a code here, nothing done" % name)
+        to_window(name)
+        return "ok", "%s: the old code does not work any more, waits until the first login is allowed" % name
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def totp(secret, step):
+    mac = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return "%06d" % ((struct.unpack(">I", mac[at:at + 4])[0] & 0x7fffffff) % 1000000)
+
+
+def pin_hash(pin, salt):
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200000).hex()
+
+
+def login_check(what):
+    """Called by PAM as root for one login (PAM_USER). gate: has she a code at all; bad: count the try; good: last word, nobody passes while
+    blocked. The texts are printed only by the gate: sshd shows them above the question, after a refusal most versions lose them."""
+    name, now = os.environ.get("PAM_USER", ""), time.time()
+    st = login_state()
+    u, words = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"])
+    if not u or not u.get("ready"):
+        return 1
+    blocked = u.get("blocked", 0) > now
+    if what == "gate":
+        if blocked or 0 <= now - u.get("last", 0) < 120:
+            print(words["blocked" if blocked else "wrong"])
+        return 0
+    if blocked:
+        return 1
+
+    def change(data):
+        x = data["users"][name]
+        x["tries"], x["last"] = (0, 0) if what == "good" else (x.get("tries", 0) + 1, int(now))
+        if x["tries"] >= LOGIN_TRIES:
+            x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
+    if what == "bad" or u.get("tries"):
+        login_state(change)
+    return 0
+
+
+def login_window():
+    """The only thing a key opens before the code from the phone is on. Runs as root through one rule of sudo, takes nothing from the command line."""
+    for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(s, signal.SIG_IGN)
+    signal.alarm(300)
+    name, st = os.environ.get("SUDO_USER", ""), login_state()
+    u, w, cover = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"]), st.get("cover", "")
+    if not u or name not in members(SETUP_GROUP):
+        print(w["closed"])
+        return 1
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(w["tty"])
+        return 1
+    print("\n" + w["hello"] % (cover, name) + "\n")
+    if u.get("ready"):  # the last time it was cut off in the very last step
+        return login_finish(name, w)
+
+    def allowed():
+        pin = (login_state()["users"].get(name) or {}).get("pin") or {}
+        return pin if pin.get("until", 0) > time.time() and pin.get("tries", 0) < LOGIN_TRIES else None
+
+    def one_more(data):
+        data["users"][name]["pin"]["tries"] += 1
+    while True:
+        pin = allowed()
+        if not pin:
+            print(w["closed"])
+            return 1
+        if not pin["hash"]:
+            break
+        typed = re.sub(r"[\s-]", "", getpass.getpass(w["pin"])).upper()
+        login_state(one_more)  # counted before it is compared, so a cut connection gives no free try
+        salt, _, good = pin["hash"].partition("$")
+        if hmac.compare_digest(pin_hash(typed, salt), good):
+            break
+        print(w["badpin"])
+    secret = base64.b32encode(secrets.token_bytes(20)).decode()
+    print("\n" + w["scan"] + "\n")
+    sys.stdout.flush()
+    if have("qrencode"):  # through stdin: the arguments of a program can be seen by everybody on the server
+        uri = "otpauth://totp/%s%%20(%s)?secret=%s" % (cover, name, secret)
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", "-m", "2"], input=uri.encode(), env=ENV, timeout=20)
+    print("\n" + w["typed"] % " ".join(secret[i:i + 4] for i in range(0, 32, 4)) + "\n")
+    while True:
+        code, step = re.sub(r"\s", "", input(w["code"] % cover)), int(time.time()) // 30
+        used = next((s for s in (step, step - 1, step + 1) if hmac.compare_digest(totp(secret, s).encode(), code.encode("utf-8", "replace"))), None)
+        if used is not None:
+            break
+        print(w["badcode"])
+    # the code that was just used does not work for a second time
+    write_private(os.path.join(login_dir(), name), '%s\n" RATE_LIMIT 30 30\n" WINDOW_SIZE 3\n" DISALLOW_REUSE %d\n" TOTP_AUTH\n' % (secret, used))
+
+    def ready(data):
+        data["users"][name].update(ready=int(time.time()), pin=None, tries=0, blocked=0)
+    login_state(ready)
+    return login_finish(name, w)
+
+
+def login_finish(name, w):
+    """Out of the window: from the next login on the key and the code are asked."""
+    shell = login_state()["users"][name].get("shell") or "/bin/bash"
+    if run(["usermod", "-s", shell, name])[0] or not in_group(name, SETUP_GROUP, False) or login_good(name):
+        in_group(name, SETUP_GROUP, True)
+        print(w["failed"])
+        return 1
+    print("\n" + w["done"] + "\n")
+    return 0
+
+
+# ---------------------------------------------------------------- services and ports
+
+def services():
+    rows = []
+    if not os.path.isdir("/run/systemd/system"):
+        return rows
+    out = run(["systemctl", "list-units", "--type=service", "--state=running,failed", "--no-legend", "--plain", "--no-pager"])[1]
+    for line in out.splitlines():
+        p = line.split(None, 4)
+        if len(p) >= 4:
+            rows.append({"name": p[0], "state": p[3], "info": (p[4] if len(p) > 4 else "")[:200]})
+    return rows
+
+
+def ports():
+    rows = set()
+    for line in run(["ss", "-tulpnH"])[1].splitlines():
+        p = line.split(None, 6)
+        if len(p) >= 5:
+            addr, _, port = p[4].rpartition(":")
+            m = re.search(r'\(\("([^"]+)"', p[6] if len(p) > 6 else "")
+            rows.add((p[0], addr, port, m.group(1) if m else ""))
+    return [dict(zip(("proto", "addr", "port", "process"), r))
+            for r in sorted(rows, key=lambda r: (int(r[2]) if r[2].isdigit() else 0, r))]
+
+
+PACKAGE_DB = ("/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
+
+
+def package_stamp():
+    """When the list of installed packages was last written: a change made by hand is seen at the next contact."""
+    out = []
+    for p in PACKAGE_DB:
+        try:
+            out.append((p, os.stat(p).st_mtime))
+        except OSError:
+            pass
+    return out
+
+
+def inventory(force=False):
+    err = refresh_metadata(force)
+    return {"system": system(), "packages": packages(), "software": software(), "users": users(), "services": services(),
+            "ports": ports(), "reboot_required": reboot_required(), "repo_error": err}
+
+
+# ---------------------------------------------------------------- who did what (only reading the journal)
+
+STARTED, STOPPED, FAILED = "39f53479d3a045ac8e11786248231fbf", "9d1aaa27d60140bd96365438aad20286", "be02cf6855d2428ba40df7e9d022f03d"
+SUDO_FILES = ("/usr/bin/sudo", "/bin/sudo", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo", "/usr/bin/su", "/bin/su", "/usr/sbin/su")
+SHELLS = ("bash", "sh", "dash", "zsh", "ksh", "fish", "su")
+# the arguments are shown only for these commands, others could have a password there
+SHOW_ARGS = set("""systemctl service reboot shutdown poweroff apt apt-get dnf yum dpkg rpm snap useradd usermod userdel groupadd groupdel adduser deluser
+    passwd visudo crontab nano vi vim less more cat tail head cp mv rm mkdir chmod chown ln ls journalctl kill killall pkill mount umount ufw""".split())
+
+
+def safe_command(cmd):
+    """A command for NetBox: never a password or another secret."""
+    words = cmd.split()
+    if not words:
+        return ""
+    if not re.match(r"^[\w./+@-]+$", words[0]):  # VARIABLE=value command
+        return "…"
+    name = words[0].rsplit("/", 1)[-1][:60]
+    if name in SHELLS or name not in SHOW_ARGS:
+        return name + (" …" if len(words) > 1 else "")
+    out, hide = [name], False
+    for w in words[1:]:
+        if hide or re.search(r"(?i)(pass|pwd|secret|token|key|auth)[\w-]*=|://[^/\s]*@", w):
+            out.append("***")
+            hide = False
+            continue
+        out.append(w)
+        hide = bool(re.match(r"(?i)^--?(pass|secret|token)", w)) or name in ("useradd", "usermod") and bool(re.match(r"^-\w*p$", w))
+    return " ".join(out)[:200]
+
+
+def parse_sudo_line(text):
+    """(user, reason of a refusal or "", target user, command) or None"""
+    m = re.match(r"^\s*(\S+) : (?:([^;=]+) ; )?(?:TTY=\S+ ; )?PWD=.*? ; (?:USER=(\S+) ; )?(?:[A-Z]+=.*? ; )*?COMMAND=(.*)$", text, re.S)
+    return (m.group(1), (m.group(2) or "").strip(), m.group(3) or "root", m.group(4)) if m else None
+
+
+def sudo_event(text):
+    p = parse_sudo_line(text)
+    if not p:
+        return None
+    user, refused, target, cmd = p
+    ev = {"user": user, "target": target}
+    words = cmd.split(None, 3)
+    shell = words[0].rsplit("/", 1)[-1] in SHELLS if words else False
+    if shell and (len(words) == 1 or words[1] in ("-", "-l", "-i", "--login")):
+        if words[0].endswith("/su") and len(words) > 2:
+            ev["target"] = words[2]
+        elif len(words) > 3 and words[2] == "-c":  # sudo -i <command>
+            cmd, shell = words[3].strip("'").replace("\\", ""), False
+    else:
+        shell = False
+    ev["kind"] = "switch" if shell else "sudo"
+    ev["text"] = "" if shell else safe_command(cmd)
+    if refused:
+        ev["kind"] += "_failed"
+    return ev
+
+
+def parse_events(rows, units=()):
+    """Records of the journal -> events. A user can write anything into the journal (logger -t sudo), so only the fields added by
+    journald itself (_UID, _EXE, _PID) decide whether a record is real. units = the services whose start and stop is reported."""
+    events, address, stopped, sudo = [], {}, {}, []
+    for d in rows:
+        text, tag, uid, pid = d.get("MESSAGE"), d.get("SYSLOG_IDENTIFIER"), d.get("_UID"), d.get("_PID")
+        try:
+            at = int(d.get("__REALTIME_TIMESTAMP", 0)) // 1000000
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(text, str):
+            continue
+        ev = None
+        if tag in ("sshd", "sshd-session") and uid == "0":
+            m = re.match(r"^Accepted (\S+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (SHA256:\S+))?", text)
+            if m:
+                address[pid] = m.group(3)
+                ev = {"kind": "login", "user": m.group(2), "ip": m.group(3), "fp": m.group(4) or "", "text": m.group(1)}
+            elif text.startswith("pam_unix(sshd:session): session closed for user "):
+                ev = {"kind": "logout", "user": text.split("user ", 1)[1].split("(")[0].strip(), "ip": address.pop(pid, "")}
+            else:
+                m = (re.match(r"^Connection (?:closed|reset) by (?:authenticating|invalid) user (\S*) (\S+) port", text)
+                     or re.match(r"^Disconnect(?:ed|ing) (?:from )?(?:authenticating|invalid) user (\S*) (\S+) port", text))
+                if m:
+                    ev = {"kind": "login_failed", "user": m.group(1), "ip": m.group(2)}
+        elif tag == "sudo" and (uid == "0" or d.get("_EXE") in SUDO_FILES):
+            ev = sudo_event(text)
+            if ev and ev["kind"] == "sudo":
+                sudo.append((at, ev["user"], text))
+        elif tag == "su" and (uid == "0" or d.get("_EXE") in SUDO_FILES):
+            m = re.match(r"^(FAILED SU )?\(to (\S+)\) (\S+) on ", text)
+            if m and m.group(3) != "root":
+                ev = {"kind": "switch_failed" if m.group(1) else "switch", "user": m.group(3), "target": m.group(2), "text": ""}
+        elif pid == "1" and uid == "0" and d.get("UNIT") in units:
+            unit, what = d["UNIT"], d.get("MESSAGE_ID")
+            if what == STOPPED and d.get("JOB_TYPE") == "restart":
+                stopped[unit] = at
+            elif what in (STARTED, STOPPED, FAILED):
+                kind = {STARTED: "service_start", STOPPED: "service_stop", FAILED: "service_failed"}[what]
+                if what == STARTED and unit in stopped:
+                    kind = "service_restart"
+                stopped.pop(unit, None)
+                short = unit[:-len(".service")] if unit.endswith(".service") else unit
+                by = [u for t, u, c in sudo if 0 <= at - t <= 120 and re.search(r"(?:systemctl|service)\b.*(?<![\w.@-])" + re.escape(short) + r"(?:\.service)?(?![\w.@-])", c)]
+                ev = {"kind": kind, "user": by[-1] if by else "", "target": units[unit], "text": short}
+        if ev:
+            ev["t"] = at
+            events.append(ev)
+    return group_events(events)
+
+
+def group_events(events):
+    """The same thing more times in ten minutes = one event with a count; refused logins once for an address and hour."""
+    res = {}
+    for e in events:
+        key = ("login_failed", e["ip"], e["t"] // 3600) if e["kind"] == "login_failed" else (e["t"] // 600,) + tuple(e.get(k, "") for k in ("kind", "user", "target", "ip", "fp", "text"))
+        if key not in res:
+            res[key] = dict(e, n=0, names=[])
+        r = res[key]
+        r["n"] += 1
+        r["t"] = max(r["t"], e["t"])
+        if e["user"] and e["user"] not in r["names"] and len(r["names"]) < 5:
+            r["names"].append(e["user"])
+    for r in res.values():
+        names = r.pop("names")
+        if r["kind"] == "login_failed":
+            r["text"], r["user"] = ", ".join(names), names[0] if len(names) == 1 else ""
+    return sorted(res.values(), key=lambda r: r["t"])[-2000:]
+
+
+def read_journal(saved):
+    """(records after the last read one, new cursor). The first time the last day."""
+    if not have("journalctl"):
+        return [], ""
+    what = ["SYSLOG_IDENTIFIER=" + x for x in ("sshd", "sshd-session", "sudo", "su")] + ["+", "_PID=1"] + ["MESSAGE_ID=" + x for x in (STARTED, STOPPED, FAILED)]
+    base = ["journalctl", "-o", "json", "--no-pager", "-q", "-n", "20000"]
+    code, out = 1, ""
+    if saved.get("cursor"):
+        code, out = run(base + ["--after-cursor=" + saved["cursor"]] + what)
+    if code:  # the first time, or that place of the journal is gone
+        code, out = run(base + ["--since=@%d" % max(int(saved.get("time", 0)), int(time.time()) - 86400)] + what)
+    rows = []
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            rows.append(d)
+    return rows, rows[-1].get("__CURSOR", "") if rows else saved.get("cursor", "")
+
+
+def units_of(names):
+    """{service: user} of the services that run under these accounts"""
+    out = run(["systemctl", "list-units", "--type=service", "--all", "--no-legend", "--plain", "--no-pager"])[1]
+    found = [x.split()[0] for x in out.splitlines() if x.split() and x.split()[0].endswith(".service")]
+    return {u["Id"]: u["User"] for u in show_units(found) if u.get("Id") and u.get("User") in names}
+
+
+def show_units(units):
+    rows = []
+    for i in range(0, len(units), 200):
+        out = run(["systemctl", "show", "-p", "Id,User,SubState,ActiveEnterTimestampMonotonic", "--"] + units[i:i + 200])[1]
+        rows += [dict(x.split("=", 1) for x in block.splitlines() if "=" in x) for block in out.split("\n\n") if block.strip()]
+    return rows
+
+
+def since(unit):
+    """Unix time of the start of a running service, 0 = it does not run"""
+    started = unit.get("ActiveEnterTimestampMonotonic", "0")
+    if unit.get("SubState") not in ("running", "exited") or not started.isdigit() or started == "0":
+        return 0
+    return int(time.time() - time.clock_gettime(time.CLOCK_MONOTONIC) + int(started) / 1e6)
+
+
+def programs(names):
+    """{account: [what runs under it]}: services, other processes and cron"""
+    res = {}
+    units = units_of(names) if names else {}
+    states = {u.get("Id"): u for u in show_units(list(units))} if units else {}
+    for name in names:
+        try:
+            uid = pwd.getpwnam(name).pw_uid
+        except KeyError:
+            continue
+        rows = [{"kind": "service", "name": unit[:-8], "state": states.get(unit, {}).get("SubState", ""), "since": since(states.get(unit, {}))}
+                for unit, user in sorted(units.items()) if user == name]
+        count = {}
+        for line in run(["ps", "-U", str(uid), "-o", "etimes=,comm="])[1].splitlines():
+            p = line.split(None, 1)
+            if len(p) == 2 and p[0].isdigit():
+                n, oldest = count.get(p[1], (0, 0))
+                count[p[1]] = (n + 1, max(oldest, int(p[0])))
+        rows += [{"kind": "process", "name": c, "state": "%d×" % n if n > 1 else "", "since": int(time.time()) - age} for c, (n, age) in sorted(count.items())]
+        cron = [x for path in ("/var/spool/cron/crontabs/" + name, "/var/spool/cron/" + name) if os.path.isfile(path) for x in read(path).splitlines()]
+        jobs = [cron_line(x, False) for x in cron]
+        for path in ["/etc/crontab"] + sorted(glob.glob("/etc/cron.d/*")):
+            jobs += [cron_line(x, name) for x in read(path).splitlines()]
+        rows += [{"kind": "cron", "name": j[1], "state": j[0], "since": 0} for j in jobs if j]
+        res[name] = rows[:200]
+    return res
+
+
+def cron_line(line, user):
+    """(when, command without secrets) or None; user = the line has a column with the user (files in /etc)"""
+    m = re.match(r"^\s*(@\w+|(?:[\d*,/\w-]+\s+){4}[\d*,/\w-]+)\s+(.*)$", line)
+    if not m:
+        return None
+    when, cmd = " ".join(m.group(1).split()), m.group(2)
+    if user:
+        who, _, cmd = cmd.partition(" ") if " " in cmd else cmd.partition("\t")
+        if who != user:
+            return None
+    word = (cmd.split() or [""])[0]
+    return (when, (word[:200] + (" …" if len(cmd.split()) > 1 else "")) if re.match(r"^[\w./+@-]+$", word) else "…") if word else None
+
+
+# ---------------------------------------------------------------- changed files (only that and when, never the content)
+
+SKIP_DIRS = {"log", "logs", "cache", "caches", "tmp", "temp", "sessions", "spool", "run", "rrd", "__pycache__", "node_modules", ".git", ".cache"}
+SKIP_FILES = (".log", ".pid", ".lock", ".swp", ".swx", ".tmp", ".pyc", ".rrd", ".sock", "~")
+MAX_FILES = 50000
+
+
+def good_dir(path):
+    """Only a real directory of a program, never the whole system."""
+    if not re.match(r"^/[^\x00\n]+$", path or ""):
+        return ""
+    real = os.path.realpath(path)
+    top = real.split("/")[1]
+    return real if os.path.isdir(real) and top not in ("proc", "sys", "dev", "run", "") and real not in ("/etc", "/usr", "/var", "/home", "/opt", "/srv", "/root", "/boot") else ""
+
+
+def scan_dir(top):
+    """{file: "time size"}; links are not followed"""
+    res = {}
+    for base, dirs, files in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS)
+        for f in files:
+            if f.lower().endswith(SKIP_FILES) or ".log." in f.lower():
+                continue
+            try:
+                st = os.lstat(os.path.join(base, f))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                res[os.path.relpath(os.path.join(base, f), top)] = "%d %d" % (st.st_mtime, st.st_size)
+                if len(res) >= MAX_FILES:
+                    return res
+    return res
+
+
+def file_events(old, new, top, user):
+    """What is different from the last look."""
+    rows = [(int(new[f].split()[0]), "file_new" if f not in old else "file", f) for f in new if old.get(f) != new[f]]
+    rows += [(int(time.time()), "file_gone", f) for f in old if f not in new]
+    res = []
+    for kind in ("file", "file_new", "file_gone"):
+        names = sorted((t, f) for t, k, f in rows if k == kind)
+        if len(names) > 30:  # an update of the program: one line is enough
+            res.append({"kind": kind, "user": "", "target": user, "text": "%s: %s …" % (top, ", ".join(f for _, f in names[:10])), "t": names[-1][0], "n": len(names)})
+        else:
+            res += [{"kind": kind, "user": "", "target": user, "text": os.path.join(top, f), "t": t, "n": 1} for t, f in names]
+    return res
+
+
+# ---------------------------------------------------------------- jobs
+
+def job_command(action, names, pkgs):
+    """The command of an update job. names from NetBox are used only when they are in OUR list of updates."""
+    can = {p["name"] + ("" if manager() != "apt" or p["arch"] in ("all", native_arch()) else ":" + p["arch"]): p
+           for p in pkgs if p["new"]}
+    if action == "update_all":
+        if manager() == "apt":
+            return ["apt-get"] + APT_OPTS + ["--with-new-pkgs", "upgrade"]
+        return ["dnf", "-y", "upgrade"]
+    if action == "update_security":
+        pick = [n for n, p in can.items() if p["security"]]
+    elif action == "update_packages":
+        wanted = set(names)
+        pick = [n for n, p in can.items() if n in wanted or p["name"] in wanted]
+    else:
+        raise ValueError("action not allowed: %s" % action)
+    if not pick:
+        return []
+    if manager() == "apt":
+        return ["apt-get"] + APT_OPTS + ["--only-upgrade", "install"] + sorted(pick)
+    return ["dnf", "-y", "upgrade"] + sorted(pick)
+
+
+def dist_plan():
+    """What apt-get dist-upgrade would do, nothing is changed: (packages to remove, readable text)."""
+    code, out = run(["apt-get", "-s", "dist-upgrade"], timeout=300)[:2]
+    if code:
+        raise RuntimeError("apt-get -s dist-upgrade failed, nothing changed")
+    removes, installs, upgrades = [], [], []
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) > 1 and p[0] == "Remv":
+            removes.append(p[1])
+        elif len(p) > 1 and p[0] == "Inst":
+            (upgrades if len(p) > 2 and p[2].startswith("[") else installs).append(p[1])
+    if not removes + installs + upgrades:
+        return [], "nothing to update"
+    return sorted(removes), "\n\n".join("%s (%d): %s" % (title, len(names), " ".join(sorted(names)) or "-") for title, names in (
+        ("REMOVING", removes), ("INSTALLING", installs), ("UPGRADING", upgrades)))
+
+
+def dist_command(plan, approved):
+    """Packages may be removed only when the admin saw and approved exactly these; None = the plan is different now."""
+    if not set(plan) <= set(approved):
+        return None
+    return ["apt-get"] + (APT_OPTS if not plan else [o for o in APT_OPTS if o != "--no-remove"]) + ["dist-upgrade"]
+
+
+# ---------------------------------------------------------------- basic equipment: packages and the time from cron
+
+TIME_CRON = "/etc/cron.d/netbox-linux-agent-time"
+TIME_DAEMONS = {"chrony", "ntp", "ntpsec", "openntpd", "systemd-timesyncd"}  # and everything the distribution itself calls time-daemon
+CRON_TIMES = {5: "*/5 * * * *", 10: "*/10 * * * *", 15: "*/15 * * * *", 30: "*/30 * * * *", 60: "0 * * * *"}
+
+
+def installed():
+    """{package: the roles it has by the distribution (Provides)}"""
+    if manager() == "apt":
+        rows = [x.split("\t") for x in run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Provides}\n"])[1].splitlines()]
+        return {r[1]: set(re.findall(r"[a-z0-9][a-z0-9+.-]+", r[2])) for r in rows if len(r) == 3 and r[0][1:2] == "i"}
+    return {x: set() for x in run(["rpm", "-qa", "--qf", "%{NAME}\n"])[1].split()}
+
+
+def in_repositories(name):
+    if manager() == "apt":
+        return bool(re.search(r"^  Candidate: (?!\(none\))\S", run(["apt-cache", "policy", name])[1], re.M))
+    return run(["dnf", "-q", "list", "--available", name], 300)[0] == 0
+
+
+def simulate(names, action="install"):
+    """What the package manager would do: (possible, [removed packages]). Conflicts are known by the distribution, not by us."""
+    code, out = run(["apt-get", "-s", "--no-install-recommends", action] + names, 300)
+    return code == 0, [x.split()[1] for x in out.splitlines() if x.startswith("Remv ")]
+
+
+def base_params(params):
+    """The wish from NetBox, everything checked again here."""
+    names = params.get("packages") or []
+    if not isinstance(names, list) or len(names) > 100 or not all(isinstance(x, str) and re.match(r"^[a-z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in names):
+        raise ValueError("bad name of a package")
+    server, minutes = params.get("time") or "", params.get("minutes")
+    if server and (not isinstance(server, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z", server) or minutes not in CRON_TIMES):
+        raise ValueError("bad time server")
+    return list(dict.fromkeys(names)), server, minutes
+
+
+def other_ntpdate():
+    """A line with ntpdate somebody already has in cron."""
+    for path in ["/etc/crontab", "/var/spool/cron/crontabs/root", "/var/spool/cron/root"] + sorted(glob.glob("/etc/cron.d/*")):
+        if path != TIME_CRON and os.path.isfile(path) and re.search(r"^\s*[^#\s].*\b(?:ntpdate|sntp|ntpdig)\b", read(path), re.M):
+            return path
+    return ""
+
+
+# ---- mirror: only the address of the own archive of the distribution is changed, nothing else in the sources
+
+APT_DIR, APT_LISTS = "/etc/apt", "/var/lib/apt/lists"
+OFFICIAL = {"debian": "Debian", "ubuntu": "Ubuntu"}
+
+
+def repositories():
+    """[(address, origin, own archive of the distribution)] as apt itself knows them; the origin is from the signed Release file."""
+    out = run(["apt-get", "indextargets", "--format", "$(REPO_URI)|$(ORIGIN)|$(LABEL)", "Created-By: Packages"])[1]
+    own, rows = OFFICIAL.get(os_release().get("ID")), {}
+    for line in out.splitlines():
+        uri, origin, label = (line.split("|") + ["", ""])[:3]
+        main = bool(own) and origin == own and label == own and not re.match(r"[a-z+]+://security\.", uri)
+        rows[uri.rstrip("/")] = (origin, main)  # Debian security has another label and stays where it is
+    return [(u,) + rows[u] for u in sorted(rows)]
+
+
+def mirror_plan(params, notes):
+    """{"from": [addresses], "to": address} or {}"""
+    wish = params.get("mirrors") or {}
+    if not isinstance(wish, dict) or not all(isinstance(x, str) and (not x or re.match(r"^https?://[A-Za-z0-9][A-Za-z0-9.-]*(:\d{1,5})?(/[A-Za-z0-9._~-]+)*\Z", x)) for x in wish.values()):
+        raise ValueError("bad address of a mirror")
+    to = wish.get(os_release().get("ID", ""), "")
+    if not to or manager() != "apt" or os_release().get("ID") not in OFFICIAL:
+        return {}
+    if os_release()["ID"] == "ubuntu" and native_arch() not in ("amd64", "i386"):
+        notes.append("mirror_arch")  # other processors have their own archive (ports)
+        return {}
+    now = [u for u, _origin, main in repositories() if main]
+    if not now:
+        notes.append("mirror_none")
+    old = [u for u in now if u != to]
+    return {"from": old, "to": to} if old else {}
+
+
+def release_dates(host=""):
+    """{suite: date of its Release file} of the own archive of the distribution"""
+    own, dates = OFFICIAL.get(os_release().get("ID")), {}
+    for path in glob.glob(APT_LISTS + "/*Release"):
+        head = dict(re.findall(r"^(Origin|Label|Suite|Date): (.+)$", read(path, 4096), re.M))
+        if os.path.basename(path).startswith(host) and head.get("Origin") == head.get("Label") == own:
+            try:
+                dates[head.get("Suite")] = max(dates.get(head.get("Suite"), 0), parsedate_tz(head["Date"]) and mktime_tz(parsedate_tz(head["Date"])))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return dates
+
+
+def write_apt(path, text):
+    path = os.path.realpath(path)
+    with open(path + ".nla-new", "w") as f:  # apt reads only .list, .sources and .pref
+        f.write(text)
+    os.chmod(path + ".nla-new", 0o644)
+    os.replace(path + ".nla-new", path)
+
+
+def set_mirror(plan):
+    """Change the address and try it; when anything is wrong the old files are back. Returns (ok, text)."""
+    before, dates = {}, release_dates()
+    old_error = refresh_metadata()
+    what = re.compile(r"(?<![^\s=])(?:%s)/?(?=\s|$)" % "|".join(re.escape(u) for u in plan["from"]))
+    for path in [APT_DIR + "/sources.list"] + sorted(glob.glob(APT_DIR + "/sources.list.d/*.list") + glob.glob(APT_DIR + "/sources.list.d/*.sources")):
+        text = read(path, 1 << 20)
+        new = "".join(x if x.lstrip().startswith("#") else what.sub(plan["to"], x) for x in text.splitlines(True))
+        if new != text:
+            before[path] = (text, new)
+
+    if not before:
+        return False, "the address of the mirror was not found in %s, nothing changed" % APT_DIR
+    for path, (text, new) in before.items():
+        with open(os.path.join(STATE_DIR, "before-" + os.path.basename(path)), "w") as f:  # a copy for the administrator
+            f.write(text)
+        write_apt(path, new)
+    err, host = refresh_metadata(force=True), re.sub(r"^https?://", "", plan["to"]).split("/")[0]
+    why = err if err and (not old_error or host in err) else ""
+    now = release_dates(host)
+    late = [s for s in now if dates.get(s, 0) - now[s] > 3 * 86400]
+    if not why and (late or not now):
+        why = "it is out of date: " + ", ".join(late) if late else "it has no list of packages for this system"
+    if why:
+        for path, (text, _new) in before.items():
+            write_apt(path, text)
+        refresh_metadata(force=True)
+        return False, "the mirror %s cannot be used, the old one is back.\n%s" % (plan["to"], why)
+    return True, "mirror: %s -> %s (%s)" % (", ".join(plan["from"]), plan["to"], ", ".join(sorted(before)))
+
+
+# ---- another source: packages of a company or of a program, with its own key. Only our own three files nla-<name> are written.
+
+def source_params(params):
+    """The source from NetBox, everything checked again here."""
+    name, url, suite, parts = (params.get(k) or "" for k in ("name", "url", "suite", "components"))
+    key, names = params.get("key") or "", params.get("packages") or []
+    if not (isinstance(name, str) and re.match(r"^[a-z0-9][a-z0-9-]{0,39}\Z", name)):
+        raise ValueError("bad name of a source")
+    if not (isinstance(url, str) and re.match(r"^https?://[A-Za-z0-9][A-Za-z0-9.-]*(:\d{1,5})?(/[A-Za-z0-9._~+-]+)*\Z", url)):
+        raise ValueError("bad address of a source")
+    suite = suite or os_release().get("VERSION_CODENAME", "")
+    if not (isinstance(suite, str) and re.match(r"^(\./|/|[A-Za-z0-9][A-Za-z0-9._/-]{0,99})\Z", suite)):
+        raise ValueError("bad suite of a source")
+    if not (isinstance(parts, str) and re.match(r"^([A-Za-z0-9][A-Za-z0-9._/-]*( [A-Za-z0-9][A-Za-z0-9._/-]*)*)?\Z", parts)) or bool(parts) == suite.endswith("/"):
+        raise ValueError("bad components of a source")
+    if not (isinstance(key, str) and len(key) < 1 << 17 and re.match(r"^-----BEGIN PGP PUBLIC KEY BLOCK-----\n[A-Za-z0-9+/=\n]+\n-----END PGP PUBLIC KEY BLOCK-----\n\Z", key)):
+        raise ValueError("bad key of a source")
+    return name, url, suite, parts, key, base_params({"packages": names})[0]
+
+
+def source_files(name):
+    return [APT_DIR + x % name for x in ("/keyrings/nla-%s.asc", "/sources.list.d/nla-%s.sources", "/preferences.d/nla-%s.pref")]
+
+
+def source_disable(name):
+    path = source_files(name)[1]
+    text = read(path)
+    if text and "\nEnabled: no\n" not in text:
+        write_apt(path, text.rstrip("\n") + "\nEnabled: no\n")
+
+
+def source_set(params, progress):
+    """Add the source, or put everything back when it does not work. Returns (status, text, source is on)."""
+    if manager() != "apt":
+        return "failed", "only for Debian and Ubuntu", False
+    name, url, suite, parts, key, names = source_params(params)
+    files, old_error = source_files(name), refresh_metadata()
+    before = [read(p, 1 << 18) for p in files]
+    was_on = bool(before[1]) and "\nEnabled: no\n" not in before[1]
+
+    def back(why):
+        for path, text in zip(files, before):
+            if text:
+                write_apt(path, text)
+        if not before[1]:
+            source_disable(name)
+        refresh_metadata(force=True)
+        return "failed", "the source %s cannot be used, everything is as before.\n%s" % (name, why), was_on
+
+    host = lambda u: re.sub(r"^[a-z+]+://([^/@]*@)?", "", u).split("/")[0].split(":")[0]
+    others = [(u, origin) for u, origin, _main in repositories() if u != url]
+    for path in files:
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    write_apt(files[0], key)
+    write_apt(files[1], "# made by netbox-linux-agent, change it in NetBox\nTypes: deb\nURIs: %s\nSuites: %s\n%sSigned-By: %s\n" % (
+        url, suite, "Components: %s\n" % parts if parts else "", files[0]))
+    err = refresh_metadata(force=True)
+    if err and (not old_error or host(url) in err):
+        return back(err)
+    found = [origin for u, origin, _main in repositories() if u == url]
+    if not found:
+        return back("it has no packages for this system")
+    if params.get("replace") is True:
+        limit = ""
+    elif host(url) not in [host(u) for u, _origin in others]:
+        limit = 'origin "%s"' % host(url)
+    elif re.match(r"^[A-Za-z0-9][A-Za-z0-9 ._:/-]*\Z", found[0]) and found[0] not in [origin for _u, origin in others]:
+        limit = "release o=" + found[0]
+    else:
+        return back("it is on the same server as another source and has no name (Origin) of its own, so its packages cannot be told apart")
+    # 100: a package of the distribution always wins over the same one from here
+    write_apt(files[2], "# made by netbox-linux-agent\n" + ("Package: *\nPin: %s\nPin-Priority: 100\n" % limit if limit else ""))
+    text = "source %s is on: %s %s %s" % (name, url, suite, parts)
+    have_now = installed()
+    need = [x for x in names if x not in have_now]
+    if not need:
+        return "ok", text, True
+    unknown = [x for x in need if not in_repositories(x)]
+    if unknown:
+        return "failed", text + "\nthese packages are nowhere, nothing installed: " + " ".join(unknown), True
+    possible, gone = simulate(need)
+    if not possible or gone:
+        return "failed", text + "\nnot installed: %s" % ("would remove " + " ".join(gone) if gone else "cannot be installed: " + " ".join(need)), True
+    code, out = run_job_command(["apt-get"] + APT_OPTS + ["--no-install-recommends", "install"] + need, progress)
+    return "failed" if code else "ok", text + "\n" + out, True
+
+
+def source_off(params):
+    """The source is switched off, not deleted; installed packages stay."""
+    name = params.get("name")
+    if not (isinstance(name, str) and re.match(r"^[a-z0-9][a-z0-9-]{0,39}\Z", name)):
+        raise ValueError("bad name of a source")
+    source_disable(name)
+    return "ok", "source %s is off, installed packages stay" % name, False
+
+
+def base_plan(params):
+    """What is missing here and what is in the way; nothing is changed."""
+    names, server, minutes = base_params(params)
+    have_now, notes, removes, cron = installed(), [], [], False
+    mirror = mirror_plan(params, notes)
+    need = [x for x in names if x not in have_now]
+    kernel = kernel_missing()  # not a wish: every server needs it
+    if kernel:
+        space = os.statvfs("/boot")
+        if space.f_bavail * space.f_frsize < 200 << 20:
+            notes.append("boot_small " + kernel)
+        else:
+            need.append(kernel)
+    if server:
+        if manager() != "apt":
+            notes.append("time_only_apt")
+            server = ""
+        elif have("systemd-detect-virt") and run(["systemd-detect-virt", "--container"])[0] == 0:
+            notes.append("container")
+            server = ""
+    if server:
+        if not have("ntpdate"):
+            tool = next((x for x in ("ntpsec-ntpdate", "ntpdate") if in_repositories(x)), "")
+            if tool:
+                need.append(tool)
+            else:
+                notes.append("no_ntpdate")
+                server = ""
+    if server:
+        if not os.path.isdir("/etc/cron.d") or not {"cron", "cronie", "systemd-cron"} & set(have_now):
+            need.append("cron")
+        other = other_ntpdate()
+        if other:
+            notes.append("cron_exists " + other)
+        cron = not other and read(TIME_CRON) != time_cron(server, minutes)
+        removes = sorted(x for x, roles in have_now.items() if x in TIME_DAEMONS or "time-daemon" in roles)
+        if removes and re.search(r":123\s", re.sub(r"\S*(?:127\.0\.0\.\d+|\[::1\])\S*:123\s", "", run(["ss", "-ulnH"])[1])):
+            notes.append("gives_time")
+    need = list(dict.fromkeys(need))
+    unknown = [x for x in need if not in_repositories(x)]
+    need, conflicts = [x for x in need if x not in unknown], []
+    if need and manager() == "apt":
+        possible, gone = simulate(need)
+        if not possible or gone:  # find the guilty one
+            for x in need:
+                possible, gone = simulate([x])
+                if not possible or gone:
+                    conflicts.append({"name": x, "with": gone})
+            bad = {c["name"] for c in conflicts}
+            need = [x for x in need if x not in bad]
+            if bad & {"cron", "ntpdate", "ntpsec-ntpdate"}:
+                removes, cron = [], False
+    return {"install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
+            "sources": ["%s (%s)" % (re.sub(r"//[^/@]*@", "//***@", u), origin or "?") for u, origin, _main in repositories()] if manager() == "apt" else []}
+
+
+def base_text(plan):
+    rows = [("MIRROR", plan["mirror"].get("from", []) + ["->", plan["mirror"]["to"]] if plan["mirror"] else []), ("INSTALLING", plan["install"]), ("NOT IN THE REPOSITORIES", plan["unknown"]), ("REMOVING", plan["removes"]),
+            ("CONFLICTS, skipped", ["%s (%s)" % (c["name"], ", ".join(c["with"]) or "cannot be installed") for c in plan["conflicts"]]), ("NOTES", plan["notes"])]
+    text = ["%s: %s" % (title, " ".join(x)) for title, x in rows if x] + (["CRON: ntpdate, %s" % plan["time"]] if plan["cron"] else [])
+    return "\n".join(text) or "nothing to do"
+
+
+def time_cron(server, minutes):
+    tool = shutil.which("ntpdate", path=ENV["PATH"]) or "/usr/sbin/ntpdate"
+    return '## SYNCHRO TIME ##\n# made by netbox-linux-agent, change it in NetBox\nMAILTO=""\n%s root %s -4 -s %s\n' % (CRON_TIMES[minutes], tool, server)
+
+
+def base_apply(params, approved, progress):
+    """Exactly what NetBox showed. The time daemon goes away only after ntpdate really got an answer from the server."""
+    plan, out = base_plan(params), []
+    if not set(plan["removes"]) <= set(approved):
+        return "failed", "something else would be removed now than you approved, nothing changed. Check it again.\n\n" + base_text(plan)
+
+    def step(cmd):
+        code, text = run_job_command(cmd, progress)
+        out.append(text)
+        return code == 0
+
+    if plan["mirror"]:
+        good, text = set_mirror(plan["mirror"])
+        out.append(text)
+        if not good:
+            return "failed", text
+    if plan["install"]:
+        cmd = ["apt-get"] + APT_OPTS + ["--no-install-recommends", "install"] if manager() == "apt" else ["dnf", "-y", "install"]
+        if not step(cmd + plan["install"]):
+            return "failed", "\n".join(out)
+    server = plan["time"]
+    if server and (plan["cron"] or plan["removes"]):
+        if not step(["ntpdate", "-q", "-4", server]):
+            return "failed", "\n".join(out) + "\nthe time server %s does not answer, the time settings stay as they were" % server
+        if plan["cron"]:
+            with open(TIME_CRON + ".new", "w") as f:  # cron skips names with a dot
+                f.write(time_cron(server, plan["minutes"]))
+            os.chmod(TIME_CRON + ".new", 0o644)
+            os.replace(TIME_CRON + ".new", TIME_CRON)
+            out.append("written: " + TIME_CRON)
+        if plan["removes"]:
+            possible, gone = simulate(plan["removes"], "remove")
+            if not possible or set(gone) != set(plan["removes"]):
+                return "failed", "\n".join(out) + "\nother packages need the time daemon, it stays: " + " ".join(sorted(set(gone) - set(plan["removes"])))
+            if not step(["apt-get"] + [o for o in APT_OPTS if o != "--no-remove"] + ["remove"] + plan["removes"]):
+                return "failed", "\n".join(out)
+        step(["ntpdate", "-4", server])
+    return "ok", "\n".join(out) or "nothing to do"
+
+
+def run_job_command(cmd, progress):
+    """Run the package manager; progress(output so far) every 10 s, so NetBox sees the server is alive."""
+    path = os.path.join(STATE_DIR, "job.out")
+    with open(path, "w") as out:
+        out.write("$ %s\n" % " ".join(cmd))
+        out.flush()
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, start_new_session=True)
+        end, last = time.time() + JOB_TIMEOUT, time.time()
+        while p.poll() is None:
+            time.sleep(0.5)
+            if time.time() > end:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait()
+                out.write("\nstopped: longer than %d s\n" % JOB_TIMEOUT)
+                break
+            if time.time() - last > 10:
+                last = time.time()
+                progress(tail(path))
+    return p.returncode, tail(path)
+
+
+def tail(path):
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - OUTPUT_MAX))
+        return f.read().decode("utf-8", "replace").replace("\x00", "")
+
+
+# ---------------------------------------------------------------- NetBox
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the key never follows a redirect to another address
+
+
+class Agent:
+    def __init__(self, conf):
+        self.conf = conf
+        self.url = conf["NETBOX_URL"].rstrip("/") + "/"
+        if not re.match(r"^https?://[^/\s]+/", self.url) or not conf["KEY"]:
+            raise SystemExit("NETBOX_URL or KEY is not set: run netbox-linux-agent --set-url ADDRESS")
+        if self.url.startswith("http://") and not yes(conf["ALLOW_HTTP"]):
+            raise SystemExit("plain http is refused, the key would travel unencrypted (ALLOW_HTTP=yes permits it)")
+        ctx = ssl.create_default_context()  # the certificate is always checked against the system CA store
+        # no proxy from the environment, no redirects
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx), NoRedirect)
+
+    def download(self, path, limit=5 << 20):
+        req = urllib.request.Request(self.url + path, data=b"{}", headers={
+            "Content-Type": "application/json", "Authorization": "Token " + self.conf["KEY"], "X-Agent-Machine": machine_id(), "User-Agent": "netbox-linux-agent/" + VERSION})
+        with self.http.open(req, timeout=60) as r:
+            return r.read(limit)
+
+    def post(self, path, data):
+        body = gzip.compress(json.dumps(data).encode())
+        req = urllib.request.Request(self.url + path, data=body, headers={
+            "Content-Type": "application/json", "Content-Encoding": "gzip", "Authorization": "Token " + self.conf["KEY"], "X-Agent-Machine": machine_id(),
+            "User-Agent": "netbox-linux-agent/" + VERSION})
+        with self.http.open(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "{}")
+
+    def send_inventory(self, force=False):
+        stamp = package_stamp()  # before reading, so a change made meanwhile is sent the next time
+        inv = inventory(force)
+        self.post("inventory/", inv)
+        self.packages_at = stamp
+        log("inventory sent: %d packages, %d updates" % (len(inv["packages"]), sum(1 for p in inv["packages"] if p["new"])))
+        return inv
+
+    # A job is saved before it runs. NetBox offers it again until it has the result, so after a restart or a network
+    # failure the saved result is sent and nothing ever runs twice.
+    def handle(self, job):
+        path = os.path.join(STATE_DIR, "job.json")
+        try:
+            saved = json.loads(read(path, 1 << 22) or "{}")
+        except ValueError:
+            saved = {}
+        if saved.get("id") == job["id"] and "boot" in saved:
+            status, text = after_reboot(saved)
+            self.post("job/%d/" % job["id"], {"status": status, "output": text})
+            return 10 if status == "running" else 1
+        if saved.get("id") != job["id"]:
+            saved = {"id": job["id"]}
+            self.save(path, saved)
+            log("job %s: %s %s" % (job["id"], job["action"], " ".join(job.get("packages", []))))
+            self.removes, self.base = [], None
+            saved["status"], saved["output"] = self.execute(job)
+            saved["removes"], saved["base"] = self.removes, self.base
+            if saved["status"] == "rebooting":
+                self.save(path, {"id": job["id"], "boot": boot_id(), "time": time.time()})
+                try:  # NetBox sees at once that it is being done, then the server goes down
+                    self.post("job/%d/" % job["id"], {"status": "running", "output": saved["output"]})
+                except (OSError, ValueError):
+                    pass
+                log("rebooting, requested in NetBox")
+                code = run(["systemctl", "reboot"])[0]
+                if code == 0:
+                    return 10
+                saved.update(status="failed", output="reboot failed, exit code %s" % code)
+            self.save(path, saved)
+            log("job %s: %s" % (job["id"], saved["status"]))
+        elif "status" not in saved:
+            saved.update(status="failed", output=tail_or_empty(os.path.join(STATE_DIR, "job.out")) + "\nagent was restarted while the job was running, check the server")
+            self.save(path, saved)
+        self.post("job/%d/" % job["id"], {"status": saved["status"], "output": saved["output"],
+                                             **({"removes": saved["removes"]} if saved.get("removes") else {}),
+                                             **({"base": saved["base"]} if saved.get("base") else {})})
+        if self.restart:  # the result is delivered: go on as the new version
+            log("starting the new version")
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    restart = False
+    fresh = False  # send everything at the first contact after the start (the server may have been rebooted by hand)
+    base = None  # what base_check found
+    removes = []  # what dist-upgrade would remove, for the approval in NetBox
+
+    def self_update(self, want):
+        """Replace this file by the version bundled in the plugin. It is installed only when the new one can talk to NetBox."""
+        me = os.path.realpath(__file__)
+        raw = self.download("self/")
+        if not re.match(r"^[0-9a-f]{64}$", want or "") or hashlib.sha256(raw).hexdigest() != want:
+            return "failed", "the downloaded agent does not match its checksum, nothing changed"
+        new = me + ".new"
+        with open(new, "wb") as f:
+            f.write(raw)
+        try:
+            os.chmod(new, 0o755)
+            p = subprocess.run([sys.executable, new, "--check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, timeout=120)
+            text = p.stdout.decode("utf-8", "replace")[-2000:]
+            if p.returncode:
+                return "failed", "the new agent does not work here, the old one stays:\n" + text
+            shutil.copy2(me, me + ".old")
+            os.replace(new, me)
+        finally:
+            if os.path.exists(new):
+                os.unlink(new)
+        self.restart = True
+        return "ok", "%s -> %s" % (VERSION, text.strip())
+
+    @staticmethod
+    def save(path, data):
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+
+    def execute(self, job):
+        def progress(text):
+            try:
+                self.post("job/%d/" % job["id"], {"status": "running", "output": text})
+            except (OSError, ValueError):
+                pass  # the update goes on without NetBox
+
+        if job["action"] not in ACTIONS:
+            return "failed", "SECURITY: action not allowed: %s" % job["action"]
+        progress("")
+        try:
+            if job["action"] == "refresh":
+                inv = self.send_inventory(force=True)
+                return ("failed" if inv["repo_error"] else "ok"), inv["repo_error"]
+            if job["action"] == "update_agent":
+                if not yes(self.conf["ALLOW_SELF_UPDATE"]) or not yes(self.conf["ALLOW_UPDATES"]):
+                    return "failed", "the update of the agent is switched off on this server"
+                return self.self_update(job.get("sha256"))
+            if job["action"] in ACCOUNT_ACTIONS:
+                if yes(self.conf["FORBID_ACCOUNTS"]):
+                    return "failed", "managing of accounts is switched off on this server (FORBID_ACCOUNTS=yes)"
+                params = job.get("params") or {}
+                if job["action"] == "user_add":
+                    result = add_user(params, yes(self.conf["ALLOW_UPDATES"]), progress)
+                    if result[0] == "ok" and isinstance(params.get("login"), dict):  # one job: the account and its login with a code
+                        status, text = login_on(dict(params["login"], user=params["user"]), yes(self.conf["ALLOW_UPDATES"]), progress)
+                        result = status, result[1] + "\n" + text
+                elif job["action"] == "root_password":
+                    result = root_password(params)
+                elif job["action"] == "root_ssh":
+                    result = root_ssh(params.get("on"))
+                elif job["action"] == "login_on":
+                    result = login_on(params, yes(self.conf["ALLOW_UPDATES"]), progress)
+                elif job["action"] == "login_set":
+                    result = login_set(params, yes(self.conf["ALLOW_UPDATES"]), progress)
+                elif job["action"] == "user_check":
+                    return user_check(params)
+                elif job["action"] == "user_delete":
+                    status, text, saved = delete_user(params, yes(self.conf["ALLOW_UPDATES"]), progress,
+                                                      lambda b: self.save(os.path.join(STATE_DIR, "job.json"), {"id": job["id"], "base": {"backup": b}}))
+                    self.base, result = {"backup": saved}, (status, text)
+                elif job["action"] == "backup_list":
+                    need_openssl(yes(self.conf["ALLOW_UPDATES"]), progress)
+                    self.base = {"backup": backup_files(backup_file(params), backup_key(params))}
+                    result = "ok", "%d files" % self.base["backup"]["total"]
+                elif job["action"].startswith("backup_"):
+                    result = backup_job(job["action"], params, yes(self.conf["ALLOW_UPDATES"]), progress)
+                elif job["action"] in ("login_pin", "login_reset", "login_root"):
+                    result = {"login_pin": login_pin, "login_reset": login_reset, "login_root": login_root}[job["action"]](params)
+                else:
+                    result = account_job(job["action"], params)
+                self.send_inventory()
+                return result
+            if not yes(self.conf["ALLOW_UPDATES"]):
+                return "failed", "updates are switched off on this server (ALLOW_UPDATES=no)"
+            if job["action"] == "reboot":
+                result = may_reboot()
+                if result[0] == "failed":
+                    self.send_inventory()  # rebooted by hand meanwhile: NetBox stops offering it
+                return result
+            if job["action"] in ("source_set", "source_off"):
+                params = job.get("params") or {}
+                status, text, on = source_set(params, progress) if job["action"] == "source_set" else source_off(params)
+                self.base = {"source_on": on}
+                try:
+                    self.send_inventory(force=True)
+                except (OSError, ValueError) as e:
+                    log("inventory after the job failed: %s" % e)
+                return status, text
+            err = refresh_metadata(force=True)
+            if job["action"] in ("base_check", "base_apply"):
+                if not manager():
+                    return "failed", "no supported package manager (apt, dnf)"
+                params, result = job.get("params") or {}, None
+                if job["action"] == "base_apply":
+                    result = base_apply(params, job.get("packages", []), progress)
+                    try:
+                        self.send_inventory()
+                    except (OSError, ValueError) as e:
+                        log("inventory after the job failed: %s" % e)
+                self.base = base_plan(params)
+                return result or ("ok", base_text(self.base) + ("\n\nWARNING, repositories: %s" % err if err else ""))
+            if job["action"] in ("dist_check", "dist_upgrade"):
+                if manager() != "apt":
+                    return "failed", "dist-upgrade is only for Debian and Ubuntu"
+                plan, text = dist_plan()
+                if job["action"] == "dist_check":
+                    self.removes = plan
+                    return "ok", text + ("\n\nWARNING, repositories: %s" % err if err else "")
+                cmd = [] if text == "nothing to update" else dist_command(plan, job.get("packages", []))
+                if cmd is None:
+                    return "failed", "something else would be removed now than you approved, nothing changed. Check it again.\n\n" + text
+            else:
+                cmd = job_command(job["action"], job.get("packages", []), packages())
+            if not cmd:
+                return "ok", "nothing to update"
+            code, out = run_job_command(cmd, progress)
+            out = ("repositories: %s\n" % err if err else "") + out
+            try:
+                self.send_inventory()
+            except (OSError, ValueError) as e:
+                log("inventory after the job failed: %s" % e)
+            return ("ok" if code == 0 else "failed"), out + ("" if code == 0 else "\nexit code %s" % code)
+        except Exception as e:  # noqa: BLE001 - the result must always reach NetBox
+            return "failed", "%s: %s" % (type(e).__name__, e)
+
+    packages_at = None
+
+    def packages_changed(self):
+        """Somebody installed or removed something. While it is still being written, the next contact is early enough."""
+        stamp = package_stamp()
+        return stamp != self.packages_at and not any(0 <= time.time() - t < 10 for _p, t in stamp)
+
+    def contact(self):
+        """One contact with NetBox; returns seconds to the next one."""
+        try:
+            ans = self.checkin()
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise
+            return self.refused(e)
+        self.say("")
+        if ans.get("token"):
+            self.take_token(ans["token"])
+        codes = login_states()  # somebody has just finished the first login, or is blocked: NetBox knows it in a minute
+        if ans.get("inventory") or self.fresh or codes != self.codes or self.packages_changed():
+            self.send_inventory()
+            self.fresh, self.codes = False, codes
+        if isinstance(ans.get("notice"), str):  # not from an older NetBox
+            write_notice(ans["notice"])
+        if isinstance(ans.get("watch"), dict):
+            try:
+                self.send_events(ans["watch"])
+            except Exception as e:  # noqa: BLE001 - updates must work without it; nothing is lost, the next time it starts from the same place
+                if str(e) != self.events_error:
+                    log("the events were not sent: %s: %s" % (type(e).__name__, e))
+                self.events_error = str(e)
+        if ans.get("job"):
+            return self.handle(ans["job"]) or 1  # maybe another job waits
+        return min(max(int(ans.get("interval", 60)), 10), 3600)
+
+    codes = {}  # the logins with a code NetBox knows about
+    events_at = programs_at = 0
+    events_error = ""
+
+    def send_events(self, watch):
+        """Logins, sudo, services and changed files since the last time. The place in the journal moves only after NetBox has them."""
+        path = os.path.join(STATE_DIR, "events.json")
+        try:
+            saved = json.loads(read(path, 1 << 26) or "{}")
+        except ValueError:
+            saved = {}
+        names = [x for x in watch.get("accounts", []) if isinstance(x, str) and re.match(r"^[\w.@-]{1,100}$", x)][:100]
+        dirs = {d: u for d, u in (watch.get("dirs") or {}).items() if u in names}
+        now, changed = time.time(), saved.get("watch") != [names, sorted(dirs.items())]
+        if not changed and 0 <= now - self.events_at < 60:
+            return
+        rows, cursor = read_journal(saved)
+        events, files, data = parse_events(rows, units_of(names) if names and rows else {}), saved.get("files", {}), {}
+        if changed or not 0 <= now - self.programs_at < 600:
+            data["programs"] = programs(names)
+            seen = {}
+            for d, user in list(dirs.items())[:50]:
+                top = good_dir(d)
+                if top:
+                    seen[d] = scan_dir(top)
+                    if d in files:  # the first look only remembers the state
+                        events += file_events(files[d], seen[d], top, user)
+            files = seen
+        if events or data:
+            self.post("events/", dict(data, events=events))
+        self.events_at = now
+        if data:
+            self.programs_at = now
+        if rows or data:
+            self.save(path, {"cursor": cursor, "time": int(now), "files": files, "watch": [names, sorted(dirs.items())]})
+
+    said = ""
+
+    def say(self, msg):  # a waiting state is logged once
+        if msg and msg != self.said:
+            log(msg)
+        self.said = msg
+
+    def refused(self, e):
+        try:
+            answer = json.loads(e.read().decode())
+            reason = answer.get("reason", "")
+        except (ValueError, AttributeError):
+            answer, reason = {}, ""
+        if not reason:  # not an answer of the plugin: something in front of it refused the request
+            self.say("NetBox refused the request before it reached the plugin (403): " + str(answer.get("detail", "no reason given"))[:200])
+            return 60
+        if reason == "machine":  # a copied disk / configuration: this machine must ask for its own token
+            self.conf["KEY"] = secrets.token_urlsafe(32)
+            save_conf(self.conf)
+            reason = "unknown"
+        if reason == "unknown":  # ask for approval; the random key is only a temporary name of this agent until NetBox gives it a token
+            reason = self.post("enroll/", {"hostname": socket.gethostname(), "version": VERSION,
+                                           "os": os_release().get("PRETTY_NAME", "")}).get("reason", "")
+        self.say({
+            "pending": "waiting for approval in NetBox: Linux Agent -> Servers",
+            "rejected": "this server was rejected in NetBox", "disabled": "this server is switched off in NetBox",
+        }.get(reason, "NetBox refused this server: " + str(reason)))
+        return 15 if reason == "pending" else 60
+
+    def take_token(self, new):
+        """A new token made in NetBox. Both are valid until the new one is used, so it is saved first and then tried."""
+        old = self.conf["KEY"]
+        if not re.match(r"^[A-Za-z0-9_-]{32,100}$", str(new)) or new == old:
+            return
+        self.conf["KEY"] = new
+        save_conf(self.conf)
+        try:
+            self.post("", {})
+            log("new token from NetBox saved and used")
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                self.conf["KEY"] = old
+                save_conf(self.conf)
+                log("the new token was refused, the old one stays")
+
+    def checkin(self):
+        """With a stamp: a number that only grows. When a smaller one comes, NetBox knows that the server was restored from an old copy."""
+        path = os.path.join(STATE_DIR, "stamp.json")
+        try:
+            stamp = json.loads(read(path) or "{}")
+        except ValueError:
+            stamp = {}
+        ans = self.post("checkin/", {"stamp": stamp, "version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+                                      "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
+                                      "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])})
+        if isinstance(ans.get("stamp"), dict):
+            try:
+                self.save(path, ans["stamp"])
+            except OSError as e:  # a full disk must not stop the agent
+                self.say("the stamp was not saved: %s" % e)
+        return ans
+
+
+def notice_frame(text):
+    """The text in a frame, the first line is the title. The colours are only from here, control characters from the text are thrown away."""
+    rows = ["".join(c for c in x if c.isprintable()).rstrip()[:74] for x in text.strip("\r\n").split("\n")[:20]]
+    if not any(rows):
+        return ""
+    width, green, bold, end = max(48, *map(len, rows)), "\033[32m", "\033[1;32m", "\033[0m"
+    side = green + "\u2551" + end
+    body = ["%s  %s%s%s  %s" % (side, bold if i == 0 else "", x.ljust(width), end if i == 0 else "", side) for i, x in enumerate(rows)]
+    line = "\u2550" * (width + 4)
+    body.insert(1, green + "\u255f" + "\u2500" * (width + 4) + "\u2562" + end)
+    return "\n".join(["", green + "\u2554" + line + "\u2557" + end, *body, green + "\u255a" + line + "\u255d" + end, "", ""])
+
+
+def write_notice(text):
+    """The notice people see after they log in (pam_motd reads /etc/motd.d). Only this one file of the agent; "" = empty file, nothing is shown.
+    /etc/motd, the text of the distribution and sshd are never touched."""
+    path = "/etc/motd.d/netbox-linux-agent"
+    text = notice_frame(text)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except (OSError, ValueError):
+        if not text:
+            return
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+        new = "/etc/.netbox-linux-agent-motd"
+        with open(new, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(new, 0o644)
+        os.replace(new, path)
+    except OSError as e:
+        log("the notice was not written: %s" % e)
+
+
+def tail_or_empty(path):
+    try:
+        return tail(path)
+    except OSError:
+        return ""
+
+
+def explain(e):
+    if isinstance(e, urllib.error.HTTPError):
+        return "NetBox answered %s%s" % (e.code, {403: " (this server is not approved in NetBox)", 404: " (wrong address or plugin not installed)"}.get(e.code, ""))
+    return "NetBox not reachable: %s" % e
+
+
+def daemon(agent):
+    log("netbox-linux-agent %s, NetBox %s" % (VERSION, agent.url))
+    down, agent.fresh = "", True
+    while True:
+        try:
+            wait = agent.contact()
+            if down:
+                log("NetBox is reachable again")
+            down = ""
+        except Exception as e:  # noqa: BLE001 - the daemon must survive everything
+            msg = explain(e) if isinstance(e, OSError) else "%s: %s" % (type(e).__name__, e)
+            if msg != down:  # logged once, not every minute
+                log(msg)
+            down, wait = msg, 60
+        time.sleep(wait)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="NetBox Linux agent " + VERSION)
+    ap.add_argument("--version", action="version", version=VERSION)
+    ap.add_argument("--once", action="store_true", help="one contact with NetBox and exit")
+    ap.add_argument("--print", action="store_true", dest="show_inventory", help="print what would be sent to NetBox (JSON) and exit")
+    ap.add_argument("--show", action="store_true", help="show the settings")
+    ap.add_argument("--check", action="store_true", help="test the connection and the key, print the version")
+    ap.add_argument("--set-url", metavar="URL", help="save the NetBox address")
+    ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
+    ap.add_argument("--login-window", action="store_true", help=argparse.SUPPRESS)  # the first login of a person (sshd)
+    for x in ("gate", "bad", "good"):  # called by PAM
+        ap.add_argument("--login-" + x, action="store_const", const=x, dest="login", help=argparse.SUPPRESS)
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit("run as root (sudo)")
+    if a.login:
+        raise SystemExit(login_check(a.login))
+    if a.login_window:
+        try:
+            raise SystemExit(login_window())
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit(1)
+    conf = load_conf()
+    changes = list(a.set or [])
+    if a.set_url:
+        changes.append(["NETBOX_URL", a.set_url])
+    for name, value in changes:
+        if name not in DEFAULTS or re.search(r'["\n\\]', value):
+            raise SystemExit("unknown setting or bad value: " + name)
+        conf[name] = value
+    if changes:
+        conf["KEY"] = conf["KEY"] or secrets.token_urlsafe(32)
+        save_conf(conf)
+        print("saved in " + CONF_FILE)
+        if os.path.isdir("/run/systemd/system") and run(["systemctl", "is-enabled", "netbox-linux-agent"])[0] == 0 and conf["NETBOX_URL"] and conf["KEY"]:
+            run(["systemctl", "restart", "netbox-linux-agent"])
+            print("service netbox-linux-agent restarted")
+        return
+    if a.show:
+        for k in DEFAULTS:
+            print("%-18s %s" % (k, ("****" + conf[k][-4:] if conf[k] else "<not set>") if k == "KEY" else conf[k]))
+        return
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    if a.show_inventory:
+        print(json.dumps(inventory(), indent=1, ensure_ascii=False))
+        return
+    agent = Agent(conf)
+    if a.check:
+        try:
+            agent.post("", {})
+        except urllib.error.HTTPError as e:
+            if e.code == 403 and b'"reason"' not in e.read(5000):
+                raise SystemExit("NetBox answered 403 before the request reached the plugin (web server or another plugin refuses it)")
+            raise SystemExit(explain(e))
+        except OSError as e:
+            raise SystemExit(explain(e))
+        print(VERSION)
+        return
+    if a.once:
+        try:
+            agent.contact()
+        except OSError as e:
+            raise SystemExit(explain(e))
+        return
+    daemon(agent)
+
+
+if __name__ == "__main__":
+    main()

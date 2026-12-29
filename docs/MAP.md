@@ -1,0 +1,109 @@
+# Mapa projektu
+
+Čítaj pred každou zmenou, po zmene ju oprav. Pravidlá majiteľa sú v `CLAUDE.md`, celé zadanie má majiteľ v súbore HLAVNE_ZADANIE.
+
+## Kde čo je
+
+| Stránka | Adresa (za `/plugins/linux-agent/`) | Trieda vo `views.py` | Šablóna | Logika |
+|---|---|---|---|---|
+| Servery, detail so záložkami | `servers/`, `servers/<pk>/<tab>/` | ServersView, ServerView | servers, server_* | models |
+| **Prístup** (záložka) | `servers/<pk>/access/` | AccessView | server_access | access, logins, persons |
+| Obálka (záložka) | `servers/<pk>/envelope/` | EnvelopeView | server_envelope | envelope, rootpw |
+| SSH prihlásenie roota | `servers/<pk>/root-ssh/` | RootSshView | root_ssh | rootpw |
+| Zmazať účet, záloha účtu | `servers/<pk>/delete-account/`, `servers/<pk>/backup/<id>/` | DeleteAccountView, BackupView | account_delete, backup | backups |
+| Akcie s účtom a kľúčom | `servers/accounts/<akcia>/`, `keys/key_*/` | AccountView | account | accounts |
+| SSH kľúče | `keys/` | KeysView | keys | accounts, keylines |
+| **Prístupy** (zoznam ľudí) | `persons/` | PersonsView | persons | persons |
+| Človek: PIN, kľúč, telefonát, koniec | `persons/<pk>/` | PersonView | person | persons, logins |
+| Upraviť, mail, vlastný kľúč | `persons/<pk>/edit\|mail\|key/` | PersonFormView | form | forms, persons |
+| Výber z NetBoxu | `persons/add/…` | PersonChooseView, PersonAddView | person_choose, form | companies, persons |
+| Komu patrí kľúč / účet | `persons/owner/` | OwnerView | owner, key_owner | |
+| Firmy, dôležité účty | `companies/`, `important/` | CompaniesView, CompanyView, ImportantView | | companies, events |
+| Testovacie servery, výbava, zdroje | `testing/`, `base/`, `sources/` | TestingView, BaseEquipmentView, SourcesView | | services, pgp |
+| Úlohy, audit, mail, nastavenia | `jobs/`, `audit/`, `mail/`, `settings/` | JobsView, AuditView, MailView, SettingsView | | jobs, audit, mailer |
+
+Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a stavov: `templatetags/linux_agent.py`. Časti s `data-live` sa prekresľujú samy.
+
+Vpravo hore na každej stránke je verzia a pod ňou riadok do `local_requirements.txt` (`plugin_version`, majiteľ ho kopíruje pred upgradom NetBoxu).
+
+## Čo na čo nadväzuje
+
+| Súbor | Na čo je | Používa | Keď ho meníš, pozri aj |
+|---|---|---|---|
+| `models.py` | tabuľky, `Job.ACTIONS` a zoznamy akcií | | migrácia, agent, `templatetags`, `backups._secrets()` |
+| `views.py` | všetky stránky a `queue()` | skoro všetko | `urls.py`, `navigation.py`, šablóna |
+| `api/` + `services.py` | čo pošle agent → databáza (nič sa mu neverí) | models, restored, events, logins | agent `inventory`, `clean_inventory` |
+| `access.py` | záložka Prístup: aké účty (-la, -lu) sa dajú vytvoriť | persons, logins, accounts | `AccessView`, `server_access.html` |
+| `persons.py` | človek, PIN, kľúč, login z mailu, zakázané mená | keyfiles, mailer, UserPIN | `forms.PersonForm`, `Person.key_name` |
+| `logins.py` | kód z mobilu (2FA), krycie meno servera | audit, mailer | agent `login_*` |
+| `accounts.py` | brána (správca + PIN + 2FA), `confirm()`, sila kľúčov | UserPIN | každá stránka s účtami |
+| `backups.py` | zmazanie účtu, zálohy, maily o tom, prešifrovanie | UserPIN crypto, persons | agent `user_delete`, `backup_*` |
+| `envelope.py`, `rootpw.py` | obálka a heslo roota | UserPIN crypto, mailer | agent `root_password` |
+| `keylines.py` | prenos kľúča medzi servermi, iba šifrovane | UserPIN crypto | agent `ssh_keys` |
+| `companies.py`, `events.py` | firmy = skupiny kontaktov, udalosti zo serverov | kontakty NetBoxu | agent `parse_events`, `programs` |
+| `restored.py` | server obnovený zo starej zálohy | keylines | `Server.stamp` |
+| `mailer.py` | posielanie mailov, iba cez overené TLS | nastavenie Mail alebo UserPIN | komu: iba ľudia vybraní správcom |
+| `audit.py` | záznam každej akcie | | text kódu v `templatetags/linux_agent.py` |
+| `jobs.py` | hodinová a denná práca | envelope, backups, persons | |
+| `agent_file.py`, `version.py` | aktualizácia agenta, verzia pluginu | GitHub | `agent/install.sh`, `README.md` |
+| `agent_dist/netbox-linux-agent` | celý agent v jednom súbore | nič, iba Python 3.6+ | sha256 v `tests/test_agent.py` |
+
+Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`. `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
+
+## Cesta úlohy
+
+stránka → `queue()` vo views.py (jediný strážca: test. server, kritický účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (do 30 s) → výsledok → inventory → stránka sa prekreslí.
+
+Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT_ACTIONS`, prípadne `TEST_ACTIONS` a `STOP_ACTIONS`, text v `templatetags`, audit, test. Zmena agenta = nová `VERSION` a sha256 v `tests/test_agent.py`.
+
+## Prístup človeka krok za krokom
+
+| Krok | Kto | Čo sa stane | Kód |
+|---|---|---|---|
+| 1 | správca | server má označenie TESTOVACÍ, zmeny účtov, Obálku a nového agenta | `logins.why_not` |
+| 2 | správca | Prístup → Pridať človeka → skupina → Vybrať | `companies.people_tree` |
+| 3 | správca | login z interného čísla alebo mailu, vyberie úroveň → **súhrn** (nič sa neuloží) → Potvrdiť a vytvoriť | `AccessView.post` (`sure`), `login` (`access.target`: -la alebo -lu), `make` |
+| 4 | NetBox | dva maily: polovica PIN-u, kľúč v dvoch tvaroch | `persons.send_pin`, `send_key` |
+| 5 | agent | `user_add` s `login`: účet bez hesla, kľúč, okno | `add_user`, `login_on` |
+| 6 | správca | zavolá, zadá prvú polovicu, server povolí 24 h, ukáže sa druhá | `PersonView.allow`, `login_pin` |
+| 7 | človek | PuTTY + PIN → QR → kód → odpojí ho → prihlási sa znova | agent `login_window` |
+| 8 | človek | `sudo -i` + kód | PAM blok v sudo, sudo-i |
+
+Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` hotové, `broken` niekto zmenil ochranu.
+
+## Keď sa niečo pokazí
+
+| Prípad | Riešenie |
+|---|---|
+| človek chce aj druhý druh účtu | druhý riadok `Person` s rovnakým mailom (`Person.twins`), `kind` la/lu, vlastný PIN a kľúč; mail, meno, telefón a koniec platia pre oba |
+| `-lu` a root | nikdy: tlačidlo nie je, `AccessView.change` odmietne |
+| zlý login pred účtom | políčko Login vo formulári |
+| zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový PIN a kľúč |
+| zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
+| PIN vypršal, päť zlých pokusov, stratený kľúč | Nový PIN a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| stratený mobil | Reset 2FA, zavolať, Povoliť prvé prihlásenie |
+| nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
+| účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
+| odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
+
+## Zmazanie účtu
+
+`user_check` (väzby, nič nemení) → stránka ukáže väzby → PIN + 2FA → `backups.new` (kľúč zálohy) → `user_delete`: zablokuje, prehľadá znova (`account_links`), zálohuje aj súbory inde (`outside_files`, bez rekurzie), prečíta zálohu späť, `userdel -r` → `backups.finished`. Kľúč ide agentovi až pri checkin (`backups.params`). Zoznam súborov príde so zálohou (`AccountBackup.files`), pri starej zálohe cez `backup_list`; výsledok `user_check` ostáva v `AccountBackup.report`. Rozbaliť, Obnoviť, Zmazať zálohu = `backup_open`, `backup_restore`, `backup_delete`. Obnovený účet je zablokovaný a bez skupín.
+
+Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po zmene kľúča UserPIN stratí.
+
+## Čo ešte chýba
+
+- zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
+- po novom kľúči ponúknuť pozastavenie starého
+- úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
+- Uzavretý root, zatvorenie roota cez SSH, odobratie jeho kľúča
+- ZABLOKOVAŤ PRIHLÁSENIE, platnosť, prístup na čas, prenos účtu
+- maily s heslom a oznámenia, jump server
+
+## Pred vydaním
+
+0. **Repozitár je verejný.** V kóde, testoch, poznámkach, správach commitov ani vydaniach nesmie byť nič o organizácii majiteľa: názov, oddelenia, tvar interných čísel, ľudia, servery, adresy. Iba vymyslené údaje (`firma.sk`, `example`, `192.0.2.x`).
+1. Prejdi zmenený postup ako človek, ktorý ho vidí prvýkrát, **aj s údajmi, ktoré už v NetBoxe má** (starý login, starý kľúč, účet s rovnakým menom).
+2. Pri každej obrazovke: vidí všetko, čo sa potom nedá zmeniť? Dá sa chyba vrátiť?
+3. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.

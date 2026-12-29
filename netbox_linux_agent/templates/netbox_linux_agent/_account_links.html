@@ -1,0 +1,2 @@
+{% load linux_agent %}{% for title, texts in res.found %}<p class="mb-1 text-orange"><strong>{{ title }} ({{ texts|length }})</strong></p><ul>{% for x in texts %}<li class="text-break"><code>{{ x }}</code></li>{% endfor %}</ul>{% endfor %}
+{% if res.clear %}<p class="mb-1"><strong>{% t "Prehľadané, nenašlo sa nič:" "Searched, nothing was there:" %}</strong></p><ul class="list-unstyled mb-0">{% for x in res.clear %}<li><i class="mdi mdi-check text-green" aria-hidden="true"></i> {{ x }}</li>{% endfor %}</ul>{% endif %}

@@ -1,0 +1,22 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}
+{% block tab %}
+<div class="row"><div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">{% t "Systém" "System" %}</h2><table class="table card-table">
+<tr><th>{% t "Názov servera" "Host name" %}</th><td>{{ server.system.hostname|default:"—" }}</td></tr>
+<tr><th>{% t "Systém" "System" %}</th><td>{{ server.system.os|default:"—" }}</td></tr>
+<tr><th>Kernel</th><td>{{ server.system.kernel }} {{ server.system.arch }}{% if server.system.kernel_missing %}<br><span class="badge text-bg-red" title="{% t 'Chýba balík' 'Missing package' %} {{ server.system.kernel_missing }}">{% t "nedostane nové jadro" "gets no new kernel" %}</span> <small class="text-secondary">{% t "chýba balík" "missing package" %} <strong>{{ server.system.kernel_missing }}</strong></small>{% if admin and not server.no_update %} <form method="post" class="d-inline" action="{% url 'plugins:netbox_linux_agent:kernel' server.pk %}">{% csrf_token %}<button class="btn btn-sm btn-primary"{% if job %} disabled{% endif %}>{% t "Doplniť" "Install" %}</button></form>{% endif %}{% endif %}</td></tr>
+<tr><th>CPU / RAM</th><td>{{ server.system.cpus|default:0 }} / {{ server.system.mem_total|gib }} ({% t "voľné" "free" %} {{ server.system.mem_available|gib }})</td></tr>
+<tr><th>{% t "Beží" "Uptime" %}</th><td>{{ server.system.uptime|duration }}{% if server.reboot_required %} <span class="badge text-bg-orange">{% t "treba reštart" "reboot required" %}</span>{% endif %}</td></tr>
+<tr><th>{% t "IP adresy" "IP addresses" %}</th><td>{% for i in server.system.ips %}{{ i }}<br>{% empty %}—{% endfor %}</td></tr>
+{% for d in server.system.disks %}<tr><th>Disk {{ d.mount }}</th><td><span class="badge text-bg-{{ d.pct|disk_color }}">{{ d.pct }} %</span> {% t "z" "of" %} {{ d.total|gib }}</td></tr>{% endfor %}
+</table></div></div>
+<div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">Agent</h2><table class="table card-table">
+<tr><th>{% t "Verzia" "Version" %}</th><td>{{ server.agent_version|default:"—" }}</td></tr>
+<tr><th>Token</th><td>{% if server.next_key %}{% t "nový čaká, kým si ho agent stiahne" "a new one waits until the agent downloads it" %}{% elif server.key_hash %}{% t "používa sa" "in use" %}{% else %}—{% endif %}{% if perms.netbox_linux_agent.change_server and server.key_hash and server.status == "approved" %}
+<form method="post" class="mt-2" action="{% url 'plugins:netbox_linux_agent:server_token' server.pk %}">{% csrf_token %}<button class="btn btn-sm">{% t "Vygenerovať nový token" "Generate a new token" %}</button></form>{% endif %}</td></tr>
+<tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
+<tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>
+<tr><th>{% t "Aktualizácie" "Updates" %}</th><td>{% include 'netbox_linux_agent/_updates.html' %}</td></tr>
+<tr><th>{% t "Stroj v NetBoxe" "Machine in NetBox" %}</th><td>{% if server.device %}<a href="{{ server.device.get_absolute_url }}">{{ server.device }}</a>{% elif server.virtual_machine %}<a href="{{ server.virtual_machine.get_absolute_url }}">{{ server.virtual_machine }}</a>{% else %}{% t "v Devices ani Virtual Machines sa nenašiel" "not found in Devices or Virtual Machines" %}{% endif %}</td></tr>
+</table></div></div></div>
+{% endblock %}

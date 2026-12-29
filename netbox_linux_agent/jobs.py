@@ -1,0 +1,29 @@
+from netbox.jobs import JobRunner, system_job
+
+
+@system_job(interval=60)
+class Envelopes(JobRunner):
+    """Mails about envelopes with the password of root that nobody has printed and confirmed; secrets under an old key are encrypted again."""
+
+    class Meta:
+        name = "Linux Agent: envelopes"
+
+    def run(self, *args, **kwargs):
+        from .backups import rekey
+        from .envelope import remind
+
+        rekey()  # a new key of NetBox_UserPIN
+        remind()
+
+
+@system_job(interval=1440)
+class Cleanup(JobRunner):
+    """Old PINs, unsent keys and data of persons who ended long ago."""
+
+    class Meta:
+        name = "Linux Agent: cleanup"
+
+    def run(self, *args, **kwargs):
+        from .persons import cleanup
+
+        cleanup()

@@ -1,0 +1,7 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent form_helpers %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<form method="post" class="card"><div class="card-body">{% csrf_token %}{% render_form form %}{% if choose_person %}<p class="mb-0"><a href="{% url 'plugins:netbox_linux_agent:person_choose' %}?next={{ request.get_full_path|urlencode:'' }}">{% t "Nie je v zozname? Vybrať z kontaktov a účtov NetBoxu" "Not in the list? Choose from NetBox contacts and users" %}</a></p>{% endif %}</div>
+<div class="card-footer btn-list"><button class="btn btn-primary">{% t "Uložiť" "Save" %}</button><a class="btn" href="{{ back }}">{% t "Späť" "Back" %}</a></div></form>
+{% endblock %}

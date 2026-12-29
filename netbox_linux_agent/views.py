@@ -1,0 +1,1814 @@
+import hashlib
+import re
+from datetime import datetime, timedelta
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
+from django.core.validators import validate_email
+from django.db import transaction
+from django.db.models import Count, Q
+from django.http import Http404, JsonResponse, QueryDict
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views import View
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
+
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, persons, restored, rootpw
+from .agent_file import FetchError, fetch_latest
+from .forms import (BaseEquipmentForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
+                    mirror_url, mirrors)
+from .i18n import t
+from .models import AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
+from .version import __version__
+from .templatetags.linux_agent import action as action_name
+
+TPL = "netbox_linux_agent/"
+
+
+@method_decorator(never_cache, name="dispatch")  # keys and persons must not stay in the browser
+class PluginView(LoginRequiredMixin, PermissionRequiredMixin, View):
+    perm = "view_server"
+
+    def get_permission_required(self):
+        return (f"netbox_linux_agent.{self.perm}",)
+
+    def has_permission(self):
+        return super().has_permission() and (self.perm != "manage_server" or accounts.can_manage(self.request.user))
+
+    def dispatch(self, request, *args, **kwargs):
+        answer = self.gated(request, *args, **kwargs)
+        if request.method == "GET" and "X-Linux-Agent-Live" in request.headers:
+            # The open page asks by itself (base.html). UserPIN restarts its timer at every request, so the session goes
+            # back to what is saved: otherwise a page left open would keep the PIN unlocked for ever.
+            request.session.__dict__.pop("_session_cache", None)
+            request.session.modified = False
+        return answer
+
+    def gated(self, request, *args, **kwargs):
+        if self.has_permission() and (answer := accounts.entry_gate(request)):
+            if request.method == "GET":
+                return answer
+            messages.info(request, t("Najprv zadaj PIN a potom to skús znova.", "Enter the PIN first, then try again."))
+            return redirect("plugins:netbox_linux_agent:servers")
+        return super().dispatch(request, *args, **kwargs)
+
+
+def page_of(request, rows, per=100):
+    page = Paginator(rows, per).get_page(request.GET.get("page"))
+    params = request.GET.copy()
+    params.pop("page", None)
+    page.qs = params.urlencode() + "&" if params else ""
+    return page
+
+
+def install_command(request, version):
+    """One command, the same for every server also a bare one, no token in it."""
+    url = request.build_absolute_uri(reverse("plugins-api:netbox_linux_agent-api:agent"))
+    # a bare server: Debian has no curl, and no sudo when root has a password ($(command -v sudo) is then empty)
+    return ("command -v curl >/dev/null || { $(command -v sudo) apt-get update; $(command -v sudo) apt-get install -y curl; }; "
+            f"curl -fsSL https://raw.githubusercontent.com/ArK761/Netbox_LinuxAgent/{version}/agent/install.sh"
+            f" | $(command -v sudo) bash -s -- --url {url}" + (" --allow-http" if url.startswith("http://") else ""))
+
+
+class ServersView(PluginView):
+    """Production servers; the test ones have their own page and are never counted here."""
+    testing, page = False, "servers"
+
+    def get(self, request):
+        rows, available = list(Server.objects.filter(status="approved", testing=self.testing)), Settings.load().agent_available
+        held = dict(Package.objects.filter(held=True).order_by().values_list("server").annotate(Count("pk")))
+        for s in rows:  # one query for all, not one for every server
+            s.agent_available, s.n_held = available, held.get(s.pk, 0)
+        return render(request, TPL + "servers.html", {
+            "admin": accounts.can_manage(request.user), "rows": rows, "testing": self.testing,
+            "waiting": Server.objects.filter(status="pending") if not self.testing else [], "rejected": Server.objects.filter(status="rejected") if not self.testing else [],
+            "known": Server.objects.filter(status="approved").order_by("name").only("pk", "name") if not self.testing else [],
+            "others": Server.objects.filter(status="approved", testing=False).order_by("name") if self.testing else [],
+            "n_old": sum(s.agent_old for s in rows), "version": available, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
+            "n_reboot": sum(s.reboot_required for s in rows), "n_offline": sum(not s.online for s in rows if s.enabled),
+        })
+
+    def post(self, request):
+        """Bulk: the same job for every ticked server."""
+        if not request.user.has_perm("netbox_linux_agent.add_job"):
+            return self.handle_no_permission()
+        action = request.POST.get("action")
+        if action not in ("refresh", "update_all", "update_security", "update_agent"):
+            raise Http404
+        ids = [int(x) for x in request.POST.getlist("pk") if x.isdigit()]
+        rows = [s for s in Server.objects.filter(pk__in=ids, enabled=True) if action != "update_agent" or s.agent_old]
+        skipped = [s.name for s in rows if s.no_update] if action in Job.UPDATE_ACTIONS else []
+        n = sum(1 for s in rows if s.name not in skipped and queue(s, action, [], request)[0])
+        if skipped:
+            messages.warning(request, t("Vynechané, majú zapnuté NEAKTUALIZOVAŤ: ", "Skipped, DO NOT UPDATE is on: ") + ", ".join(skipped))
+        messages.success(request, t(f"Úlohy zaradené: {n} z {len(ids)}", f"Jobs queued: {n} of {len(ids)}"))
+        return redirect(f"plugins:netbox_linux_agent:{self.page}")
+
+
+def queue(server, action, packages, request, params=None, line=False, confirmed=False):
+    """(job or None, why not). One active job per server; line = wait behind it (keys of an ended person, more users of one server at once);
+    confirmed = PIN + 2FA were entered for this action (critical accounts)."""
+    if server.status != "approved" or not server.enabled:
+        return None, t("Server je vypnutý.", "The server is switched off.")
+    if action in Job.ACCOUNT_ACTIONS:
+        if not (server.accounts_on and server.allow_accounts):
+            return None, t("Správa účtov nie je na serveri zapnutá.", "Managing of accounts is not switched on for the server.")
+    elif action != "refresh" and not server.allow_updates:
+        return None, t("Aktualizácie sú na serveri zakázané (ALLOW_UPDATES=no).", "Updates are switched off on the server (ALLOW_UPDATES=no).")
+    if action == "update_agent" and not server.allow_self_update:
+        return None, t("Aktualizácia agenta je na serveri zakázaná (ALLOW_SELF_UPDATE=no) alebo je agent príliš starý.",
+                       "The update of the agent is switched off on the server (ALLOW_SELF_UPDATE=no) or the agent is too old.")
+    with transaction.atomic():
+        now = Server.objects.select_for_update().get(pk=server.pk)
+        if now.no_update and action in Job.UPDATE_ACTIONS:
+            return None, t("Server má zapnuté NEAKTUALIZOVAŤ: ", "DO NOT UPDATE is on: ") + now.no_update_reason
+        if action in Job.TEST_ACTIONS and not now.testing:
+            return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
+        if (params or {}).get("user") in now.critical:
+            if action == "key_remove":
+                return None, t("Účet je kritický, kľúč sa dá iba pozastaviť.", "The account is critical, the key can only be paused.")
+            if action == "user_delete":
+                return None, t("Účet je kritický, zmazať sa nedá.", "The account is critical, it cannot be deleted.")
+            if action in Job.STOP_ACTIONS and not confirmed:
+                return None, t("Účet je kritický, treba PIN a 2FA.", "The account is critical, PIN and 2FA are needed.")
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete") and not confirmed:
+            return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
+        if server.active_job and not line:
+            return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
+        job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
+        audit.log("job_" + action, server, request, f"#{job.pk} {job.detail}")
+        return job, ""
+
+
+class ServerView(PluginView):
+    TABS = ("overview", "updates", "packages", "software", "users", "services", "jobs")
+
+    def get(self, request, pk, tab="overview"):
+        if tab not in self.TABS:
+            raise Http404
+        srv = get_object_or_404(Server, pk=pk)
+        q = request.GET.get("q", "").strip()
+        ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
+        if ctx["admin"]:
+            ctx["restored"] = restored.differences(srv)
+        if tab == "users" and not ctx["admin"]:
+            raise Http404
+        if tab == "updates":
+            ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
+            ctx["held"] = srv.packages.filter(held=True)
+        elif tab == "packages":
+            rows = srv.packages.exclude(version="")
+            if request.GET.get("manual") == "1":
+                ctx["manual"], rows = True, rows.filter(manual=True)
+            ctx["page"] = page_of(request, rows.filter(name__icontains=q) if q else rows)
+        elif tab == "users":
+            ctx["accounts_on"] = accounts.switched_on()
+            order = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
+            whose = {o.username: o for o in AccountOwner.objects.filter(server=srv).select_related("person")}
+            care = companies.caretakers(server=srv)
+            ctx["rows"] = sorted(({**u, "care": care.get((srv.pk, u["name"])), "critical": u["name"] in srv.critical, "can_delete": accounts.may_delete(srv, u), "key_rows": u.get("keys", []), "owner": whose.get(u["name"])} for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
+                                 key=lambda u: (order[u["level"]], u["uid"]))
+        elif tab == "jobs":
+            ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
+        return render(request, TPL + f"server_{tab}.html", ctx)
+
+
+class InstallView(PluginView):
+    """The install command, nothing else."""
+    perm = "add_server"
+
+    def get(self, request):
+        return render(request, TPL + "install.html", {"command": install_command(request, max(Settings.load().agent_available, __version__, key=version_key))})
+
+
+class ServerEditView(PluginView):
+    perm = "change_server"
+
+    def get(self, request, pk):
+        return self.page(request, ServerForm(instance=get_object_or_404(Server, pk=pk), user=request.user))
+
+    def post(self, request, pk):
+        form = ServerForm(request.POST, instance=get_object_or_404(Server, pk=pk), user=request.user)
+        if not form.is_valid():
+            return self.page(request, form)
+        if "no_update" in form.changed_data:
+            form.instance.no_update_since = timezone.now() if form.instance.no_update else None
+        with transaction.atomic():
+            Server.objects.select_for_update().get(pk=pk)  # queue() waits for the same lock
+            srv = form.save()
+            if srv.no_update:  # what the agent did not take yet is not going to run
+                for job in srv.jobs.filter(status="queued", action__in=Job.UPDATE_ACTIONS):
+                    job.status, job.finished = "cancelled", timezone.now()
+                    job.save(update_fields=["status", "finished"])
+                    audit.log("cancel", srv, request, f"#{job.pk} {job.action}")
+        audit.log("edit", srv, request, ", ".join(f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
+        return redirect(srv.get_absolute_url())
+
+    def page(self, request, form):
+        return render(request, TPL + "form.html", {"form": form, "srv": form.instance, "title": t("Upraviť server", "Edit server"),
+                                                   "back": reverse("plugins:netbox_linux_agent:server", args=[form.instance.pk])})
+
+
+class TestingView(ServersView):
+    """Test servers: the same table, and which servers they are."""
+    testing, page = True, "testing"
+
+    def post(self, request):
+        if "mark" not in request.POST and "unmark" not in request.POST:
+            return super().post(request)
+        if not accounts.can_manage(request.user):
+            return self.handle_no_permission()
+        on = "mark" in request.POST
+        pk = request.POST["mark" if on else "unmark"]
+        srv = get_object_or_404(Server, status="approved", pk=pk if pk.isdecimal() else 0)
+        if srv.testing != on:
+            Server.objects.filter(pk=srv.pk).update(testing=on)
+            audit.log("edit", srv, request, f"testing: {on}")
+        return redirect("plugins:netbox_linux_agent:testing")
+
+
+class ServerNoUpdateView(PluginView):
+    """After half a year: the reason is still true."""
+    perm = "change_server"
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, no_update=True)
+        Server.objects.filter(pk=pk).update(no_update_since=timezone.now())
+        audit.log("no_update_ok", srv, request, srv.no_update_reason)
+        return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
+
+
+class ServerDeleteView(PluginView):
+    perm = "delete_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk)
+        audit.log("delete", None, request, srv.name)
+        srv.delete()
+        messages.success(request, t(f"Server {srv.name} bol zmazaný.", f"Server {srv.name} was deleted."))
+        return redirect("plugins:netbox_linux_agent:testing" if srv.testing else "plugins:netbox_linux_agent:servers")
+
+
+class ServerApproveView(PluginView):
+    """New agent: approve = NetBox makes its unique token and the agent downloads it. replace = it is a known server reinstalled."""
+    perm = "change_server"
+
+    def post(self, request, pk):
+        do = request.POST.get("do")
+        with transaction.atomic():
+            srv = get_object_or_404(Server.objects.select_for_update().exclude(status="approved"), pk=pk)
+            if do == "reject":
+                srv.status = "rejected"
+                srv.save(update_fields=["status"])
+                audit.log("reject", srv, request)
+                return redirect("plugins:netbox_linux_agent:servers")
+            if do == "replace":  # the record stays with everything it has, only the token is new
+                old = request.POST.get("old", "")
+                new, srv = srv, get_object_or_404(Server.objects.select_for_update().filter(status="approved"), pk=old if old.isdecimal() else 0)
+                srv.restored, srv.stamp = restored.remember(srv, "new"), 0
+                key_hash, srv.machine, srv.last_inventory = new.key_hash, new.machine, None
+                new.delete()
+                srv.key_hash = key_hash
+                rootpw.reinstalled(srv)
+            elif do == "approve":
+                srv.status = "approved"
+            else:
+                raise Http404
+            srv.save()
+            srv.new_token()
+            audit.log("approve", srv, request, do if do == "replace" else "")
+        messages.success(request, t(f"Server {srv.name} je potvrdený, token si stiahne sám.", f"Server {srv.name} is approved, it downloads its token by itself."))
+        return redirect("plugins:netbox_linux_agent:servers")
+
+
+class ServerTokenView(PluginView):
+    """New token, the agent downloads it by itself; the old one ends when the new one is used."""
+    perm = "change_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        srv.new_token()
+        audit.log("token", srv, request)
+        messages.success(request, t("Nový token je vygenerovaný, agent si ho stiahne sám.", "The new token is ready, the agent downloads it by itself."))
+        return redirect(srv.get_absolute_url())
+
+
+class RunView(PluginView):
+    perm = "add_job"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk)
+        action, packages = request.POST.get("action"), []
+        if action not in Job.ACTIONS or action in Job.ACCOUNT_ACTIONS + Job.BASE_ACTIONS + Job.SOURCE_ACTIONS:
+            raise Http404
+        if action == "update_packages":
+            packages = sorted(set(srv.packages.exclude(new_version="").filter(name__in=request.POST.getlist("package")).values_list("name", flat=True)))
+            if not packages:
+                messages.warning(request, t("Nie je vybraný žiadny balíček.", "No package is selected."))
+                return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
+        if action in ("dist_check", "dist_upgrade") and (srv.system.get("manager") != "apt" or not srv.agent_can_all):
+            raise Http404
+        if action == "reboot" and (not srv.reboot_required or not srv.agent_can_all):
+            messages.error(request, t("Tento server reštart nepotrebuje.", "This server does not need a reboot."))
+            return redirect(srv.get_absolute_url())
+        if action == "dist_upgrade":  # only what the admin saw in the check: the list comes from the database, not from the form
+            check = srv.jobs.filter(action__in=("dist_check", "dist_upgrade")).order_by("-pk").first()
+            if check is None or check.action != "dist_check" or check.status != "ok" or str(check.pk) != request.POST.get("check"):
+                messages.error(request, t("Najprv spusti novú kontrolu dist-upgrade.", "Run a new dist-upgrade check first."))
+                return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="updates")
+            packages = check.packages
+        job, why = queue(srv, action, packages, request)
+        if job is None:
+            messages.error(request, why)
+            return redirect(srv.get_absolute_url())
+        tab = request.GET.get("tab", "") if action in ("refresh", "reboot", "update_agent") else "updates"
+        return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab=tab) if tab in ServerView.TABS[1:] else redirect(srv.get_absolute_url())  # LiveView shows it there
+
+
+class RestoredView(PluginView):
+    """Closes the message that the server was restored."""
+    perm = "manage_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        if srv.restored:
+            Server.objects.filter(pk=pk).update(restored={})
+            audit.log("restored_closed", srv, request)
+        return redirect(srv.get_absolute_url())
+
+
+class KernelView(PluginView):
+    """The missing package that brings new kernels, one click and nothing else of the basic equipment."""
+    perm = "manage_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        if name := srv.system.get("kernel_missing"):
+            why = queue(srv, "base_apply", [], request, {"packages": [], "time": "", "minutes": 5, "mirrors": {}, "kernel": name})[1]
+            if why:
+                messages.error(request, why)
+        return redirect(srv.get_absolute_url())
+
+
+class LiveView(PluginView):
+    """What is running now, for the strip on the top of the pages (base.html). ids = jobs the page already shows, also when they have ended."""
+    MOST = 8
+
+    def get(self, request):
+        ids = [int(x) for x in request.GET.get("ids", "").split(",")[:50] if x.isdecimal()]
+        rows, server = Job.seen_by(request.user), request.GET.get("server", "")
+        rows = rows.filter(server=server) if server.isdecimal() else rows.filter(user=request.user)
+        fresh = {} if server.isdecimal() else {"created__gt": timezone.now() - timedelta(minutes=10)}  # a job for a server that is off would hang in the lists for ever
+        active = rows.filter(status__in=Job.ACTIVE, **fresh).order_by("pk").values_list("pk", flat=True)[:self.MOST]
+        jobs = rows.filter(pk__in={*active, *ids}).select_related("server").order_by("pk")
+        return JsonResponse({"jobs": [self.row(request, job, not server.isdecimal()) for job in jobs], "state": self.state(server)})
+
+    @staticmethod
+    def state(server):
+        """Changes when an agent sent something new or went off: then the page draws its parts again."""
+        rows = Server.objects.filter(pk=server) if server.isdecimal() else Server.objects.exclude(status="rejected")
+        limit = timezone.now() - timedelta(seconds=max(180, 3 * Settings.load().interval))  # as Server.online
+        text = repr([(*row, bool(seen and seen > limit)) for *row, seen in rows.order_by("pk").values_list("pk", "status", "testing", "last_inventory", "last_seen")])
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    @staticmethod
+    def row(request, job, with_name):
+        end, look = job.status not in Job.ACTIVE, job.action in ("dist_check", "dist_upgrade")
+        if job.status == "queued":
+            srv = job.server
+            left = max(1, int((srv.last_seen - timezone.now()).total_seconds()) + Settings.load().interval) if srv.online else 0
+            state = t(f"čaká, agent sa ozve do {left} s", f"waiting, the agent reports in {left} s") if left else t("čaká, server je offline", "waiting, the server is offline")
+        else:
+            state = {"ok": t("hotovo", "done"), "failed": t("nepodarilo sa", "failed"), "cancelled": t("zrušené", "cancelled")}.get(
+                job.status, t("server sa reštartuje", "the server is rebooting") if job.action == "reboot" else t("beží", "running"))
+        lines = [x for x in job.output.splitlines() if x.strip()]
+        name = t("Doplnenie jadra", "Install the kernel package") if job.params.get("kernel") else action_name(job.action)
+        return {"id": job.pk, "title": (f"{job.server.name}: " if with_name else "") + name + (f": {job.detail[:150]}" if job.detail else ""), "state": state, "end": end,
+                "color": {"ok": "success", "failed": "danger", "cancelled": "secondary"}.get(job.status, "info"), "gone": job.status in ("ok", "cancelled") and not (look and job.status == "ok"),
+                "text": lines[-1][:300] if lines and job.status in ("running", "failed") else "", "link": t("Pozrieť výsledok", "See the result") if end else t("Podrobnosti", "Details"),
+                "url": reverse("plugins:netbox_linux_agent:job", args=[job.pk]) if request.user.has_perm("netbox_linux_agent.view_job") else ""}
+
+
+class AuditView(PluginView):
+    """Who did what, what happened on the servers."""
+    perm = "manage_server"
+
+    def get(self, request):
+        get = {k: request.GET.get(k, "").strip() for k in ("q", "only", "company", "person", "server", "since", "until")}
+        q, only, rows = get["q"], get["only"], AuditEvent.objects.select_related("server", "person")
+        if get["company"].isdecimal() and (company := Company.objects.filter(pk=get["company"]).first()):
+            rows = companies.history(company).select_related("server", "person")
+        if q:
+            rows = rows.filter(Q(username__icontains=q) | Q(server_name__icontains=q) | Q(detail__icontains=q) | Q(account__icontains=q) | Q(target__icontains=q)
+                               | Q(person__name__icontains=q) | Q(person_login__icontains=q))
+        for name in ("person", "server"):
+            if get[name].isdecimal():
+                rows = rows.filter(**{name: get[name]})
+        if since := parse_day(get["since"]):
+            rows = rows.filter(created__gte=since)
+        if until := parse_day(get["until"]):
+            rows = rows.filter(created__lt=until + timedelta(days=1))
+        if only == "people":
+            rows = rows.exclude(username="", person=None)
+        elif only == "servers":
+            rows = rows.filter(Q(code__startswith="seen_") | Q(code__startswith="ev_"))
+        elif only == "logins":
+            rows = rows.filter(code__in=("ev_login", "ev_logout", "ev_login_failed", "ev_switch", "ev_switch_failed"))
+        elif only == "failed":
+            rows = rows.filter(ok=False)
+        return render(request, TPL + "audit.html", {
+            **get, "page": page_of(request, rows), "companies": Company.objects.all(), "persons": Person.objects.all(), "servers": Server.objects.filter(status="approved")})
+
+
+def parse_day(text):
+    try:
+        return timezone.make_aware(datetime.strptime(text, "%Y-%m-%d"))
+    except (ValueError, OverflowError):
+        return None
+
+
+class KeysView(PluginView):
+    """All SSH keys of all servers: whose, where."""
+    perm = "manage_server"
+
+    def get(self, request):
+        on = accounts.switched_on()
+        keys = accounts.all_keys() if on else []
+        able = {(s.pk, u["name"]) for s, u in accounts.targets("key_add")} if on else set()
+        for k in keys:
+            k["rows"] = [{"server": s, "user": u, "paused": paused, "critical": u in s.critical, "value": f"{s.pk}:{u}", "able": (s.pk, u) in able,
+                          "can": "resume" if paused else "pause" if paused is False else ""} for s, u, paused in k["places"]]
+            k["n_servers"], k["n_paused"] = len({s.pk for s, u, p in k["places"]}), sum(1 for x in k["places"] if x[2])
+        return render(request, TPL + "keys.html", {"on": on, "keys": keys})
+
+
+class AccountBase(PluginView):
+    """Administrator + PIN, always."""
+    perm = "manage_server"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not self.has_permission():
+            return self.handle_no_permission()
+        if not accounts.switched_on():
+            messages.error(request, t("Správa účtov je vypnutá (Nastavenia).", "Management of accounts is switched off (Settings)."))
+            return redirect("plugins:netbox_linux_agent:servers")
+        return accounts.gate(request) or super().dispatch(request, *args, **kwargs)
+
+
+class AccountSwitchView(AccountBase):
+    """On which servers NetBox may change SSH keys and users. Nothing has to be done on the servers."""
+
+    def get(self, request):
+        return render(request, TPL + "account_switch.html", {"rows": Server.objects.filter(status="approved")})
+
+    def post(self, request):
+        shown, ticked = request.POST.getlist("shown"), request.POST.getlist("pk")
+        for srv in Server.objects.filter(status="approved"):
+            on = str(srv.pk) in ticked
+            if str(srv.pk) in shown and on != srv.accounts_on:
+                Server.objects.filter(pk=srv.pk).update(accounts_on=on)
+                audit.log("accounts_on" if on else "accounts_off", srv, request)
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect("plugins:netbox_linux_agent:keys")
+
+
+class AccountsHereView(AccountBase):
+    """The same switch for one server only, from its own page. GET = back from the PIN or the code from the phone."""
+
+    def get(self, request, pk):
+        return render(request, TPL + "accounts_here.html", {"server": get_object_or_404(Server, pk=pk, status="approved")})
+
+    def post(self, request, pk):
+        srv, on = get_object_or_404(Server, pk=pk, status="approved"), request.POST.get("on") == "1"
+        if on != srv.accounts_on:
+            Server.objects.filter(pk=pk).update(accounts_on=on)
+            audit.log("accounts_on" if on else "accounts_off", srv, request)
+        return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="users")
+
+
+class AccountView(AccountBase):
+    """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
+
+    def dispatch(self, request, *args, **kwargs):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_")):
+            raise Http404
+        return super().dispatch(request, *args, **kwargs)
+
+    @staticmethod
+    def targets(request, action, user, fp):
+        """?server= : opened from the page of a server, so only that one is here."""
+        server = request.GET.get("server", "")
+        return [(s, u) for s, u in accounts.targets(action, user, fp) if not server or str(s.pk) == server]
+
+    def get(self, request, action, key="", chosen=None, person="", service=False, known=""):
+        user, fp = request.GET.get("user", ""), request.GET.get("fp", "")
+        rows = [{"server": s, "user": u, "value": f"{s.pk}:{u['name']}", "critical": u["name"] in s.critical} for s, u in self.targets(request, action, user, fp)]
+        server = request.GET.get("server", "")
+        for r in rows:
+            r["ticked"] = r["value"] in chosen if chosen is not None else str(r["server"].pk) == server
+        return render(request, TPL + "account.html", {
+            "action": action, "rows": rows, "confirm": action in Job.STOP_ACTIONS and any(r["critical"] for r in rows), "user": user, "fp": fp, "key": key, "service": service, "person": str(person or request.GET.get("person", "")),
+            "known": known or fp, "offer": keylines.offer() if action == "key_add" else [], "persons": Person.objects.filter(ended=None) if action == "key_add" else []})
+
+    def post(self, request, action):
+        user, fp, key = request.GET.get("user", ""), request.GET.get("fp", ""), request.POST.get("key", "")
+        chosen, params = request.POST.getlist("target"), {}
+        person, service, known = request.POST.get("person", ""), "service" in request.POST, request.POST.get("known", "")
+        rows = [(s, u) for s, u in self.targets(request, action, user, fp) if f"{s.pk}:{u['name']}" in chosen]
+        critical = action in Job.STOP_ACTIONS and any(u["name"] in s.critical for s, u in rows)
+        try:
+            if not rows:
+                raise ValueError(t("Nie je vybraný žiadny server.", "No server is selected."))
+            if action == "key_add":
+                if known:  # already on another server: the job has only its fingerprint, the agent gets the key itself
+                    k = next((k for k in keylines.offer() if k["fp"] == known and not k["why"]), None)
+                    if k is None:
+                        raise ValueError(t("Tento kľúč sa preniesť nedá.", "This key cannot be carried."))
+                    params, key_fp = {"known": True, "fp": known, "comment": k["comment"]}, known
+                else:
+                    params["key"] = accounts.clean_key(key)
+                    key_fp = accounts.key_info(params["key"])["fp"]
+                owner = Person.objects.filter(pk=person if person.isdecimal() else 0, ended=None).first()
+                if owner is None:
+                    raise ValueError(t("Vyber, komu kľúč patrí.", "Choose whose key it is."))
+                now = KeyOwner.objects.filter(fp=key_fp).select_related("person").first()
+                if now and now.person_id != owner.pk:
+                    raise ValueError(t(f"Tento kľúč už patrí: {now.person}.", f"This key already belongs to: {now.person}."))
+                if now and now.mailed:
+                    raise ValueError(t("Kľúč poslaný osobe mailom sa na server pridá až spolu s kódom z mobilu (verzia 0.9.0).",
+                                       "A key mailed to a person goes to a server only together with the code from the phone (version 0.9.0)."))
+            if critical and (why := accounts.confirm(request)):
+                if "pin" in request.POST:
+                    audit.log("critical_refused", None, request, ", ".join(f"{s.name}/{u['name']}" for s, u in rows if u["name"] in s.critical), ok=False)
+                raise ValueError(why)
+        except ValueError as e:
+            messages.error(request, str(e))
+            return self.get(request, action, key=key if "PRIVATE" not in key else "", chosen=chosen, person=person, service=service, known=known)
+        if action in ("key_remove", "key_pause", "key_resume"):
+            params["fp"] = fp
+        jobs, queued = [], set()
+        for srv, u in rows:
+            # more users of one server ticked: the next ones wait behind the first
+            job, why = queue(srv, action, [], request, {"user": u["name"], **params}, line=srv.pk in queued, confirmed=critical)
+            if job:
+                jobs.append(job)
+                queued.add(srv.pk)
+            else:
+                messages.error(request, f"{srv.name}: {why}")
+        if jobs and action == "key_add" and (now is None or now.service != service):
+            KeyOwner.objects.update_or_create(fp=key_fp, defaults={"person": owner, "service": service})
+            audit.log("owner", None, request, f"{key_fp} -> {owner.login}{' (' + t('služba', 'service') + ')' if service else ''}")
+        if len(jobs) == 1:
+            return redirect("plugins:netbox_linux_agent:server_tab", pk=jobs[0].server_id, tab="users")
+        if jobs:
+            messages.success(request, t(f"Úlohy zaradené: {len(jobs)} z {len(rows)}", f"Jobs queued: {len(jobs)} of {len(rows)}"))
+        return redirect("plugins:netbox_linux_agent:jobs")
+
+
+class AccountOnServer(AccountBase):
+    """A page about one account of one server (?user=)."""
+
+    def dispatch(self, request, *args, **kwargs):
+        self.srv = get_object_or_404(Server, pk=kwargs["pk"], status="approved") if self.has_permission() else None
+        self.user = request.GET.get("user", "")
+        if self.srv and self.user not in {u["name"] for u in self.srv.users} | set(self.srv.critical) | set(self.srv.caretakers.values_list("username", flat=True)):
+            raise Http404
+        return super().dispatch(request, *args, **kwargs)
+
+    def back(self):
+        return next_page(self.request) or reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])
+
+
+class CaretakersView(AccountOnServer):
+    """Who looks after the account: people and departments."""
+
+    def rows(self):
+        return Caretaker.objects.filter(server=self.srv, username=self.user)
+
+    def get(self, request, pk):
+        now = list(self.rows())
+        return self.page(request, CaretakerForm(user=request.user, initial={"groups": [c.group_id for c in now if c.group_id], "contacts": [c.contact_id for c in now if c.contact_id]}))
+
+    def page(self, request, form):
+        return render(request, TPL + "form.html", {"form": form, "srv": self.srv, "title": t("Kto sa stará", "Who looks after") + f": {self.srv.name} / {self.user}", "back": self.back()})
+
+    def post(self, request, pk):
+        form = CaretakerForm(request.POST, user=request.user)
+        if not form.is_valid():
+            return self.page(request, form)
+        with transaction.atomic():
+            Server.objects.select_for_update().get(pk=self.srv.pk)
+            for name, field in (("groups", "group"), ("contacts", "contact")):
+                # what this administrator may not see in NetBox stays as it is
+                self.rows().filter(**{f"{field}__in": form.fields[name].queryset}).delete()
+                Caretaker.objects.bulk_create([Caretaker(server=self.srv, username=self.user, **{field: x}) for x in form.cleaned_data[name]])
+        names = ", ".join(x["name"] for x in companies.caretakers(server=self.srv, username=self.user).get((self.srv.pk, self.user), []))
+        audit.log("caretakers", self.srv, request, f"{self.user}: {names or '—'}")
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect(self.back())
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class DeleteAccountView(AccountOnServer):
+    """First the agent only looks what the account is connected with, then PIN + 2FA, a backup and the deletion."""
+
+    def checked(self):
+        return Job.objects.filter(server=self.srv, action="user_check", params__user=self.user, created__gte=timezone.now() - timedelta(hours=1)).order_by("-pk").first()
+
+    def get(self, request, pk, folder=""):
+        u = next((x for x in self.srv.users if x["name"] == self.user), None)
+        if u is None or not accounts.may_delete(self.srv, u):
+            messages.warning(request, t(f"Účet {self.user} sa zmazať nedá.", f"The account {self.user} cannot be deleted."))
+            return redirect("plugins:netbox_linux_agent:access", pk=pk)
+        job = self.checked()
+        res = backups.links(job.output if job and job.status == "ok" else "")
+        deleting = Job.objects.filter(server=self.srv, action="user_delete", params__user=self.user, status__in=Job.ACTIVE).exists()
+        return render(request, TPL + "account_delete.html", {"srv": self.srv, "only": self.srv.pk, "user": self.user, "check": job, "waiting": deleting or bool(job and job.status in Job.ACTIVE),
+                                                              "ready": bool(job and job.status == "ok" and not res["stop"]), "res": res, "size": res["size"] * 1024, "dir": folder or backups.DIR,
+                                                              "back": reverse("plugins:netbox_linux_agent:access", args=[pk]), "mail_to": backups.mail_people()})
+
+    def post(self, request, pk):
+        u = next((x for x in self.srv.users if x["name"] == self.user), None)
+        if u is None or not accounts.may_delete(self.srv, u):
+            raise Http404
+        if request.POST.get("do") == "check":
+            why = queue(self.srv, "user_check", [], request, {"user": self.user})[1]
+            if why:
+                messages.error(request, why)
+            return redirect(request.get_full_path())
+        job, folder = self.checked(), request.POST.get("dir", "")
+        try:
+            if not job or job.status != "ok" or backups.links(job.output)["stop"]:
+                raise ValueError(t("Najprv nechaj agenta skontrolovať väzby.", "First let the agent check the connections."))
+            folder = backups.good_dir(folder)
+            if why := accounts.confirm(request):
+                audit.log("critical_refused", self.srv, request, f"user_delete {self.user}", ok=False)
+                raise ValueError(why)
+        except ValueError as e:
+            messages.error(request, str(e))
+            return self.get(request, pk, folder)
+        with transaction.atomic():
+            rec = backups.new(self.srv, self.user, request, job.output)
+            why = queue(self.srv, "user_delete", [], request, {"user": self.user, "backup": rec.pk, "dir": folder}, confirmed=True)[1]
+            if why:
+                transaction.set_rollback(True)
+        if why:
+            messages.error(request, why)
+        return redirect("plugins:netbox_linux_agent:access", pk=pk)
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class BackupView(AccountBase):
+    """One backup of a deleted account: where it is, decrypt it, bring the account back, delete the backup."""
+
+    def rec(self, pk, number):
+        return get_object_or_404(AccountBackup.objects.exclude(path="").select_related("server", "person"), pk=number, server=pk)
+
+    def get(self, request, pk, number):
+        rec = self.rec(pk, number)
+        jobs = Job.objects.filter(server=rec.server, action="backup_list", params__backup=rec.pk)
+        if not rec.files and not jobs.exists():  # a backup made by 0.9.7: the agent reads the list by itself, it changes nothing
+            queue(rec.server, "backup_list", [], request, {"backup": rec.pk, "user": rec.username})
+        rows, (level, own) = rec.files.get("files", []), backups.advice(rec)
+        return render(request, TPL + "backup.html", {"b": rec, "advice": level, "mail_to": backups.mail_people(), "reading": jobs.filter(status__in=Job.ACTIVE).exists(), "own": own, "srv": rec.server, "only": pk, "scripts": [x for x in rows if x[2]], "others": [x for x in rows if not x[2] and x[0].startswith("/home/")],
+                                                     "outside": [x for x in rows if not x[2] and not x[0].startswith("/home/")],
+                                                     "more": rec.files.get("total", 0) - len(rows), "res": backups.links(rec.report)})
+
+    def post(self, request, pk, number):
+        rec, action = self.rec(pk, number), backups.ACTIONS.get(request.POST.get("do"))
+        if not action:
+            raise Http404
+        why = "" if action == "backup_list" else accounts.confirm(request)  # looking needs only the PIN of the page (owner, 0.9.10)
+        if why:
+            audit.log("critical_refused", rec.server, request, f"{action} {rec.username}", ok=False)
+        else:
+            why = queue(rec.server, action, [], request, {"backup": rec.pk, "user": rec.username}, confirmed=True)[1]
+        if why:
+            messages.error(request, why)
+            return self.get(request, pk, number)
+        return redirect("plugins:netbox_linux_agent:access", pk=pk) if action == "backup_delete" else redirect(request.path)
+
+
+class ImportantView(AccountBase):
+    """All important accounts: critical ones and those somebody looks after."""
+
+    def get(self, request):
+        q, group = request.GET.get("q", "").strip().lower(), request.GET.get("group", "")
+        who, paths, inside = companies.caretakers(), companies.group_paths(), None
+        if group.isdecimal() and int(group) in paths:  # with everything under it
+            inside = {pk for pk, path in paths.items() if path == paths[int(group)] or path.startswith(paths[int(group)] + " / ")}
+        company = {(a.server_id, a.username): a.company for a in CompanyAccount.objects.select_related("company")}
+        rows = []
+        for srv in Server.objects.filter(status="approved").order_by("name"):
+            there = {u["name"] for u in srv.users}
+            for name in sorted(set(srv.critical) | {u for s, u in who if s == srv.pk} | {u for s, u in company if s == srv.pk}):
+                row = {"server": srv, "user": name, "critical": name in srv.critical, "who": who.get((srv.pk, name), []), "company": company.get((srv.pk, name)), "gone": name not in there}
+                if inside is not None and not inside & {x.get("group") for x in row["who"]}:
+                    continue
+                if q and q not in " ".join([srv.name, name, str(row["company"] or ""), *(x["name"] for x in row["who"])]).lower():
+                    continue
+                rows.append(row)
+        return render(request, TPL + "important.html", {"rows": rows, "q": request.GET.get("q", ""), "group": group, "groups": sorted(paths.items(), key=lambda x: x[1].lower())})
+
+
+class CriticalView(AccountOnServer):
+    """Mark an account as critical; to unmark it PIN + 2FA are needed, otherwise the protection could be walked around."""
+
+    def get(self, request, pk):
+        return render(request, TPL + "critical.html", {"server": self.srv, "user": self.user, "on": self.user in self.srv.critical, "back": self.back()})
+
+    def post(self, request, pk):
+        on = "on" in request.POST
+        if not on and self.user in self.srv.critical and (why := accounts.confirm(request)):
+            audit.log("critical_refused", self.srv, request, self.user, ok=False)
+            messages.error(request, why)
+            return self.get(request, pk)
+        set_critical(self.srv, self.user, on, request)
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect(self.back())
+
+
+def set_critical(server, name, on, request):
+    with transaction.atomic():
+        now = Server.objects.select_for_update().get(pk=server.pk)
+        if (name in now.critical) != on:
+            Server.objects.filter(pk=server.pk).update(critical=sorted({*now.critical, name} if on else {*now.critical} - {name}))
+            audit.log("critical_on" if on else "critical_off", server, request, name)
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class RootSshView(AccountBase):
+    """Root over SSH only with a key. Back to what the server had itself: PIN and 2FA, it makes the server weaker."""
+
+    def get(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        root = next((u for u in srv.users if u["uid"] == 0), {})
+        return render(request, TPL + "root_ssh.html", {"server": srv, "now": srv.system.get("root_ssh", ""), "why": rootpw.ready(srv, (0, 8, 14)), "job": srv.active_job,
+                                                       "keys": [k for k in root.get("keys", []) if not k.get("paused")], "back": reverse("plugins:netbox_linux_agent:server_tab", args=[pk, "users"])})
+
+    def post(self, request, pk):
+        srv, on = get_object_or_404(Server, pk=pk, status="approved"), "on" in request.POST
+        why = rootpw.ready(srv, (0, 8, 14)) or ("" if on else accounts.confirm(request))
+        if not why:
+            why = queue(srv, "root_ssh", [], request, {"user": "root", "on": on})[1]
+        if why:
+            messages.error(request, why)
+        else:
+            messages.success(request, t("Nastavuje sa, výsledok uvidíš do minúty v úlohách servera.", "Being set, the result is in the jobs of the server in a minute."))
+        return redirect("plugins:netbox_linux_agent:root_ssh", pk=pk)
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp"), sensitive_variables()], name="dispatch")
+class EnvelopeView(AccountBase):
+    """The tab of one server: print the password of root for a safe, who may see it, and who gets the mails until it is there."""
+    KEY = "linux_agent_envelope"
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method == "GET" and accounts.switched_on() and not accounts.can_manage(request.user) and rootpw.may_see(request.user).filter(server_id=kwargs["pk"]).exists():
+            return EnvelopeMineView.as_view()(request, *args, **kwargs)
+        return super().dispatch(request, *args, **kwargs)
+
+    def can_show(self, request, pk):
+        """Only who made it, for a while, and until it is confirmed. Then or later the page RootPasswordShowView, with 2FA."""
+        rec, sure = RootPassword.objects.filter(server_id=pk).first(), request.session.get(self.KEY) or {}
+        return bool(rec and rootpw.chosen(request.user).filter(pk=rec.pk).exists() and rec.envelope and rec.secret and not rec.stored and not rec.pending and sure.get("server") == pk and sure.get("until", 0) > timezone.now().timestamp())
+
+    def get(self, request, pk, form=None, viewers=None):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        rec, sheet, can = RootPassword.objects.filter(server=srv).first(), "", self.can_show(request, pk)
+        if can and "X-Linux-Agent-Live" not in request.headers and request.session.pop(self.KEY + "_once", None) == pk:  # one PIN = shown once
+            from netbox_user_pin.crypto import DecryptionError
+
+            try:
+                sheet = envelope.password(rec)
+                audit.log("envelope_shown", srv, request)
+            except DecryptionError:
+                messages.error(request, t("Heslo sa nedá rozšifrovať, vytvor novú obálku.", "The password cannot be decrypted, make a new envelope."))
+        response = render(request, TPL + "server_envelope.html", {
+            "server": srv, "tab": "envelope", "job": srv.active_job, "admin": True, "rec": rec, "state": envelope.state(rec), "text": envelope.text(envelope.state(rec), rec), "why": rootpw.ready(srv),
+            "mine": rootpw.chosen(request.user).filter(server=srv).exists(), "viewers": viewers or RootPasswordForm(initial={"users": rec.users.all(), "groups": rec.groups.all()} if rec else {}),
+            "form": form or EnvelopeForm(initial={"mail_to": rec.mail_to.all()} if rec else {}), "sheet": sheet, "can_show": can, "people": envelope.people(rec) if rec else [], "qr": envelope.qr(sheet) if sheet else ""})
+        response["Referrer-Policy"] = "same-origin"  # not no-referrer: the browser then sends Origin: null and every button fails (CSRF)
+        return response
+
+    def post(self, request, pk):
+        srv, do = get_object_or_404(Server, pk=pk, status="approved"), request.POST.get("do")
+        if do == "people":
+            form = EnvelopeForm(request.POST)
+            if not form.is_valid():
+                return self.get(request, pk, form)
+            RootPassword.objects.get_or_create(server=srv)[0].mail_to.set(form.cleaned_data["mail_to"])
+            audit.log("envelope_people", srv, request, ", ".join(u.username for u in form.cleaned_data["mail_to"]) or "—")
+            messages.success(request, t("Uložené.", "Saved."))
+        elif do == "viewers":
+            form = RootPasswordForm(request.POST)
+            if not form.is_valid() or (why := accounts.confirm(request)):
+                if form.is_valid():
+                    messages.error(request, why)
+                return self.get(request, pk, viewers=form)
+            with transaction.atomic():
+                Server.objects.select_for_update().get(pk=pk)
+                rec = RootPassword.objects.select_for_update().get_or_create(server=srv)[0]
+                before = {str(x) for x in (*rec.users.all(), *rec.groups.all())}
+                rec.users.set(form.cleaned_data["users"])
+                rec.groups.set(form.cleaned_data["groups"])
+                after = {str(x) for x in (*rec.users.all(), *rec.groups.all())}
+                if before != after:
+                    audit.log("root_viewers", srv, request, ", ".join(sorted(after)) or "—")
+            messages.success(request, t("Uložené.", "Saved."))
+            if before != after and (problem := envelope.viewers(rec, request.user, sorted(after - before), sorted(before - after))):
+                messages.warning(request, problem)
+            if envelope.state(rec) == "left":
+                messages.warning(request, t("Pozor: ", "Careful: ") + envelope.text("left", rec) + ".")
+        elif do in ("make", "again"):  # again = somebody saw it on the screen: one click, who made it confirmed PIN and 2FA a while ago
+            if do == "again" and not self.can_show(request, pk):
+                raise Http404
+            why = rootpw.ready(srv) or ("" if rootpw.chosen(request.user).filter(server=srv).exists() else t(
+                "Obálku vytvorí iba ten, kto môže vidieť heslo. Najprv sa pridaj do zoznamu.", "Only who may see the password makes an envelope. Add yourself to the list first."))
+            why = why or ("" if do == "again" else accounts.confirm(request))
+            if not why:
+                with transaction.atomic():
+                    Server.objects.select_for_update().get(pk=pk)
+                    rec = RootPassword.objects.select_for_update().get_or_create(server=srv)[0]
+                    job, why = queue(srv, "root_password", [], request, rootpw.new(rec))
+                    if job:
+                        rec.envelope, rec.made = True, timezone.now()
+                        rec.save()
+                        request.session[self.KEY] = {"server": pk, "until": (timezone.now() + envelope.PRINT).timestamp()}
+                        if do == "again":
+                            audit.log("envelope_leaked", srv, request, f"#{job.pk}")
+            if why:
+                messages.error(request, why)
+            elif problem := envelope.made(rec, request.user):
+                messages.warning(request, t("Mail o novej obálke sa neposlal. ", "The mail about the new envelope was not sent. ") + problem)
+        elif do == "show" and self.can_show(request, pk):
+            if why := accounts.confirm(request, second=False):
+                messages.error(request, why)
+            else:
+                request.session[self.KEY + "_once"] = pk
+        elif do == "show":
+            get_object_or_404(rootpw.may_see(request.user), server=srv)
+            if why := accounts.confirm(request):
+                messages.error(request, why)
+            else:
+                request.session["linux_agent_root_once"] = pk
+                return redirect("plugins:netbox_linux_agent:root_password_show", pk=pk)
+        elif do == "stored":
+            with transaction.atomic():
+                rec = get_object_or_404(RootPassword.objects.select_for_update(), pk__in=[x.pk for x in rootpw.chosen(request.user)], server=srv, envelope=True, stored=None, pending=[])
+                rec.stored, rec.stored_by, rec.seen, rec.told = timezone.now(), request.user.username, None, None
+                rec.save()
+            request.session.pop(self.KEY, None)
+            audit.log("envelope_stored", srv, request)
+            if problem := envelope.stored(rec, request.user):
+                messages.warning(request, t("Mail o uložení obálky sa neposlal. ", "The mail about the stored envelope was not sent. ") + problem)
+        else:
+            raise Http404
+        return redirect("plugins:netbox_linux_agent:envelope", pk=pk)
+
+
+class EnvelopeMineView(PluginView):
+    """The same tab for a chosen person who is no administrator: only the button to show it."""
+
+    def get(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        rec = RootPassword.objects.get(server=srv)
+        return render(request, TPL + "server_envelope.html", {"server": srv, "tab": "envelope", "job": srv.active_job, "admin": False, "mine": True, "rec": rec,
+                                                              "state": envelope.state(rec), "text": envelope.text(envelope.state(rec), rec)})
+
+
+@method_decorator(never_cache, name="dispatch")
+@method_decorator(sensitive_variables(), name="get")
+class RootPasswordShowView(PluginView):
+    """Show it: only a chosen person, after PIN and 2FA, every time again. An administrator gives them on the tab, below the warning.
+    Others are asked by NetBox_UserPIN: it takes every POST as a change and who only looks has no right for it."""
+
+    def get(self, request, pk):
+        from netbox_user_pin import service
+        from netbox_user_pin.crypto import DecryptionError
+        from netbox_user_pin.mixins import step_up_gate
+
+        rec = rootpw.may_see(request.user).filter(server_id=pk).select_related("server").first() if accounts.switched_on() else None
+        if rec is None:
+            raise Http404
+        once = request.session.pop("linux_agent_root_once", None) == pk
+        if not once and accounts.can_manage(request.user):
+            return redirect("plugins:netbox_linux_agent:envelope", pk=pk)
+        if not once and not service.has_2fa(request.user):
+            messages.error(request, t("Bez 2FA sa to nedá. Najprv si ju zapni v UserPIN (Môj PIN).", "This is not possible without 2FA. Switch it on in UserPIN (My PIN) first."))
+            return redirect("plugins:netbox_linux_agent:envelope", pk=pk)
+        if not once and request.session.get("linux_agent_root_show", 0) < timezone.now().timestamp() - 180:  # the PIN every time, not once for 5 minutes
+            service.end_step_up(request)
+            request.session["linux_agent_root_show"] = timezone.now().timestamp()
+        if not once and (answer := step_up_gate(request)):
+            return answer
+        request.session.pop("linux_agent_root_show", None)
+        service.end_step_up(request)
+        try:
+            rows = rootpw.show(rec)
+        except DecryptionError:
+            audit.log("root_shown", rec.server, request, ok=False)
+            messages.error(request, t("Heslo sa nedá rozšifrovať, zmenil sa šifrovací kľúč UserPIN. Vygeneruj nové.", "The password cannot be decrypted, the encryption key of UserPIN has changed. Make a new one."))
+            return redirect("plugins:netbox_linux_agent:envelope", pk=pk)
+        audit.log("root_shown", rec.server, request, ok=True)
+        printing = accounts.can_manage(request.user) and not rec.stored and not rec.pending  # not in the safe yet: the same sheet to print it
+        if not printing:
+            envelope.seen(rec, request.user)
+        response = render(request, TPL + "root_password_show.html", {"server": rec.server, "tab": "envelope", "job": rec.server.active_job, "admin": accounts.can_manage(request.user), "rows": rows, "changed": rec.changed, "rec": rec, "stored": rec.stored,
+                                                                            "sheet": rows[0][0] if printing else "", "qr": envelope.qr(rows[0][0]) if printing else ""})
+        response["Referrer-Policy"] = "same-origin"  # not no-referrer: the browser then sends Origin: null and every button fails (CSRF)
+        return response
+
+
+@method_decorator([never_cache, sensitive_post_parameters()], name="dispatch")
+class AccessView(AccountBase):
+    """The tab of one server (access.py)."""
+    ACTIONS = ("create", "allow", "root_on", "root_off", "login_on", "login_reset", "hours")
+
+    def get(self, request, pk, form=None, plan=None):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        q, group, who = (request.GET.get(x, "").strip() for x in ("q", "group", "person"))
+        person = Person.objects.filter(pk=who if who.isdecimal() else 0).first()
+        ctx = {"server": srv, "tab": "access", "job": srv.active_job, "admin": True, "rows": access.rows(srv), "plan": plan, "was": {x: request.GET.get(x, "") for x in ("by", "login", "level")}, "person": person, "why": access.why_new(srv, person) if person else "", "base": access.base_of(person) if person else "",
+               "choices": access.choices(srv, person) if person else [], "mail_login": persons.mail_login(person) if person else "",
+               "add": not person and not plan and "add" in request.GET, "q": q, "group": group, "form": form or HoursForm(instance=srv), "here": request.path,
+               "making": Job.objects.filter(server=srv, status__in=Job.ACTIVE, action="user_add").exists(), "backups": srv.backups.exclude(path="").select_related("person")}
+        if ctx["add"]:
+            source = Settings.load().people_from
+            ctx["tree"], ctx["many"] = companies.people_tree(request.user, q, group, source in ("contacts", "both")) if source else ([], False)
+            ctx["groups"] = companies.group_tree(request.user) if source in ("contacts", "both") else []
+            users = persons.candidates(request, q, group if ctx["groups"] else "")[0][:200]
+            if users:
+                ctx["tree"] = [{"group": t("Používatelia NetBoxu", "Users of NetBox"), "pad": 1}, *({"user": u, "pad": 3} for u in users)] + ctx["tree"]
+            has = {}
+            for r in ctx["rows"]:
+                has.setdefault(r["p"].email, []).append(r["a"].username)
+            for r in ctx["tree"]:
+                if r.get("person"):
+                    names = r["has"] = has.get(r["person"].email, [])
+                    r["both"] = {x[-3:] for x in names} >= {"-la", "-lu"}
+        return render(request, TPL + "server_access.html", ctx)
+
+    def post(self, request, pk):
+        srv, do = get_object_or_404(Server, pk=pk, status="approved"), request.POST.get("do")
+        if do not in self.ACTIONS:
+            raise Http404
+        number = lambda name: int(request.POST[name]) if request.POST.get(name, "").isdecimal() else 0  # noqa: E731
+        back = redirect("plugins:netbox_linux_agent:access", pk=pk)
+        if do == "hours":
+            return self.hours(request, srv) or back
+        if do == "create":
+            p, level = get_object_or_404(Person, pk=number("person"), ended=None), request.POST.get("level")
+            form_page = redirect(f"{reverse('plugins:netbox_linux_agent:access', args=[pk])}?person={p.pk}")
+            if level not in ("user", "root"):
+                messages.error(request, t("Vyber, čo človek smie.", "Choose what the person may do."))
+                return redirect(f"{reverse('plugins:netbox_linux_agent:access', args=[pk])}?person={p.pk}")
+            plan = None
+            with transaction.atomic():
+                asked, (p, why) = p, self.login(request, srv, p, "la" if level == "root" else "lu")
+                if not why and "sure" not in request.POST:  # first only what would be made, nothing is saved (owner, 0.9.14)
+                    servers = p.key_servers
+                    why = "" if p.own_key or servers else mailer.problem()
+                    plan = {"person": asked.pk, "name": p.name, "email": p.email, "phone": p.phone, "login": p.login, "root": level == "root", "level": level, "key": p.key_name, "own": p.own_key,
+                            "servers": servers, "by": request.POST.get("by", ""), "typed": request.POST.get("login", "")}
+                    plan["back"] = urlencode({"person": asked.pk, "by": plan["by"], "login": plan["typed"], "level": level})
+                    transaction.set_rollback(True)
+            if why:
+                messages.error(request, why)
+                return form_page
+            if plan:
+                return self.get(request, pk, plan=plan)
+            why = self.make(request, srv, p, level == "root")
+            if not why:
+                messages.success(request, t(f"Vytvára sa účet {p.login}. Keď pri ňom bude „čaká na telefonát“, zavolaj mu.", f"Making the account {p.login}. When it says “waits for the call”, call the person."))
+        else:
+            a = get_object_or_404(AccountOwner.objects.select_related("person"), pk=number("account"), server=srv, service=False)
+            why = self.change(request, srv, a, do)
+        if why:
+            messages.error(request, why)
+        return back
+
+    @staticmethod
+    def login(request, server, p, kind):
+        """The login of this kind (-la, -lu) of the human; it can be corrected until the first account is made. Returns (person, why not)."""
+        if why := access.why_new(server, p):
+            return None, why
+        base = access.base_of(p) or (persons.mail_login(p) if request.POST.get("by") == "mail" else persons.base_login(request.POST.get("login", "").strip()) or p.login_shown)
+        if not base:
+            return None, t("Zadaj interné číslo človeka v organizácii alebo použi jeho mail.", "Write the internal number of the person in the organization or use the mail.")
+        with transaction.atomic():
+            list(Person.objects.select_for_update().filter(email=p.email, ended=None))
+            who = access.target(p, kind) or Person(name=p.name, email=p.email, phone=p.phone, user=p.user, contact=p.contact, source=p.source)
+            old, full = who.login, f"{base}-{kind}"
+            if old != full and not (who.kind == kind and who.login_fixed):
+                who.kind = kind
+                form = PersonForm({"name": p.name, "phone": p.phone, "login": base}, instance=who)
+                if not form.is_valid():
+                    return None, " ".join(e for errors in form.errors.values() for e in errors)
+                persons.forget_key(who)
+                who = form.save()
+                audit.log("person_edit" if old else "person_add", None, request, f"{who.login}: {old} -> {who.login}" if old else who.login)
+        if access.here(server, who.login):
+            return None, t(f"Účet {who.login} už na serveri je.", f"The account {who.login} is already on the server.")
+        return who, ""
+
+    @staticmethod
+    def make(request, server, person, root):
+        """Without a key she gets the PIN and the key by mail first; when a mail does not go, nothing is made. Returns why not."""
+        why = access.why_new(server, person)
+        if not why and not person.own_key and not person.key_servers:
+            why = mailer.problem()
+        if not why and root and server.no_update and not Package.objects.filter(server=server, name="sudo").exists():
+            why = t("sudo tam nie je a server má NEAKTUALIZOVAŤ", "sudo is not there and the server has DO NOT UPDATE")
+        if why:
+            return why
+        try:
+            logins.cover(server)
+            if not person.own_key and not person.key_servers:
+                with transaction.atomic():
+                    person = Person.objects.select_for_update().get(pk=person.pk)
+                    persons.forget_key(person)
+                    persons.send_pin(person)
+                    persons.send_key(person)
+                audit.log("person_pin", None, request, person.login)
+                audit.log("person_key", None, request, f"{person.login} {person.fp}")
+        except (ValueError, mailer.MailError) as e:
+            return str(e)
+        return queue(server, "user_add", [], request, {"user": person.login, "name": person.name, "person": person.pk, "sudo": root, "key": "", "login": logins.params(server, person)})[1]
+
+    def change(self, request, srv, a, do):
+        p, name = a.person, a.username
+        if do == "root_on" and p.kind == "lu" and name == p.login:
+            return t(f"Účet {name} nikdy nejde do roota. Vytvor človeku účet {p.base}-la.", f"The account {name} never becomes root. Make the account {p.base}-la for the person.")
+        if do in ("root_on", "root_off"):
+            return queue(srv, "login_root", [], request, {"user": name, "on": do == "root_on"})[1]
+        if do == "login_reset":
+            why = queue(srv, "login_reset", [], request, {"user": name})[1]
+            if not why:
+                messages.success(request, t("Starý kód prestane platiť do minúty. Potom človeku zavolaj na uložené číslo a povoľ mu prvé prihlásenie.",
+                                            "The old code ends within a minute. Then call the stored number and allow the first login."))
+            return why
+        if p.ended:
+            return t("prístup tohto človeka je ukončený", "the access of this person has ended")
+        if do == "allow":
+            if p.own_key or not p.pin_told:
+                return t("Najprv telefonát: over prvú polovicu PIN-u.", "First the call: check the first half of the PIN.")
+            return queue(srv, "login_pin", [], request, logins.pin_params(name))[1]
+        try:
+            return logins.why_not(srv, p) or queue(srv, "login_on", [], request, {"user": name, **logins.params(srv, p)})[1]
+        except ValueError as e:
+            return str(e)
+
+    def hours(self, request, srv):
+        form = HoursForm(request.POST, instance=srv)
+        if not form.is_valid():
+            return self.get(request, srv.pk, form)
+        form.save()
+        audit.log("login_hours", srv, request, f"{srv.login_hours} h, root {srv.root_hours} h")
+        if logins.used(srv):
+            if why := queue(srv, "login_set", [], request, logins.settings(srv), line=True)[1]:
+                messages.error(request, why)
+                return None
+        messages.success(request, t("Uložené.", "Saved."))
+        return None
+
+
+class PersonsView(AccountBase):
+    """Who has access and where. New access is given at the server, tab Access."""
+
+    def get(self, request):
+        q = request.GET.get("q", "").strip()
+        rows = Person.objects.select_related("user", "contact").prefetch_related("accounts__server")
+        if q:
+            rows = rows.filter(Q(name__icontains=q) | Q(login__icontains=q) | Q(email__icontains=q) | Q(phone__icontains=q) | Q(accounts__server__name__icontains=q)).distinct()
+        rows = sorted(rows, key=lambda p: p.ended is not None)
+        for p in rows:
+            p.warnings = persons.warnings(p)
+            levels = {(a.server_id, u["name"]): u["level"] for a in p.accounts.all() for u in a.server.users if u["name"] == a.username}
+            p.places = [(a.server, a.username, levels.get((a.server_id, a.username)) == "admin") for a in p.accounts.all() if not a.service]
+        return render(request, TPL + "persons.html", {"rows": rows, "q": q, "problem": mailer.problem()})
+
+
+def next_page(request):
+    """Where a new person was needed (adding or assigning a key); only these pages."""
+    path = request.GET.get("next", "")
+    if re.fullmatch(re.escape(reverse("plugins:netbox_linux_agent:servers")) + r"\d+/access/", path):
+        return path
+    return path if path.startswith((reverse("plugins:netbox_linux_agent:owner"), reverse("plugins:netbox_linux_agent:account", args=["key_add"]), reverse("plugins:netbox_linux_agent:companies"),
+                                     reverse("plugins:netbox_linux_agent:important"))) and url_has_allowed_host_and_scheme(path, allowed_hosts=None) else ""
+
+
+class PersonChooseView(AccountBase):
+    """A person is chosen from NetBox: users or contacts. Who is not there yet is made as a contact first."""
+
+    def get(self, request):
+        q, group = (request.GET.get(x, "").strip() for x in ("q", "group"))
+        users, contacts = persons.candidates(request, q, group)
+        contacts, tree = list(contacts.prefetch_related("groups")[:200]), companies.group_tree(request.user)
+        for c in contacts:
+            c.where = companies.contact_groups(c, tree)
+        return render(request, TPL + "person_choose.html", {
+            "q": q, "group": group, "next": next_page(request), "groups": tree, "users": users[:200], "contacts": contacts})
+
+
+class PersonAddView(AccountBase):
+    def person(self, request, source, pk):
+        """A new Person filled from NetBox. The same human as a user and as a contact (the same mail) is linked to both."""
+        users, contacts = persons.candidates(request)
+        user = contact = None
+        if source == "user":
+            user = get_object_or_404(users, pk=pk)
+        else:
+            contact = get_object_or_404(contacts, pk=pk)
+        users, contacts = persons.candidates(request, every=True)
+        email = ((user or contact).email or "").lower()
+        if email:
+            twins = list((contacts if user else users).filter(email__iexact=email)[:2])
+            if len(twins) == 1:
+                user, contact = user or twins[0], contact or twins[0]
+        name = (user.get_full_name() if user else "") or (contact.name if contact else "") or (user.username if user else "")
+        return Person(source=source, user=user, contact=contact, name=contact.name if source == "contact" else name, email=email,  # the login stays empty, the administrator writes it (owner, 0.9.12)
+                      phone=contact.phone.strip() if contact else "")
+
+    def get(self, request, source, pk):
+        return self.page(request, PersonForm(instance=self.person(request, source, pk)))
+
+    def post(self, request, source, pk):
+        form = PersonForm(request.POST, instance=self.person(request, source, pk))
+        if not form.is_valid():
+            return self.page(request, form)
+        with transaction.atomic():
+            persons.release(form.instance.user, form.instance.contact)
+            p = form.save()
+        audit.log("person_add", None, request, p.login)
+        tell(request, t(f"Nová osoba: {p}", f"New person: {p}"))
+        if back := next_page(request):
+            path, _, query = back.partition("?")
+            params = QueryDict(query, mutable=True)
+            params["person"] = p.pk
+            return redirect(f"{path}?{params.urlencode()}")
+        return redirect(p.get_absolute_url())
+
+    def page(self, request, form):
+        return render(request, TPL + "form.html", {"form": form, "title": t("Nová osoba", "New person"), "back": reverse("plugins:netbox_linux_agent:person_choose") + (f"?{urlencode({'next': next_page(request)})}" if next_page(request) else "")})
+
+
+def tell(request, what, extra=()):
+    """Information for the other administrators; when it fails, the work is done anyway."""
+    if why := persons.tell_admins(request, f"Linux Agent: {what}", f"{what}\n\n{t('Spravil', 'Done by')}: {request.user.username}\nNetBox: {request.get_host()}\n", extra):
+        messages.warning(request, t("Oznámenie ostatným správcom sa neposlalo. ", "The notice for the other administrators was not sent. ") + why)
+
+
+@method_decorator([never_cache, sensitive_post_parameters("half")], name="dispatch")
+class PersonView(AccountBase):
+    """Everything about one person; the actions are fixed buttons."""
+    ACTIONS = ("send_pin", "new_pin", "send_key", "call", "end", "reopen")
+    CALL = "linux_agent_call"  # the first half matched: the second one is shown for a while
+
+    @staticmethod
+    def making(p):
+        return Job.objects.filter(status__in=Job.ACTIVE, action__in=("user_add", "login_on", "login_reset"), params__user=p.login).exists()
+
+    @sensitive_variables("second")
+    def second_half(self, request, p):
+        """(second half, servers that are still waited for, servers that refused). The person gets it when the servers wait for her PIN."""
+        call = request.session.get(self.CALL) or {}
+        if call.get("person") != p.pk or call.get("until", 0) < timezone.now().timestamp() or not p.pin_second:
+            return "", [], []
+        jobs = list(Job.objects.filter(pk__in=call["jobs"]).select_related("server"))
+        wait, bad = [j.server.name for j in jobs if j.status in Job.ACTIVE], [j.server.name for j in jobs if j.status in ("failed", "cancelled")] + call.get("bad", [])
+        return "" if wait else persons.second_half(p), wait, bad
+
+    @sensitive_variables("second")
+    def get(self, request, pk):
+        p = get_object_or_404(Person.objects.select_related("user", "contact"), pk=pk)
+        second, wait, bad = self.second_half(request, p)
+        known = {(o.server_id, o.username) for o in p.accounts.all()}
+        same = [(s, u["name"]) for s in Server.objects.filter(status="approved") for u in s.users
+                if u["name"] == p.login and u["uid"] and (s.pk, u["name"]) not in known]
+        keys = {k["fp"]: k for k in accounts.all_keys()}
+        taken = {(o.server_id, o.username) for o in AccountOwner.objects.filter(username=p.login)}
+        return render(request, TPL + "person.html", {
+            "p": p, "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
+            "same": [x for x in same if (x[0].pk, x[1]) not in taken], "keys": [(o, keys.get(o.fp)) for o in p.keys.order_by("pk")], "places": persons.key_places(p), "others": persons.other_keys(p),
+            "contact": Settings.load().admin_contact})
+
+    @sensitive_variables("second")
+    def post(self, request, pk):
+        do = request.POST.get("do")
+        if do not in self.ACTIONS:
+            raise Http404
+        if do == "call" and self.making(get_object_or_404(Person, pk=pk)):  # the PIN would miss the server
+            messages.warning(request, t("Účet sa na serveri ešte pripravuje. Počkaj, kým pri ňom bude „čaká na telefonát“, a potom over prvú polovicu.",
+                                        "The account is still being prepared on the server. Wait until it says “waits for the call” and then check the first half."))
+            return redirect("plugins:netbox_linux_agent:person", pk=pk)
+        with transaction.atomic():
+            p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
+            if p.ended and do != "reopen":
+                raise Http404
+            try:
+                if do == "new_pin" and p.own_key:
+                    persons.send_pin(p, keep=True)
+                    audit.log("person_new_pin", None, request, p.login)
+                    messages.success(request, t("Prvá polovica nového PIN-u je odoslaná. Kľúč ostáva ten istý.", "The first half of the new PIN was sent. The key stays the same."))
+                elif do == "send_pin":
+                    persons.send_pin(p)
+                    audit.log("person_pin", None, request, p.login)
+                    messages.success(request, t("Prvá polovica PIN-u je odoslaná. Vznikol nový kľúč zamknutý celým PIN-om.", "The first half of the PIN was sent. A new key locked with the whole PIN was made."))
+                elif do == "send_key":
+                    persons.send_key(p)
+                    audit.log("person_key", None, request, f"{p.login} {p.fp}")
+                    messages.success(request, t("Kľúč je odoslaný.", "The key was sent."))
+                elif do == "call":
+                    before = p.verified
+                    second, why = persons.check_first_half(p, request.POST.get("half", ""))
+                    audit.log("person_call", None, request, p.login, ok=bool(second))
+                    if second:
+                        if not before:
+                            audit.log("person_verified", None, request, p.login)
+                    else:
+                        messages.error(request, why)
+                elif do == "reopen" and p.ended:
+                    persons.reopen(p)
+                    audit.log("person_reopen", None, request, p.login)
+            except ValueError as e:  # reopen
+                messages.error(request, str(e))
+                return redirect(p.get_absolute_url())
+            except mailer.MailError as e:
+                audit.log({"send_pin": "person_pin", "new_pin": "person_new_pin", "send_key": "person_key"}[do], None, request, p.login, ok=False)
+                messages.error(request, str(e))
+        if do == "call" and second:
+            self.allow(request, p, re.sub(r"[\s-]", "", request.POST["half"]).upper() + second)
+        elif do == "send_pin":
+            self.new_key(request, p)
+        elif do == "end":
+            for x in [p, *p.twins]:  # the human ends, not one login
+                self.end(request, x)
+        elif do == "reopen":
+            tell(request, t(f"Osoba je znova otvorená: {p}", f"Person opened again: {p}"))
+        return redirect(p.get_absolute_url())
+
+    @staticmethod
+    def new_key(request, p):
+        """The new key goes to the servers where the person logs in with a code; the old one stays there until the admin pauses it."""
+        for a, code in logins.places(p):
+            if code and not a.service:
+                try:
+                    why = queue(a.server, "login_on", [], request, {"user": a.username, **logins.params(a.server, p)}, line=True)[1]
+                except ValueError as e:
+                    why = str(e)
+                if why:
+                    messages.error(request, t(f"{a.server.name}: nový kľúč sa nepridal, {why}", f"{a.server.name}: the new key was not added, {why}"))
+
+    @sensitive_variables("pin")
+    def allow(self, request, p, pin):
+        """The call: every server that waits for the first login of this person allows it for 24 hours."""
+        jobs, bad = [], []
+        for a, code in logins.places(p):
+            if not a.service and code.get("state") in ("setup", "open", "broken"):
+                job, why = queue(a.server, "login_pin", [], request, logins.pin_params(a.username, pin if p.own_key else ""), line=True)
+                if job:
+                    jobs.append(job.pk)
+                else:
+                    bad.append(f"{a.server.name} ({why})")
+        request.session[self.CALL] = {"person": p.pk, "until": timezone.now().timestamp() + 300, "jobs": jobs, "bad": bad}
+
+    def end(self, request, p):
+        """Pause her keys on every server; accounts and services go on."""
+        places = persons.key_places(p)
+        with transaction.atomic():
+            persons.end(Person.objects.select_for_update().get(pk=p.pk))
+        audit.log("person_end", None, request, p.login)
+        done, able = 0, {(s.pk, u["name"], fp) for fp in {x[2] for x in places} for s, u in accounts.targets("key_pause", fp=fp)}
+        left = []
+        for srv, name, fp in places:
+            job, why = queue(srv, "key_pause", [], request, {"user": name, "fp": fp}, line=True, confirmed=True) if (srv.pk, name, fp) in able else \
+                (None, t("na serveri nie je zapnutá správa účtov alebo má starého agenta", "managing of accounts is off there or its agent is old"))
+            if job:
+                done += 1
+            else:
+                left.append(f"{srv.name}/{name} ({why})")
+        messages.success(request, t(f"Osoba je ukončená. Pozastavuje sa kľúčov: {done}.", f"The person is ended. Keys being paused: {done}."))
+        if left:
+            messages.error(request, t("Tieto kľúče treba pozastaviť ručne: ", "Pause these keys by hand: ") + ", ".join(left))
+        tell(request, t(f"Osoba je ukončená: {p}", f"Person ended: {p}"))
+
+
+class PersonFormView(AccountBase):
+    """edit (name, phone, format; login before the first account) / mail (must be verified again) / key (own public key)"""
+
+    def make(self, p, what, data=None):
+        return {"edit": lambda: PersonForm(data, instance=p), "mail": lambda: PersonMailForm(data, person=p), "key": lambda: PersonKeyForm(data)}[what]()
+
+    def get(self, request, pk, what):
+        return self.page(request, get_object_or_404(Person, pk=pk, ended=None), what)
+
+    def post(self, request, pk, what):
+        old = ""
+        with transaction.atomic():
+            p = get_object_or_404(Person.objects.select_for_update(), pk=pk, ended=None)
+            name, login, servers = p.name, p.login, []
+            form = self.make(p, what, request.POST)
+            if form.is_valid() and what == "key":
+                try:
+                    persons.set_own_key(p, form.cleaned_data["key"])
+                    audit.log("person_own_key", None, request, f"{p.login} {p.fp}")
+                except ValueError as e:
+                    form.add_error("key", str(e))
+            if not form.is_valid():
+                return self.page(request, p, what, form)
+            if what == "edit":
+                if p.login != login and p.accounts.filter(username=login).exists():
+                    if servers := self.wrong_login(request, p, login):
+                        form.save()
+                    else:
+                        return redirect("plugins:netbox_linux_agent:person", pk=pk)
+                else:
+                    if p.login != login:
+                        persons.forget_key(p)
+                    form.save()
+                p.twins.update(name=p.name, phone=p.phone)  # the same human
+                audit.log("person_edit", None, request, f"{p.login}: " + ", ".join(f"{name} -> {p.name}" if x == "name" else f"{login} -> {p.login}" if x == "login" else x for x in form.changed_data))
+            elif what == "mail":
+                old = persons.change_mail(p, form.cleaned_data["email"])
+                audit.log("person_mail", None, request, p.login)
+        if old:
+            tell(request, t(f"Zmenený mail osoby: {p}. Ak ste o zmenu nežiadali, ihneď volajte správcu: {Settings.load().admin_contact}",
+                            f"Mail of a person changed: {p}. If you did not ask for it, call the administrator at once: {Settings.load().admin_contact}"), [old])
+        if servers:
+            messages.success(request, t(f"Login je {p.login}. Účet {login} sa na serveri blokuje, o chvíľu vytvor nový.", f"The login is {p.login}. The account {login} is being locked on the server, make the new one in a moment."))
+            return redirect(f"{reverse('plugins:netbox_linux_agent:access', args=[servers[0]])}?person={p.pk}")
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect(p.get_absolute_url())
+
+    @staticmethod
+    def wrong_login(request, p, login):
+        """Nobody has used the account yet (access.unused, checked by the form): it is locked on the servers, never deleted, and belongs to nobody.
+        The unused key and PIN are forgotten, new ones go out with the new account. Returns the servers, [] = refused and nothing changed."""
+        servers = []
+        for a in list(p.accounts.filter(username=login).select_related("server")):
+            for action, params in (("login_root", {"user": login, "on": False}), ("user_lock", {"user": login})):  # the agent never locks the only administrator
+                why = queue(a.server, action, [], request, params, line=True)[1]
+                if why:
+                    transaction.set_rollback(True)
+                    messages.error(request, f"{a.server.name}: {why}")
+                    return []
+            servers.append(a.server_id)
+            a.delete()
+        persons.forget_key(p)
+        return servers
+
+    def page(self, request, p, what, form=None):
+        title = {"edit": t("Upraviť osobu", "Edit person"), "mail": t("Zmeniť mail", "Change the mail"), "key": t("Vlastný kľúč", "Own key")}[what]
+        return render(request, TPL + "form.html", {"form": form or self.make(p, what), "title": f"{title}: {Person.objects.get(pk=p.pk)}", "back": p.get_absolute_url()})
+
+
+class PersonTextsView(AccountBase):
+    """Texts of the mails, contact of the administrator."""
+
+    def get(self, request):
+        return self.page(request, PersonTextsForm(instance=Settings.load()))
+
+    def post(self, request):
+        old = Settings.load()
+        form = PersonTextsForm(request.POST, instance=Settings.load())
+        if not form.is_valid():
+            return self.page(request, form)
+        new = form.save()
+        audit.log("person_texts", None, request, ", ".join(f for f in form.fields if getattr(old, f) != getattr(new, f)))
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect("plugins:netbox_linux_agent:persons")
+
+    def page(self, request, form):
+        return render(request, TPL + "form.html", {"form": form, "title": t("Maily osobám", "Mails for persons"), "back": reverse("plugins:netbox_linux_agent:persons")})
+
+
+class OwnerView(AccountBase):
+    """Whose is this key (?fp=) or account (?server=&user=). Nothing changes on the server."""
+
+    def what(self, request):
+        fp, server, user = (request.GET.get(x, "") for x in ("fp", "server", "user"))
+        if fp:
+            if fp not in {k["fp"] for k in accounts.all_keys()} and not KeyOwner.objects.filter(fp=fp).exists():
+                raise Http404
+            return KeyOwner, {"fp": fp}, fp, None, reverse("plugins:netbox_linux_agent:keys")
+        srv = get_object_or_404(Server, pk=server if server.isdigit() else 0, status="approved")
+        if user not in {u["name"] for u in srv.users}:
+            raise Http404
+        return AccountOwner, {"server": srv, "username": user}, f"{srv.name} / {user}", srv, reverse("plugins:netbox_linux_agent:server_tab", args=[srv.pk, "users"])
+
+    def get(self, request):
+        model, key, title, srv, back = self.what(request)
+        now = model.objects.filter(**key).select_related("person").first()
+        if now and model is KeyOwner:  # one key = one person: first the old one must be cancelled
+            return render(request, TPL + "key_owner.html", {"o": now, "title": title, "back": back})
+        first = {"person": request.GET.get("person") or (now.person_id if now else None), "service": bool(now and now.service)}
+        return self.page(request, OwnerForm(initial=first), title, back)
+
+    def post(self, request):
+        model, key, title, srv, back = self.what(request)
+        if model is KeyOwner:
+            return self.key(request, key["fp"], back)
+        form = OwnerForm(request.POST)
+        if not form.is_valid():
+            return self.page(request, form, title, back)
+        person, service = form.cleaned_data["person"], form.cleaned_data["service"]
+        if person:
+            model.objects.update_or_create(**key, defaults={"person": person, "service": service})
+        else:
+            model.objects.filter(**key).delete()
+        audit.log("owner", srv, request, f"{key['username']} -> {person.login if person else '—'}{' (' + t('služba', 'service') + ')' if person and service else ''}")
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect(back)
+
+    def key(self, request, fp, back):
+        """One key = one person. Another person only after the first one is cancelled."""
+        with transaction.atomic():
+            now = KeyOwner.objects.select_for_update().filter(fp=fp).select_related("person").first()
+            if "cancel" in request.POST and now:
+                if now.mailed:
+                    messages.error(request, t("Tento kľúč vytvoril NetBox pre túto osobu, nedá sa prideliť inému.", "NetBox made this key for this person, it cannot be given to another."))
+                    return redirect(back)
+                p = now.person
+                if p.own_key and p.fp == fp:
+                    Person.objects.filter(pk=p.pk).update(pub_key="", own_key=False)
+                now.delete()
+                audit.log("owner", None, request, f"{fp}: {p.login} -> —")
+                messages.success(request, t("Priradenie je zrušené, kľúč nepatrí nikomu.", "The key belongs to nobody now."))
+                return redirect(back)
+            if now:
+                messages.error(request, t(f"Tento kľúč už patrí: {now.person}.", f"This key already belongs to: {now.person}."))
+                return redirect(back)
+            form = OwnerForm(request.POST)
+            if form.is_valid() and not form.cleaned_data["person"]:
+                form.add_error("person", t("Vyber, komu kľúč patrí.", "Choose whose key it is."))
+            if not form.is_valid():
+                return self.page(request, form, fp, back)
+            person, service = form.cleaned_data["person"], form.cleaned_data["service"]
+            KeyOwner.objects.create(fp=fp, person=person, service=service)
+        audit.log("owner", None, request, f"{fp} -> {person.login}{' (' + t('služba', 'service') + ')' if service else ''}")
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect(back)
+
+    def page(self, request, form, title, back):
+        return render(request, TPL + "form.html", {"form": form, "title": t("Komu patrí", "Whose it is") + ": " + title, "back": back, "choose_person": True})
+
+
+class CompaniesView(AccountBase):
+    """Companies = contact groups; a new one is chosen from the groups of NetBox."""
+
+    def groups(self, request):
+        from tenancy.models import ContactGroup
+
+        return ContactGroup.objects.restrict(request.user, "view").exclude(pk__in=Company.objects.exclude(group=None).values("group"))
+
+    def get(self, request):
+        rows = list(Company.objects.select_related("group").prefetch_related("accounts__server"))
+        for c in rows:
+            c.n_people, c.last = companies.people(c).filter(ended=None).count(), companies.history(c).first()
+            c.servers = sorted({a.server.name for a in c.accounts.all()})
+        return render(request, TPL + "companies.html", {"rows": rows, "groups": self.groups(request)})
+
+    def post(self, request):
+        pk = request.POST.get("group", "")
+        group = get_object_or_404(self.groups(request), pk=pk if pk.isdecimal() else 0)
+        c = Company.objects.create(name=group.name, group=group)
+        audit.log("company_add", None, request, c.name)
+        return redirect(c.get_absolute_url())
+
+
+class CompanyView(AccountBase):
+    """People, programs and history of one company. Nothing is changed on the servers."""
+
+    def get(self, request, pk, dirs=None):
+        c = get_object_or_404(Company.objects.select_related("group"), pk=pk)
+        contacts = list(companies.contacts(c, request))
+        people = {}
+        for p in companies.people(c).prefetch_related("accounts__server"):
+            people.setdefault(p.contact_id, []).append(p)  # -la and -lu
+        last = companies.last_logins([p.pk for ps in people.values() for p in ps])
+        rows = [{"contact": x, "p": p, "last": last.get(p.pk) if p else None} for x in contacts for p in people.get(x.pk, [None])]
+        taken = set(CompanyAccount.objects.values_list("server_id", "username"))
+        choices = [(f"{s.pk}:{u['name']}", f"{s.name} · {u['name']}") for s in Server.objects.filter(status="approved") for u in s.users
+                   if u["uid"] and u["human"] and (s.pk, u["name"]) not in taken]
+        accounts_, care = list(c.accounts.select_related("server")), companies.caretakers(server__company_accounts__company=c)
+        for a in accounts_:
+            a.care = care.get((a.server_id, a.username))
+            a.dirs_text, a.critical = "\n".join(a.dirs), a.username in a.server.critical
+            a.old_agent = a.server.agent_version and version_of(a.server.agent_version) < (0, 8, 3)
+        return render(request, TPL + "company.html", {"c": c, "rows": rows, "choices": choices, "accounts": accounts_,
+                                                      "history": companies.history(c).select_related("server", "person")[:30]})
+
+    def post(self, request, pk):
+        c, do = get_object_or_404(Company, pk=pk), request.POST.get("do")
+        if do == "delete":
+            audit.log("company_delete", None, request, c.name)
+            c.delete()
+            return redirect("plugins:netbox_linux_agent:companies")
+        try:
+            if do == "add":
+                server, _, name = request.POST.get("account", "").partition(":")
+                srv = Server.objects.filter(pk=server if server.isdecimal() else 0, status="approved").first()
+                if srv is None or name not in {u["name"] for u in srv.users if u["uid"]}:
+                    raise ValueError(t("Vyber účet zo zoznamu.", "Choose an account from the list."))
+                dirs = companies.clean_dirs(request.POST.get("dirs", ""))
+                if not CompanyAccount.objects.get_or_create(server=srv, username=name, defaults={"company": c, "dirs": dirs})[1]:
+                    raise ValueError(t("Tento účet už patrí firme.", "This account already belongs to a company."))
+                audit.log("company_account", srv, request, f"{name} -> {c.name}")
+                set_critical(srv, name, True, request)  # it runs programs
+            else:
+                pk_ = request.POST.get("pk", "")
+                a = get_object_or_404(c.accounts.select_related("server"), pk=pk_ if pk_.isdecimal() else 0)
+                if do == "dirs":
+                    a.dirs = companies.clean_dirs(request.POST.get("dirs", ""))
+                    a.save(update_fields=["dirs"])
+                    audit.log("company_dirs", a.server, request, f"{a.username}: {', '.join(a.dirs) or '—'}")
+                elif do == "remove":
+                    audit.log("company_account", a.server, request, f"{a.username} -> —")
+                    a.delete()
+                else:
+                    raise Http404
+            messages.success(request, t("Uložené. Údaje prídu pri najbližších kontaktoch agenta.", "Saved. The data come with the next contacts of the agent."))
+        except ValueError as e:
+            messages.error(request, str(e))
+        return redirect(c.get_absolute_url())
+
+
+class BaseEquipmentView(PluginView):
+    """Basic equipment: one wish for all servers. First the agent looks and reports, then the administrator approves, on one server or on more."""
+    perm = "manage_server"
+
+    @staticmethod
+    def want(srv, params):
+        """The wish for this server: the common one, only with its own mirror when it has some."""
+        return {**params, "mirrors": {"debian": srv.mirror, "ubuntu": srv.mirror}} if srv.mirror else params
+
+    def get(self, request, form=None):
+        common, only = Settings.load().base_params, request.GET.get("server", "")
+        rows = []
+        for srv in Server.objects.filter(status="approved", enabled=True).order_by("testing", "name"):
+            if only.isdecimal() and str(srv.pk) != only:
+                continue
+            b = srv.base if srv.base.get("params") == self.want(srv, common) else {}
+            rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < (0, 8, 8),
+                         "todo": bool(b and (b["install"] or b["removes"] or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
+        return render(request, TPL + "base_equipment.html", {"form": form or BaseEquipmentForm(instance=Settings.load()), "rows": rows, "only": only, "mirrors": mirrors()})
+
+    def post(self, request):
+        do, back = request.POST.get("do"), request.get_full_path()
+        if do == "save":
+            form = BaseEquipmentForm(request.POST, instance=Settings.load())
+            if not form.is_valid():
+                return self.get(request, form)
+            st = form.save()
+            audit.log("base_settings", None, request, f"{st.base_debian or '—'} · {st.base_ubuntu or '—'} · {st.base_packages} · {st.base_time or '—'} · {st.base_minutes}")
+            messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo, najprv ich skontroluj.", "Saved. Nothing has changed on the servers yet, check them first."))
+            return redirect(back)
+        if do == "mirror":
+            srv = get_object_or_404(Server, pk=request.GET["server"] if request.GET.get("server", "").isdecimal() else 0)
+            try:
+                srv.mirror = mirror_url(request.POST.get("mirror", ""))
+            except ValidationError as e:
+                messages.error(request, e.messages[0])
+                return redirect(back)
+            srv.save(update_fields=["mirror"])
+            audit.log("base_settings", srv, request, srv.mirror or "—")
+            messages.success(request, t("Uložené. Teraz server skontroluj.", "Saved. Now check the server."))
+            return redirect(back)
+        if do not in ("check", "apply"):
+            raise Http404
+        common, n = Settings.load().base_params, 0
+        pks = [x for x in request.POST.getlist("pk") if x.isdecimal()]
+        for srv in Server.objects.filter(status="approved", pk__in=pks):
+            want = self.want(srv, common)
+            if version_of(srv.agent_version) < (0, 8, 8):
+                job, why = None, t("Najprv aktualizuj agenta.", "Update the agent first.")
+            elif do == "apply" and srv.base.get("params") != want:
+                job, why = None, t("Najprv server skontroluj.", "Check the server first.")
+            else:  # what may be removed comes from the check in the database, never from the form
+                job, why = queue(srv, "base_" + do, srv.base["removes"] if do == "apply" else [], request, want)
+            n += bool(job)
+            if job is None:
+                messages.error(request, f"{srv.name}: {why}")
+        if n:
+            messages.success(request, t(f"Úlohy zaradené: {n}. Výsledok sa tu ukáže, keď sa agenti ozvú (do minúty).", f"Jobs queued: {n}. The result is shown here when the agents report (in a minute)."))
+        elif not pks:
+            messages.error(request, t("Nie je vybraný žiadny server.", "No server is selected."))
+        return redirect(back)
+
+
+class SourcesView(AccountBase):
+    def get(self, request):
+        return render(request, TPL + "sources.html", {"rows": Source.objects.prefetch_related("places__server")})
+
+
+class SourceView(AccountBase):
+    """One other source of packages. Whoever owns it can install anything on the server, so it is added only with PIN + 2FA."""
+
+    def get(self, request, pk=None, form=None):
+        source = get_object_or_404(Source, pk=pk) if pk else None
+        places = {p.server_id: p for p in source.places.all()} if source else {}
+        rows = [{"server": s, "on": places.get(s.pk), "changed": s.pk in places and places[s.pk].params != source.params, "job": s.active_job,
+                 "old": version_of(s.agent_version) < (0, 8, 9)}
+                for s in Server.objects.filter(status="approved", enabled=True).order_by("testing", "name") if s.system.get("manager") == "apt"] if source else []
+        return render(request, TPL + "source.html", {"source": source, "form": form or SourceForm(instance=source), "rows": rows})
+
+    def post(self, request, pk=None):
+        source, do = get_object_or_404(Source, pk=pk) if pk else None, request.POST.get("do")
+        if do == "save":
+            form = SourceForm(request.POST, instance=source)
+            if not form.is_valid():
+                return self.get(request, pk, form)
+            source = form.save()
+            audit.log("source_saved", None, request, f"{source.name} · {source.url} · {source.fingerprint}")
+            messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo.", "Saved. Nothing has changed on the servers yet."))
+            return redirect(source.get_absolute_url())
+        if source is None or do not in ("set", "off", "delete"):
+            raise Http404
+        if do == "delete":
+            if source.places.exists() or Job.objects.filter(action__in=Job.SOURCE_ACTIONS, status__in=Job.ACTIVE, params__source=source.pk).exists():
+                messages.error(request, t("Najprv ho vypni na všetkých serveroch.", "Switch it off on all servers first."))
+                return redirect(source.get_absolute_url())
+            audit.log("source_deleted", None, request, source.name)
+            source.delete()
+            return redirect("plugins:netbox_linux_agent:sources")
+        servers = list(Server.objects.filter(status="approved", pk__in=[x for x in request.POST.getlist("pk") if x.isdecimal()]))
+        if not servers:
+            messages.error(request, t("Nie je vybraný žiadny server.", "No server is selected."))
+            return redirect(source.get_absolute_url())
+        if do == "set" and (why := accounts.confirm(request)):
+            audit.log("source_refused", None, request, source.name, ok=False)
+            messages.error(request, why)
+            return redirect(source.get_absolute_url())
+        n = 0
+        for srv in servers:
+            if version_of(srv.agent_version) < (0, 8, 9):
+                job, why = None, t("Najprv aktualizuj agenta.", "Update the agent first.")
+            else:
+                job, why = queue(srv, "source_" + do, [], request, source.params)
+            n += bool(job)
+            if job is None:
+                messages.error(request, f"{srv.name}: {why}")
+        if n:
+            messages.success(request, t(f"Úlohy zaradené: {n}. Výsledok sa tu ukáže, keď sa agenti ozvú (do minúty).", f"Jobs queued: {n}. The result is shown here when the agents report (in a minute)."))
+        return redirect(source.get_absolute_url())
+
+
+def note_text(note):
+    code, _, rest = note.partition(" ")
+    return {
+        "time_only_apt": t("čas cez ntpdate ide iba na Debiane a Ubuntu", "the time with ntpdate is only for Debian and Ubuntu"),
+        "mirror_arch": t("zrkadlo sa nemení, tento procesor má vlastný archív", "the mirror stays, this processor has its own archive"),
+        "mirror_none": t("server nemá vlastný archív distribúcie medzi zdrojmi, zrkadlo niet kde zmeniť", "the server has no archive of the distribution in its sources, there is no mirror to change"),
+        "boot_small": t(f"{rest} sa nenainštaluje, na /boot je menej ako 200 MB voľného miesta", f"{rest} is not installed, /boot has less than 200 MB free"),
+        "container": t("kontajner, čas má od hostiteľa", "a container, it has the time of its host"),
+        "no_ntpdate": t("ntpdate nie je v repozitári", "ntpdate is not in the repositories"),
+        "cron_exists": t(f"ntpdate už je v crone: {rest}, druhý sa nepridá", f"ntpdate is already in cron: {rest}, no second one is added"),
+        "gives_time": t("POZOR: tento server možno dáva čas iným (port 123)", "WARNING: this server may give the time to others (port 123)"),
+    }.get(code, note)
+
+
+class PackagesView(PluginView):
+    """Which servers have a package (and in which version)."""
+
+    def get(self, request):
+        q, upd = request.GET.get("q", "").strip(), request.GET.get("updates") == "1"
+        rows = Package.objects.none()
+        if q or upd:
+            rows = Package.objects.exclude(version="").select_related("server").order_by("name", "server__name", "pk")
+            rows = rows.filter(name__icontains=q) if q else rows
+            rows = rows.exclude(new_version="") if upd else rows
+        return render(request, TPL + "packages.html", {"q": q, "updates": upd, "page": page_of(request, rows)})
+
+
+class JobsView(PluginView):
+    perm = "view_job"
+
+    def get(self, request):
+        return render(request, TPL + "jobs.html", {"page": page_of(request, Job.seen_by(request.user).select_related("server", "user").defer("output"), 50)})
+
+
+class JobView(PluginView):
+    perm = "view_job"
+
+    def get(self, request, pk):
+        job = get_object_or_404(Job.seen_by(request.user).select_related("server", "user"), pk=pk)
+        return render(request, TPL + "job.html", {"job": job, "active": job.status in Job.ACTIVE})
+
+
+class JobCancelView(PluginView):
+    """A waiting job is cancelled. A job the agent already took can be only closed here (server gone for good)."""
+    perm = "add_job"
+
+    def post(self, request, pk):
+        job = get_object_or_404(Job.seen_by(request.user), pk=pk)
+        active = ("queued",) if job.server.online else Job.ACTIVE
+        if not Job.objects.filter(pk=pk, status__in=active).update(status="cancelled", finished=timezone.now()):
+            messages.error(request, t("Úlohu už prevzal agent, nedá sa zrušiť.", "The agent already took the job, it cannot be cancelled."))
+        else:
+            audit.log("cancel", job.server, request, f"#{pk} {job.action}")
+            if job.action == "root_password":
+                rootpw.finished(Job.objects.get(pk=pk), taken=job.status != "queued")
+        return redirect("plugins:netbox_linux_agent:job", pk=pk)
+
+
+class AgentFetchView(PluginView):
+    """Ask GitHub for a newer agent. The servers get it only after "Update the agent"."""
+    perm = "change_settings"
+    http_method_names = ["post"]
+
+    def post(self, request):
+        try:
+            version = fetch_latest()
+        except FetchError as e:
+            messages.error(request, str(e))
+        else:
+            if version:
+                audit.log("agent_fetch", None, request, version)
+                messages.success(request, t(f"Agent {version} je stiahnutý. Označ servery a klikni Aktualizovať agenta.",
+                                            f"Agent {version} is downloaded. Tick the servers and click Update the agent."))
+            else:
+                messages.info(request, t("Novšia verzia agenta nie je.", "There is no newer agent."))
+        return redirect("plugins:netbox_linux_agent:servers")
+
+
+@method_decorator([never_cache, sensitive_post_parameters("password"), sensitive_variables()], name="dispatch")
+class MailView(AccountBase):
+    """The mail server of the plugin, a test and who gets the notices."""
+
+    def get(self, request, form=None):
+        now = mailer.current()
+        return render(request, TPL + "mail.html", {"form": form or MailForm(instance=Settings.load()), "now": {k: v for k, v in now.items() if k != "secret"}, "problem": mailer.problem(),
+                                                   "pin": bool(mailer.pin_mail()), "to": request.POST.get("to", request.user.email)})
+
+    def post(self, request):
+        do, st = request.POST.get("do"), Settings.load()
+        if do == "save":
+            form = MailForm(request.POST, instance=st)
+            if not form.is_valid():
+                return self.get(request, form)
+            form.save()
+            audit.log("mail", None, request, ", ".join(x if x in ("password", "mail_admins") else f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
+            messages.success(request, t("Uložené.", "Saved."))
+        elif do == "take":
+            if why := mailer.take_over(st):
+                messages.error(request, why)
+            else:
+                audit.log("mail", None, request, "UserPIN")
+                messages.success(request, t("Prevzaté z UserPIN.", "Taken from UserPIN."))
+        elif do == "test":
+            to = request.POST.get("to", "").strip()
+            try:
+                validate_email(to)
+                mailer.send(to, t("Linux Agent: skúšobný mail", "Linux Agent: a test mail"), t("Mail z Linux Agenta funguje.\n", "The mail of Linux Agent works.\n"))
+                messages.success(request, t(f"Skúšobný mail odišiel na {to}.", f"The test mail was sent to {to}."))
+            except ValidationError:
+                messages.error(request, t("Zadaj správnu mailovú adresu.", "Enter a right mail address."))
+            except mailer.MailError as e:
+                messages.error(request, str(e))
+        else:
+            raise Http404
+        return redirect("plugins:netbox_linux_agent:mail")
+
+
+class SettingsView(PluginView):
+    perm = "change_settings"
+
+    def get(self, request):
+        return self.page(request, SettingsForm(instance=Settings.load(), user=request.user, initial=request.session.pop("linux_agent_settings", None)))
+
+    def post(self, request):
+        form = SettingsForm(request.POST, instance=Settings.load(), user=request.user)
+        if not form.is_valid():
+            return self.page(request, form)
+        switches = {"pin_integration", "accounts_enabled"} & set(form.changed_data)
+        if switches:  # on and off: both need the PIN
+            if answer := accounts.gate(request):
+                request.session["linux_agent_settings"] = {k: form.cleaned_data[k] for k in form.changed_data}
+                messages.info(request, t("Po potvrdení PIN klikni ešte raz na Uložiť.", "After confirming the PIN click Save once more."))
+                return answer
+            if form.cleaned_data["pin_integration"] and not accounts.would_see(request.user):
+                form.add_error("pin_integration", t("V NetBox_UserPIN nemáš prístup k oblasti Linux Agent, vymkol by si sa. Najprv si ho tam nechaj prideliť.",
+                                                    "You have no access to the area Linux Agent in NetBox_UserPIN, you would lock yourself out. Get the access there first."))
+                return self.page(request, form)
+        form.save()
+        if form.changed_data:
+            audit.log("settings", None, request, ", ".join(f"{x}: {form.cleaned_data[x]}" for x in form.changed_data))
+        if switches:
+            accounts.area_changed()
+            if form.cleaned_data["accounts_enabled"] and "accounts_enabled" in switches:
+                return redirect("plugins:netbox_linux_agent:account_switch")
+        messages.success(request, t("Uložené.", "Saved."))
+        return redirect("plugins:netbox_linux_agent:settings")
+
+    def page(self, request, form):
+        return render(request, TPL + "form.html", {"form": form, "title": t("Nastavenia", "Settings"),
+                                                   "back": reverse("plugins:netbox_linux_agent:servers")})
