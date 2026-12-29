@@ -1223,8 +1223,8 @@ class PersonView(AccountBase):
                 if srv.isdecimal():  # back to where the button was
                     return redirect("plugins:netbox_linux_agent:access", pk=int(srv))
             else:
-                messages.success(request, t("Konto je resetované, dva nové maily sú odoslané: prvá polovica PIN-u a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu PIN-u.",
-                                            "The account is reset, two new mails were sent: the first half of the PIN and the key. Within a minute it waits for the call, then check the first half of the PIN here."))
+                messages.success(request, t("Konto je resetované, odišli tri maily: čo zmazať, prvá polovica PIN-u a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu PIN-u.",
+                                            "The account is reset, three mails were sent: what to delete, the first half of the PIN and the key. Within a minute it waits for the call, then check the first half of the PIN here."))
             return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + "#la-top")
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
@@ -1273,8 +1273,8 @@ class PersonView(AccountBase):
         return redirect(p.get_absolute_url() + "#la-top")  # without it the browser keeps #la-call and stays below the result
 
     def restart(self, request, p):
-        """As if the account was new, but it and its files stay (owner, 0.9.20): the old code ends, a new PIN and key go out, the old key is
-        removed. All or nothing. Returns why not."""
+        """As if the account was new, but it and its files stay (owner, 0.9.20): the old code ends, a new PIN and key go out, all keys
+        that were on the account are removed, the mail must be verified again. All or nothing. Returns why not."""
         where = logins.restartable(p)
         if not where:
             return t("Tento účet sa resetovať nedá.", "This account cannot be reset.")
@@ -1282,19 +1282,21 @@ class PersonView(AccountBase):
             return t("Na serveri sa s týmto účtom ešte pracuje, skús to o chvíľu.", "The server is still working with this account, try it in a while.")
         if why := mailer.problem():
             return why
-        old, why = p.fp, ""
+        why = ""
         try:
             with transaction.atomic():
                 for a in where:  # first the old code: from now on the old key opens nothing
                     if why := queue(a.server, "login_reset", [], request, {"user": a.username}, line=True)[1]:
                         raise ValueError(f"{a.server.name}: {why}")
                 p = Person.objects.select_for_update().get(pk=p.pk)
+                p.verified = None  # the call verifies it again, as with a new account; send_pin saves it
+                persons.send_reset(p, sorted({a.server.cover for a in where if a.server.cover}))
                 persons.send_pin(p)
                 persons.send_key(p)
                 for a in where:
                     why = queue(a.server, "login_on", [], request, {"user": a.username, **logins.params(a.server, p)}, line=True)[1]
-                    if not why and any(k.get("fp") == old for u in a.server.users if u["name"] == a.username for k in u.get("keys") or []):
-                        why = queue(a.server, "key_remove", [], request, {"user": a.username, "fp": old}, line=True)[1]
+                    for fp in dict.fromkeys(k["fp"] for u in a.server.users if u["name"] == a.username for k in u.get("keys") or []):  # every old key, also a paused one
+                        why = why or queue(a.server, "key_remove", [], request, {"user": a.username, "fp": fp}, line=True)[1]
                     if why:
                         raise ValueError(f"{a.server.name}: {why}")
                 audit.log("person_pin", None, request, p.login)

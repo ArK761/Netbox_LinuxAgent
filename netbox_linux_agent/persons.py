@@ -178,6 +178,55 @@ Administrator: {kontakt}
 """)
 
 
+def reset_text(login, covers):
+    """The mail of "Reset konta" (owner, 0.9.22). It goes before the new key: the new file has the same name, so the old one must be deleted first."""
+    lines = ", ".join(covers)
+    sk_phone = f"- v mobile, v aplikácii na kódy, starý riadok {lines} ({login})\n" if covers else f"- v mobile, v aplikácii na kódy, starý riadok k účtu {login}\n"
+    en_phone = f"- in the phone, in the app for the codes, the old line {lines} ({login})\n" if covers else f"- in the phone, in the app for the codes, the old line of the account {login}\n"
+    return t(f"""Dobrý deň, {{meno}},
+
+správca resetoval váš účet {login}. Staré údaje UŽ NEPLATIA: starý PIN, starý kľúč ani starý kód z mobilu. Začínate ako s novým účtom. Vaše súbory na serveri ostali.
+
+NAJPRV ZMAŽTE STARÉ (skôr, než si uložíte nový kľúč, má totiž rovnaké meno súboru)
+- starý súbor {login}.ppk (Windows: PuTTY, WinSCP), ak ho máte aj v programe Pageant, odoberte ho aj tam
+- starý súbor {key_file(login)}, na Linuxe a Macu týmto príkazom:
+
+rm -f ~/.ssh/{key_file(login)}
+
+{sk_phone}- staré maily s PIN-om a kľúčom, aj z koša
+
+POTOM
+1. Príde vám mail s prvou polovicou nového PIN-u a mail s novým kľúčom.
+2. Počkajte na telefonát správcu, povie vám druhú polovicu.
+3. Prihláste sa a naskenujte nový QR kód do mobilu.
+
+Ak o resete neviete, ihneď volajte správcu: {{kontakt}}
+""", f"""Hello {{meno}},
+
+the administrator has reset your account {login}. The old data ARE NOT VALID ANY MORE: the old PIN, the old key and the old code from the phone. You start as with a new account. Your files on the server stayed.
+
+DELETE THE OLD THINGS FIRST (before you save the new key, its file has the same name)
+- the old file {login}.ppk (Windows: PuTTY, WinSCP), if you have it in Pageant too, remove it there as well
+- the old file {key_file(login)}, on Linux and Mac with this command:
+
+rm -f ~/.ssh/{key_file(login)}
+
+{en_phone}- the old mails with the PIN and the key, also from the trash
+
+THEN
+1. You get a mail with the first half of the new PIN and a mail with the new key.
+2. Wait for the call of the administrator, who tells you the second half.
+3. Log in and scan the new QR code with the phone.
+
+If you do not know about the reset, call the administrator at once: {{kontakt}}
+""")
+
+
+def send_reset(person, covers):
+    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: reset, staré údaje neplatia", f"Access to a server, account {person.login}: reset, the old data are not valid"),
+                fill(reset_text(person.login, covers), person))
+
+
 def key_file(login):
     return f"id_ed25519_{login}"
 

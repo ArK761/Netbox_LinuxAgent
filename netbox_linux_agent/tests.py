@@ -1942,8 +1942,9 @@ class Persons(Base):
         persons.send_pin(p)
         p.refresh_from_db()
         old = p.fp
-        user = {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [{"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False, "fp": old}], "code": {"state": "ready", "since": 5}}
-        Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, users=[user])
+        user = {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [{"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False, "fp": old}, {"type": "ssh-ed25519", "bits": 256, "comment": "y", "paused": True, "fp": "SHA256:older"}], "code": {"state": "ready", "since": 5}}
+        Person.objects.filter(pk=p.pk).update(verified=timezone.now())
+        Server.objects.update(cover="JAVOR", testing=True, agent_version=__version__, allow_accounts=True, users=[user])
         page = p.get_absolute_url()
         self.assertNotContains(self.client.get(page), 'value="restart"')  # not her account
         AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
@@ -1964,12 +1965,17 @@ class Persons(Base):
         self.do(p, "restart")
         p.refresh_from_db()
         self.assertNotEqual(p.fp, old)
-        self.assertEqual(([m[0] for m in self.sent], p.pin_told), ([p.email] * 2, None))
+        self.assertEqual(([m[0] for m in self.sent], p.pin_told, p.verified), ([p.email] * 3, None, None))
+        first = self.sent[0][1] + self.sent[0][2]
+        for word in ("NOT VALID ANY MORE", "JAVOR", f"rm -f ~/.ssh/id_ed25519_{p.login}\n", f"{p.login}.ppk"):
+            self.assertIn(word, first)
+        self.assertNotIn(self.srv.name, first)
+        self.assertNotIn("{", first)
         jobs = list(Job.objects.order_by("pk").values_list("action", "params"))
-        self.assertEqual([x for x, _ in jobs], ["login_reset", "login_on", "key_remove"])
-        self.assertEqual((jobs[1][1]["key"], jobs[2][1]["fp"]), (p.key_line, old))
+        self.assertEqual([x for x, _ in jobs], ["login_reset", "login_on", "key_remove", "key_remove"])
+        self.assertEqual((jobs[1][1]["key"], jobs[2][1]["fp"], jobs[3][1]["fp"]), (p.key_line, old, "SHA256:older"))
         self.do(p, "restart")  # still working: nothing for the second time
-        self.assertEqual((len(self.sent), Job.objects.count()), (2, 3))
+        self.assertEqual((len(self.sent), Job.objects.count()), (3, 4))
 
     def test_cover_name(self):
         for word, why in (("WEB", "give away"), ("ja vor", "One word"), ("DĂB", "One word")):
