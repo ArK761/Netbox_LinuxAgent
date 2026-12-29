@@ -127,9 +127,13 @@ ssh -l {login} IP
 
 Pri prvom prihlásení vám server ukáže QR kód. Naskenujete ho v mobile, server vás odpojí a prihlásite sa ešte raz, už aj s kódom z mobilu. Prvýkrát to musí byť cez PuTTY alebo ssh, nie cez WinSCP.
 
-Po prvom prihlásení je na vás, či PIN na súbore necháte. Zmeníte alebo odstránite ho takto:
-- PuTTYgen: Load, zadať PIN, zmeniť alebo vymazať Key passphrase, Save private key
-- Linux a Mac: ssh-keygen -p -f súbor
+KEĎ UŽ PIN NECHCETE ZADÁVAŤ
+Po prvom prihlásení ho môžete zo súboru odstrániť, potom stačí kľúč a kód z mobilu:
+- Linux a Mac: spustite tento príkaz, zadajte PIN a potom dvakrát iba Enter:
+
+ssh-keygen -p -f ~/.ssh/id_ed25519_{login}
+
+- Windows: PuTTYgen, Load, zadať PIN, vymazať obe políčka Key passphrase, Save private key
 
 Kľúč nikomu nedávajte. Keď ho stratíte, ihneď volajte správcu. Po uložení súboru tento mail zmažte aj z koša.
 
@@ -160,9 +164,13 @@ WHAT TO TYPE WHERE
 
 At the first login the server shows you a QR code. Scan it with the phone, the server disconnects you and you log in once more, now also with a code from the phone. The first time it must be PuTTY or ssh, not WinSCP.
 
-After the first login it is up to you whether you keep the PIN on the file. To change or remove it:
-- PuTTYgen: Load, enter the PIN, change or clear Key passphrase, Save private key
-- Linux and Mac: ssh-keygen -p -f file
+WHEN YOU DO NOT WANT TO TYPE THE PIN ANY MORE
+After the first login you can remove it from the file, then the key and the code from the phone are enough:
+- Linux and Mac: run this command, enter the PIN and then only press Enter twice:
+
+ssh-keygen -p -f ~/.ssh/id_ed25519_{login}
+
+- Windows: PuTTYgen, Load, enter the PIN, clear both fields Key passphrase, Save private key
 
 Do not give the key to anybody. If you lose it, call the administrator at once. After saving the file delete this mail, also from the trash.
 

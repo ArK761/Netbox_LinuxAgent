@@ -102,7 +102,13 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
 - Uzavretý root, zatvorenie roota cez SSH, odobratie jeho kľúča
-- ZABLOKOVAŤ PRIHLÁSENIE, platnosť, prístup na čas, prenos účtu
+- **platnosť, ešte nie je hotová** (stráži ju sám server, aj keď NetBox nejde; pri účte vidno oba dátumy; nič sa nemaže):
+  - koniec PRIHLÁSENIA: nedá sa prihlásiť, služby a cron bežia ďalej
+  - koniec ÚČTU: zablokuje sa celý aj s cronom
+  - platnosť KĽÚČA do dátumu; kľúč nepoužitý 7 dní od telefonátu sa pozastaví
+  - mail osobe aj správcovi 14, 7 a 1 deň vopred a v deň konca, v NetBoxe tlačidlo PREDĹŽIŤ
+- prístup na čas pre dodávateľa: dnes, zajtra, od – do, alebo pravidelne v pracovných dňoch a hodinách. Pracovné dni, hodiny a sviatky podľa krajiny už vie UserPIN (`netbox_user_pin/work.py`: `is_workday`, `holiday_name`), nerobiť druhý kalendár. Čas stráži server sám (`login_gate` v agentovi)
+- ZABLOKOVAŤ PRIHLÁSENIE, prenos účtu
 - maily s heslom a oznámenia, jump server
 
 ## Pred vydaním

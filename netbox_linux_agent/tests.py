@@ -1376,7 +1376,7 @@ class Persons(Base):
         make()
         p.refresh_from_db()
         self.assertEqual([[n for n, _ in (m[3] if len(m) > 3 else [])] for m in self.sent], [[], ["jozko-la.ppk", "id_ed25519_jozko-la"]])  # the PIN, then the key in both forms
-        for part in ("chmod 600 ~/.ssh/id_ed25519_jozko-la\n", "Match user jozko-la", "\nssh -l jozko-la IP\n"):  # all to copy, nothing to fill in but the address
+        for part in ("chmod 600 ~/.ssh/id_ed25519_jozko-la\n", "Match user jozko-la", "\nssh -l jozko-la IP\n", "\nssh-keygen -p -f ~/.ssh/id_ed25519_jozko-la\n"):  # all to copy, nothing to fill in but the address
             self.assertIn(part, self.sent[1][2])
         self.assertNotIn("{", self.sent[1][2])
         job = self.agent("checkin/", {"version": __version__, "allow_accounts": True})["job"]
