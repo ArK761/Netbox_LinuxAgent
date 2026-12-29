@@ -5,7 +5,7 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
-__version__ = "0.9.14"
+__version__ = "0.9.15"
 
 
 def git_ref():

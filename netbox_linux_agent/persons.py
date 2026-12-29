@@ -105,10 +105,21 @@ def key_text():
 
 v prílohe je váš kľúč na prihlásenie: {subor}. Je to ten istý kľúč v dvoch tvaroch, .ppk je pre PuTTY a WinSCP, druhý pre Linux, Mac a ostatné programy. Je zamknutý vaším PIN-om. PIN v tomto maile nie je: prvú polovicu ste dostali mailom, druhú vám povie správca.
 
-1. Uložte si súbor do svojho počítača.
-2. PuTTY (verzia 0.75 alebo novšia): Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
-   Linux a Mac: súbor dajte do priečinka ~/.ssh a spustite chmod 600 na tento súbor.
-3. Počkajte na telefonát správcu, bez druhej polovice PIN-u sa súbor neotvorí.
+Najprv počkajte na telefonát správcu, bez druhej polovice PIN-u sa súbor neotvorí.
+
+WINDOWS (PuTTY 0.75 alebo novšia, WinSCP)
+1. Uložte si súbor .ppk do svojho počítača.
+2. PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
+
+LINUX A MAC
+1. Súbor bez .ppk uložte do priečinka ~/.ssh, meno mu nemeňte.
+2. Raz spustite tieto príkazy, stačí ich skopírovať:
+
+{prikaz}
+
+3. Odvtedy sa prihlasujete iba takto (IP je adresa servera, povie vám ju správca):
+
+ssh -l {login} IP
 
 Pri prvom prihlásení vám server ukáže QR kód. Naskenujete ho v mobile a prihlásite sa znova, už s kódom z mobilu. Prvýkrát to musí byť cez PuTTY alebo ssh, nie cez WinSCP.
 
@@ -123,10 +134,21 @@ Správca: {kontakt}
 
 your login key is attached: {subor}. It is the same key in two forms, .ppk for PuTTY and WinSCP, the other one for Linux, Mac and other programs. It is locked with your PIN. The PIN is not in this mail: you got the first half by mail, the administrator tells you the second one.
 
-1. Save the file to your computer.
-2. PuTTY (version 0.75 or newer): Connection > SSH > Auth > Credentials, choose the file at "Private key file".
-   Linux and Mac: put the file into ~/.ssh and run chmod 600 on it.
-3. Wait for the call of the administrator, the file does not open without the second half of the PIN.
+First wait for the call of the administrator, the file does not open without the second half of the PIN.
+
+WINDOWS (PuTTY 0.75 or newer, WinSCP)
+1. Save the .ppk file to your computer.
+2. PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
+
+LINUX AND MAC
+1. Save the file without .ppk into the folder ~/.ssh, do not rename it.
+2. Run these commands once, just copy them:
+
+{prikaz}
+
+3. From then on you log in only like this (IP is the address of the server, the administrator tells you):
+
+ssh -l {login} IP
 
 At the first login the server shows you a QR code. Scan it with the phone and log in again, now with a code from the phone. The first time it must be PuTTY or ssh, not WinSCP.
 
@@ -140,10 +162,22 @@ Administrator: {kontakt}
 """)
 
 
+def key_file(login):
+    return f"id_ed25519_{login}"
+
+
+def setup_commands(login):
+    """What the person runs once on Linux / Mac: ssh then finds the key by the login, "ssh -l login IP" is enough. Only ~/.ssh/config of the person, twice does no harm."""
+    return (f"chmod 600 ~/.ssh/{key_file(login)}\n"
+            f"grep -qsxF 'Match user {login}' ~/.ssh/config || printf '\\nMatch user {login}\\n    IdentityFile ~/.ssh/{key_file(login)}\\n' >> ~/.ssh/config\n"
+            "chmod 600 ~/.ssh/config")
+
+
 @sensitive_variables("pin", "values")
 def fill(text, person, pin="", file=""):
-    values = {"meno": person.name, "pin": pin, "subor": file, "kontakt": Settings.load().admin_contact or "—"}
-    return re.sub(r"\{(meno|pin|subor|kontakt)\}", lambda m: values[m[1]], text)
+    values = {"meno": person.name, "pin": pin, "subor": file, "kontakt": Settings.load().admin_contact or "—",
+              "login": person.login, "prikaz": setup_commands(person.login)}
+    return re.sub(r"\{(meno|pin|subor|kontakt|login|prikaz)\}", lambda m: values[m[1]], text)
 
 
 def shared_mailbox(email):
@@ -216,8 +250,11 @@ def send_key(person):
 
     if not person.can_send_key:
         raise MailError(t("Kľúč už nie je k dispozícii, pošli nový PIN.", "The key is not available any more, send a new PIN."))
-    files = [(name, crypto.decrypt(secret, AAD)) for name, secret in ((f"{person.login}.ppk", person.file_ppk), (f"id_ed25519_{person.login}", person.file_openssh)) if secret]
-    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: váš kľúč", f"Access to a server, account {person.login}: your key"), fill(Settings.load().key_text or key_text(), person, file=", ".join(name for name, _ in files)), files)
+    files = [(name, crypto.decrypt(secret, AAD)) for name, secret in ((f"{person.login}.ppk", person.file_ppk), (key_file(person.login), person.file_openssh)) if secret]
+    text = Settings.load().key_text or key_text()
+    if "{prikaz}" not in text:  # an own text from before 0.9.15
+        text = text.rstrip() + t("\n\nLinux a Mac, spustite raz:\n\n{prikaz}\n\nPotom stačí: ssh -l {login} IP\n", "\n\nLinux and Mac, run once:\n\n{prikaz}\n\nThen this is enough: ssh -l {login} IP\n")
+    mailer.send(person.email, t(f"Prístup na server, účet {person.login}: váš kľúč", f"Access to a server, account {person.login}: your key"), fill(text, person, file=", ".join(name for name, _ in files)), files)
     person.key_sent = timezone.now()
     person.save(update_fields=["key_sent"])
 

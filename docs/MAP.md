@@ -34,7 +34,7 @@ Vpravo hore na každej stránke je verzia a pod ňou riadok do `local_requiremen
 | `views.py` | všetky stránky a `queue()` | skoro všetko | `urls.py`, `navigation.py`, šablóna |
 | `api/` + `services.py` | čo pošle agent → databáza (nič sa mu neverí) | models, restored, events, logins | agent `inventory`, `clean_inventory` |
 | `access.py` | záložka Prístup: aké účty (-la, -lu) sa dajú vytvoriť | persons, logins, accounts | `AccessView`, `server_access.html` |
-| `persons.py` | človek, PIN, kľúč, login z mailu, zakázané mená | keyfiles, mailer, UserPIN | `forms.PersonForm`, `Person.key_name` |
+| `persons.py` | človek, PIN, kľúč, texty mailov a príkazy pre Linux (`setup_commands`), login z mailu, zakázané mená | keyfiles, mailer, UserPIN | `forms.PersonForm`, `Person.key_name` |
 | `logins.py` | kód z mobilu (2FA), krycie meno servera | audit, mailer | agent `login_*` |
 | `accounts.py` | brána (správca + PIN + 2FA), `confirm()`, sila kľúčov | UserPIN | každá stránka s účtami |
 | `backups.py` | zmazanie účtu, zálohy, maily o tom, prešifrovanie | UserPIN crypto, persons | agent `user_delete`, `backup_*` |
