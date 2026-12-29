@@ -1936,6 +1936,34 @@ class Persons(Base):
         got = job()
         self.assertEqual((got["action"], got["params"]["key"]), ("login_on", new))
 
+    def test_start_again(self):
+        """New PIN, key and code, the account stays; all or nothing."""
+        p = self.person()
+        persons.send_pin(p)
+        p.refresh_from_db()
+        old = p.fp
+        user = {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [{"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False, "fp": old}], "code": {"state": "ready", "since": 5}}
+        Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, users=[user])
+        page = p.get_absolute_url()
+        self.assertNotContains(self.client.get(page), 'value="restart"')  # not her account
+        AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        self.assertContains(self.client.get(page), 'value="restart"')
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "#la-restart")
+        self.sent.clear()
+        Server.objects.update(enabled=False)
+        self.do(p, "restart")
+        self.assertEqual((self.sent, Job.objects.count(), Person.objects.get(pk=p.pk).fp), ([], 0, old))
+        Server.objects.update(enabled=True)
+        self.do(p, "restart")
+        p.refresh_from_db()
+        self.assertNotEqual(p.fp, old)
+        self.assertEqual(([m[0] for m in self.sent], p.pin_told), ([p.email] * 2, None))
+        jobs = list(Job.objects.order_by("pk").values_list("action", "params"))
+        self.assertEqual([x for x, _ in jobs], ["login_reset", "login_on", "key_remove"])
+        self.assertEqual((jobs[1][1]["key"], jobs[2][1]["fp"]), (p.key_line, old))
+        self.do(p, "restart")  # still working: nothing for the second time
+        self.assertEqual((len(self.sent), Job.objects.count()), (2, 3))
+
     def test_cover_name(self):
         for word, why in (("WEB", "give away"), ("ja vor", "One word"), ("DĂB", "One word")):
             with self.assertRaisesMessage(ValueError, why):

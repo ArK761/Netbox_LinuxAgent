@@ -86,6 +86,10 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
 
+## Začať odznova
+
+Stránka človeka → `PersonView.restart`: `login_reset` (starý kód končí) → `send_pin` + `send_key` (nový PIN a kľúč, dva maily) → `login_on` s novým kľúčom → `key_remove` starého. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Reset 2FA mení iba kód, „Nový PIN a kľúč“ iba PIN a kľúč.
+
 ## Zmazanie účtu
 
 **Nepoužitý účet** (`backups.fresh`: stav kódu `setup` alebo `open`, nikto nedokončil prvé prihlásenie, agent ≥ 0.9.16) → iba PIN + 2FA → `user_delete` s `fresh`, **bez zálohy**. Agent si to overí sám (`only_new`: iba súbory z `/etc/skel` a kľúč, žiadna pošta, cron ani súbory inde), inak nezmaže nič a hodinu sa ponúka iba cesta so zálohou. **Používaný účet**, vždy so zálohou:

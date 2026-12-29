@@ -1173,7 +1173,7 @@ def tell(request, what, extra=()):
 @method_decorator([never_cache, sensitive_post_parameters("half")], name="dispatch")
 class PersonView(AccountBase):
     """Everything about one person; the actions are fixed buttons."""
-    ACTIONS = ("send_pin", "new_pin", "send_key", "call", "end", "reopen")
+    ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "call", "end", "reopen")
     CALL = "linux_agent_call"  # the first half matched: the second one is shown for a while
 
     @staticmethod
@@ -1200,7 +1200,7 @@ class PersonView(AccountBase):
         keys = {k["fp"]: k for k in accounts.all_keys()}
         taken = {(o.server_id, o.username) for o in AccountOwner.objects.filter(username=p.login)}
         return render(request, TPL + "person.html", {
-            "p": p, "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
+            "p": p, "again": [] if p.ended or p.own_key else [a.server.name for a, code in logins.places(p) if code and not a.service and a.username == p.login], "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
             "same": [x for x in same if (x[0].pk, x[1]) not in taken], "keys": [(o, keys.get(o.fp)) for o in p.keys.order_by("pk")], "places": persons.key_places(p), "others": persons.other_keys(p),
             "contact": Settings.load().admin_contact})
 
@@ -1212,6 +1212,13 @@ class PersonView(AccountBase):
         if do == "call" and self.making(get_object_or_404(Person, pk=pk)):  # the PIN would miss the server
             messages.warning(request, t("Účet sa na serveri ešte pripravuje. Počkaj, kým pri ňom bude „čaká na telefonát“, a potom over prvú polovicu.",
                                         "The account is still being prepared on the server. Wait until it says “waits for the call” and then check the first half."))
+            return redirect("plugins:netbox_linux_agent:person", pk=pk)
+        if do == "restart":
+            if why := self.restart(request, get_object_or_404(Person, pk=pk, ended=None)):
+                messages.error(request, why)
+            else:
+                messages.success(request, t("Začína sa odznova, dva nové maily sú odoslané. Keď bude pri účte „čaká na telefonát“, over prvú polovicu PIN-u.",
+                                            "Starting again, two new mails were sent. When the account says “waits for the call”, check the first half of the PIN."))
             return redirect("plugins:netbox_linux_agent:person", pk=pk)
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
@@ -1258,6 +1265,37 @@ class PersonView(AccountBase):
         elif do == "reopen":
             tell(request, t(f"Osoba je znova otvorená: {p}", f"Person opened again: {p}"))
         return redirect(p.get_absolute_url() + "#la-top")  # without it the browser keeps #la-call and stays below the result
+
+    def restart(self, request, p):
+        """As if the account was new, but it and its files stay (owner, 0.9.20): the old code ends, a new PIN and key go out, the old key is
+        removed. All or nothing. Returns why not."""
+        where = [a for a, code in logins.places(p) if code and not a.service and a.username == p.login]
+        if p.own_key or not where:
+            return t("Nie je čo začať odznova.", "There is nothing to start again.")
+        if self.making(p):
+            return t("Na serveri sa s týmto účtom ešte pracuje, skús to o chvíľu.", "The server is still working with this account, try it in a while.")
+        if why := mailer.problem():
+            return why
+        old, why = p.fp, ""
+        try:
+            with transaction.atomic():
+                for a in where:  # first the old code: from now on the old key opens nothing
+                    if why := queue(a.server, "login_reset", [], request, {"user": a.username}, line=True)[1]:
+                        raise ValueError(f"{a.server.name}: {why}")
+                p = Person.objects.select_for_update().get(pk=p.pk)
+                persons.send_pin(p)
+                persons.send_key(p)
+                for a in where:
+                    why = queue(a.server, "login_on", [], request, {"user": a.username, **logins.params(a.server, p)}, line=True)[1]
+                    if not why and any(k.get("fp") == old for u in a.server.users if u["name"] == a.username for k in u.get("keys") or []):
+                        why = queue(a.server, "key_remove", [], request, {"user": a.username, "fp": old}, line=True)[1]
+                    if why:
+                        raise ValueError(f"{a.server.name}: {why}")
+                audit.log("person_pin", None, request, p.login)
+                audit.log("person_key", None, request, f"{p.login} {p.fp}")
+        except (ValueError, mailer.MailError) as e:
+            return str(e)
+        return ""
 
     @staticmethod
     def new_key(request, p):
