@@ -174,9 +174,9 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - majiteľ chce červený rámček a zelené písmo; pred prihlásením ssh farby nepustí (overené), preto zdôraznenie iba textom a rámčekom
   - SSHGuard sa **nedáva** (rozhodol majiteľ): blokuje celú adresu aj s kolegami za ňou. Hláška blokovanie adresy nespomína
   - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
-- **ÚLOHA: inštalačka a plná verzia agenta** (majiteľ, pri bode 3). Inštalačný príkaz dá na server iba inštalačku: ohlási meno servera a systém a čaká na token, nič iné nerobí ani nečíta. Správca potvrdí s PIN-om → token → až potom sa z NetBoxu stiahne plná verzia, overí sa jej odtlačok a inštalačku nahradí
-- **ÚLOHA: agent stráži sám seba** (majiteľ, úvaha pri bode 3, spôsob čaká na súhlas)
-  - bežiaca plná verzia sleduje svoj súbor; keď ho zmení niekto iný ako aktualizácia, vráti správny, odpojí toho, kto má v tej chvíli na serveri otvorený root, a ohlási to do NetBoxu (audit, výstraha pri serveri, mail vybraným)
+- **ÚLOHA: inštalačka a plná verzia agenta** (majiteľ, pri bode 3). Inštalačný príkaz dá na server iba inštalačku (bash): ohlási meno servera a systém a čaká na token, nič iné nerobí ani nečíta. Správca potvrdí s PIN-om → token → až potom sa z NetBoxu stiahne plná verzia, overí sa jej odtlačok a inštalačku nahradí
+- **ÚLOHA: agent stráži sám seba** (majiteľ, pri bode 3)
+  - bežiaca plná verzia sleduje svoj súbor; keď ho zmení niekto iný ako aktualizácia, vráti správny a ohlási to do NetBoxu (audit aj s tým, kto bol prihlásený, výstraha pri serveri, mail vybraným). **Nikoho neodpája** (rozhodol majiteľ)
   - NetBox pozná správny odtlačok a porovná ho pri každom kontakte
   - aktualizácia z NetBoxu ani nový inštalačný príkaz nesmú spustiť poplach
   - hranica: kto má plný root, vie agenta najprv zastaviť. Úplná ochrana je až Uzavretý root
