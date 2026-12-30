@@ -167,7 +167,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 
 - **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 vysvetľuje sa, 3 až 7 čakajú
+  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 čakajú
+- **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
+  - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
+  - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
