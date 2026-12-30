@@ -17,31 +17,30 @@ def t(sk, en):
     return _t(sk, en)
 
 
-@register.simple_tag
-def plugin_version():
-    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin), under it what must
-    be in /opt/netbox/local_requirements.txt (the exact line, checked read-only against the file) (owner)."""
-    ref = git_ref()
-    state, found = requirements_state()
-    if state == "ok":
-        check = format_html('<div class="text-success">&#10003; {}</div>', _t("V súbore je presne tento riadok.", "The file has exactly this line."))
-    elif state == "wrong":
-        check = format_html('<div class="text-danger">&#10007; {} <code class="text-break">{}</code></div>',
-                            _t("V súbore je iný riadok, oprav ho na tento:", "The file has a different line, change it to this one:"), found)
-    elif state == "missing":
-        check = format_html('<div class="text-danger">&#10007; {}</div>', _t("V súbore tento riadok chýba, pridaj ho.", "This line is missing in the file, add it."))
-    else:
-        check = ""
-    return format_html('<span id="linux-agent-version" class="badge text-bg-primary" title="{}">Linux Agent v{}{}</span>'
-                       '<div class="small text-secondary mt-1">{}<br>{}: <strong>{}</strong>'
-                       '<br><code id="linux-agent-line" class="user-select-all text-break">{}</code>{}'
-                       '<div>{}</div></div>',
-                       ref, __version__, "" if ref == "main" else " · " + ref[:7],
-                       _t("Súbor na NetBox serveri, v ňom musí byť presne tento riadok (po každej aktualizácii ho prepíš na novú verziu):",
-                          "File on the NetBox server, it must contain exactly this line (change it to the new version after every update):"),
-                       _t("Súbor", "File"), REQUIREMENTS_FILE, requirements_line(), check,
-                       _t("Bez správneho riadku sa pri ďalšom upgrade NetBoxu nainštaluje stará verzia pluginu alebo žiadna.",
-                          "Without the right line the next NetBox upgrade installs an old version of the plugin or none."))
+@register.simple_tag(takes_context=True)
+def plugin_version(context):
+    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin). Under it the box about
+    /opt/netbox/local_requirements.txt in the same look: red on every page while the file must be changed, green only in the settings (owner)."""
+    ref, (state, found) = git_ref(), requirements_state()
+    match = getattr(context.get("request"), "resolver_match", None)
+    badge = format_html('<div class="text-end"><span id="linux-agent-version" class="badge text-bg-primary" title="{}">Linux Agent v{}{}</span></div>',
+                        ref, __version__, "" if ref == "main" else " · " + ref[:7])
+    if state in ("ok", "unknown") and not (match and match.url_name == "settings"):
+        return badge
+    color, title, note = {
+        "ok": ("success", _t("✓ OK – local_requirements.txt je správne", "✓ OK – local_requirements.txt is right"), ""),
+        "wrong": ("danger", _t("✗ Aktualizuj local_requirements.txt", "✗ Update local_requirements.txt"), _t("Teraz je v ňom:", "It has now:")),
+        "missing": ("danger", _t("✗ Doplň riadok do local_requirements.txt", "✗ Add the line to local_requirements.txt"), ""),
+        "unknown": ("warning", _t("? local_requirements.txt sa nedá prečítať, skontroluj ho", "? local_requirements.txt cannot be read, check it"), ""),
+    }[state]
+    now = format_html('<div class="mt-2">{}</div><code class="text-danger bg-transparent p-0 text-break">{}</code>', note, found) if found else ""
+    want = "" if state == "ok" else format_html('<div class="mt-2">{}</div>', _t("Má v ňom byť presne:", "It must have exactly:"))
+    why = "" if state == "ok" else format_html('<div class="mt-2 text-secondary">{}</div>', _t(
+        "Inak sa pri ďalšej aktualizácii NetBoxu nainštaluje stará verzia pluginu alebo žiadna.", "Otherwise the next upgrade of NetBox installs an old version of the plugin or none."))
+    return badge + format_html(
+        '<div id="linux-agent-file" class="border border-{} rounded p-3 mt-2 text-start"><div class="fs-3 fw-bold text-{}">{}</div><div>{}</div>{}{}'
+        '<code id="linux-agent-line" class="user-select-all text-success bg-transparent p-0 fw-bold text-break">{}</code>{}</div>',
+        color, color, title, REQUIREMENTS_FILE, now, want, requirements_line(), why)
 
 
 @register.filter

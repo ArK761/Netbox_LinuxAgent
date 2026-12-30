@@ -5,7 +5,7 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
-__version__ = "0.9.32"
+__version__ = "0.9.33"
 
 
 def git_ref():
@@ -34,11 +34,13 @@ def requirements_line(version=None):
 
 
 def requirements_state(path=REQUIREMENTS_FILE, version=None):
-    """Read-only check of local_requirements.txt: ("ok", ""), ("wrong", <line found>), ("missing", "") or ("unknown", "") when the
-    file cannot be read. Nothing is ever written."""
+    """Read-only check of local_requirements.txt: ("ok", ""), ("wrong", <line found>), ("missing", "") also without the file, or
+    ("unknown", "") when it cannot be read. Nothing is ever written."""
     expected = requirements_line(version)
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return "missing", ""
     except (OSError, ValueError):
         return "unknown", ""
     found = []

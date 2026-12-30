@@ -1,5 +1,5 @@
-# 0.9.32
+# 0.9.33
 
-- **Riadok do `local_requirements.txt` je pod verziou vysvetlený**: ukáže súbor `/opt/netbox/local_requirements.txt`, presný riadok, ktorý v ňom musí byť, a upozornenie, že po každej aktualizácii ho treba prepísať na novú verziu
-- **Kontrola súboru**: plugin súbor iba prečíta a ukáže zelenú značku, keď tam presne tento riadok je, alebo červenú, keď je tam iný alebo chýba. Nikdy do súboru nepíše. Keď ho nevie prečítať, nič nezobrazí
+- **Upozornenie na `local_requirements.txt`**: kým je v súbore iná verzia pluginu alebo riadok chýba, na každej stránke pluginu je červený rámček, čo v ňom je a čo v ňom má byť
+- Keď riadok sedí, zelený rámček „OK“ je iba v Nastaveniach
 - Agent sa nemení (ostáva 0.9.31), servery netreba aktualizovať. Plugin treba aktualizovať

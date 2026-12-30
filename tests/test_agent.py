@@ -1146,7 +1146,8 @@ class RequirementsFile(unittest.TestCase):
         self.assertEqual(self.state("netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.2\n"),
                          ("wrong", "netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.2"))
         self.assertEqual(self.state(good + "\n" + good + "\n")[0], "wrong")
-        self.assertEqual(self.v.requirements_state(os.path.join(self.dir, "nope.txt"), "1.2.3"), ("unknown", ""))
+        self.assertEqual(self.v.requirements_state(os.path.join(self.dir, "nope.txt"), "1.2.3"), ("missing", ""))
+        self.assertEqual(self.v.requirements_state(self.dir, "1.2.3"), ("unknown", ""))  # cannot be read
 
 
 if __name__ == "__main__":

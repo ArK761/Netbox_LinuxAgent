@@ -27,7 +27,7 @@ Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a sta
 
 **Hold** (`apt-mark hold`, `Package.held`): počet na záložke Aktualizácie a v zozname serverov, názvy v Prehľade, v Balíčkoch aj ten, ktorý nie je nainštalovaný, celá tabuľka dole v Aktualizáciách. Zmenu balíčkov aj hold si agent všimne sám pri najbližšom hlásení.
 
-Vpravo hore na každej stránke je verzia a pod ňou vysvetlenie, súbor `/opt/netbox/local_requirements.txt` a presný riadok do neho (`plugin_version`, 0.9.32). Plugin súbor len prečíta (`version.requirements_state`) a ukáže, či tam riadok sedí, je iný alebo chýba; nikdy do neho nepíše. Ak súbor nevie prečítať, stav nezobrazí.
+Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček o súbore `/opt/netbox/local_requirements.txt` (0.9.33, vzhľad podľa pluginu ISC DHCP): **červený na každej stránke**, kým je v súbore iná verzia alebo riadok chýba (čo tam je, čo tam má byť), **zelený iba v Nastaveniach**, keď sedí. Neprečítateľný súbor: žltý v Nastaveniach. Plugin súbor iba číta (`version.requirements_state`), nikdy do neho nepíše.
 
 ## Čo na čo nadväzuje
 
