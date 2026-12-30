@@ -17,6 +17,7 @@
 <tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie" "Updates" %}</th><td>{% include 'netbox_linux_agent/_updates.html' %}</td></tr>
+{% if server.held_names %}<tr><th>Hold</th><td><a href="{% url 'plugins:netbox_linux_agent:server_tab' server.pk 'updates' %}">{{ server.held_names|slice:":10"|join:", " }}</a>{% if server.held_names|length > 10 %} …{% endif %}<br><small class="text-secondary">{% t "pozastavené, neaktualizujú sa" "held, never updated" %}</small></td></tr>{% endif %}
 <tr><th>{% t "Stroj v NetBoxe" "Machine in NetBox" %}</th><td>{% if server.device %}<a href="{{ server.device.get_absolute_url }}">{{ server.device }}</a>{% elif server.virtual_machine %}<a href="{{ server.virtual_machine.get_absolute_url }}">{{ server.virtual_machine }}</a>{% else %}{% t "v Devices ani Virtual Machines sa nenašiel" "not found in Devices or Virtual Machines" %}{% endif %}</td></tr>
 </table></div></div></div>
 {% endblock %}

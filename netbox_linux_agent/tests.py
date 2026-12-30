@@ -165,7 +165,12 @@ class AgentAPI(Base):
         self.assertContains(page, "apparmor")
         self.assertContains(page, "nie je nainštalovaný")
         self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "2 hold")
-        self.assertNotContains(self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "packages"])), "apparmor")
+        def tab(name):  # noqa: E306
+            return self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, name]))
+        self.assertContains(tab("overview"), "apparmor, filebeat")
+        self.assertContains(tab("services"), "2 hold")  # on the tab Updates, seen from every tab
+        self.assertContains(tab("packages"), "apparmor")
+        self.assertContains(tab("packages"), "nie je nainštalovaný", 1)
         self.assertNotContains(page, 'value="filebeat"')  # cannot be ticked
         self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "update_packages", "package": ["filebeat"]})
         self.assertFalse(Job.objects.exists())

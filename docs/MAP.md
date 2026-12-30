@@ -25,6 +25,8 @@
 
 Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a stavov: `templatetags/linux_agent.py`. Časti s `data-live` sa prekresľujú samy.
 
+**Hold** (`apt-mark hold`, `Package.held`): počet na záložke Aktualizácie a v zozname serverov, názvy v Prehľade, v Balíčkoch aj ten, ktorý nie je nainštalovaný, celá tabuľka dole v Aktualizáciách. Zmenu balíčkov aj hold si agent všimne sám pri najbližšom hlásení.
+
 Vpravo hore na každej stránke je verzia a pod ňou riadok do `local_requirements.txt` (`plugin_version`, majiteľ ho kopíruje pred upgradom NetBoxu).
 
 ## Čo na čo nadväzuje
@@ -53,7 +55,7 @@ Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` 
 
 ## Cesta úlohy
 
-stránka → `queue()` vo views.py (jediný strážca: test. server, kritický účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (do 30 s) → výsledok → inventory → stránka sa prekreslí.
+stránka → `queue()` vo views.py (jediný strážca: test. server, kritický účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (Nastavenia, predvolene do 60 s) → výsledok → inventory → stránka sa prekreslí.
 
 Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT_ACTIONS`, prípadne `TEST_ACTIONS` a `STOP_ACTIONS`, text v `templatetags`, audit, test. Zmena agenta = nová `VERSION` a sha256 v `tests/test_agent.py`.
 

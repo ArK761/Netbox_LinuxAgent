@@ -184,6 +184,10 @@ class Server(models.Model):
         return self.packages.filter(held=True).count()
 
     @cached_property
+    def held_names(self):
+        return list(self.packages.filter(held=True).order_by("name").values_list("name", flat=True).distinct())
+
+    @cached_property
     def agent_available(self):
         return Settings.load().agent_available
 

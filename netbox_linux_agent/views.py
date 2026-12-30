@@ -164,7 +164,7 @@ class ServerView(PluginView):
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
             ctx["held"] = srv.packages.filter(held=True)
         elif tab == "packages":
-            rows = srv.packages.exclude(version="")
+            rows = srv.packages.exclude(version="", held=False)  # a held package that is not installed is shown too (owner, 0.9.27)
             if request.GET.get("manual") == "1":
                 ctx["manual"], rows = True, rows.filter(manual=True)
             ctx["page"] = page_of(request, rows.filter(name__icontains=q) if q else rows)
