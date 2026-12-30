@@ -135,7 +135,7 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 
 ## Kalendár účtu (0.9.29, iba testovacie servery)
 
-Server → Prístup → **Kalendár** pri účte s kódom (`CalendarView`, `times.py`, `AccessTime`; bez riadka alebo `on=False` = dá sa vždy).
+Server → Prístup → **Kalendár** pri účte s kódom (tlačidlo v riadku „Kalendár: pravidlo“ aj medzi tlačidlami pod účtom, 0.9.35) (`CalendarView`, `times.py`, `AccessTime`; bez riadka alebo `on=False` = dá sa vždy).
 
 | Čo | Ako |
 |---|---|

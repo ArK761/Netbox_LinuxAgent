@@ -1,5 +1,4 @@
-# 0.9.34
+# 0.9.35
 
-- **Inštalačný príkaz prepíše riadok v `local_requirements.txt` sám**. Ostatné riadky v súbore ostanú, ako sú. Súbor už netreba upravovať ručne
-- V príkaze je namiesto `migrate netbox_linux_agent` nové `linux_agent_update`, ktoré spraví databázu aj ten riadok
+- **Kalendár účtu má viditeľné tlačidlo**: Server → Prístup → pri účte „Kalendár: kedykoľvek“ (alebo jeho pravidlo), a ešte raz medzi tlačidlami pod účtom. Doteraz to bol iba malý odkaz bez názvu
 - Agent sa nemení (ostáva 0.9.31), servery netreba aktualizovať. Plugin treba aktualizovať
