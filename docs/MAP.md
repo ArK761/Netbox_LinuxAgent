@@ -167,13 +167,12 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 
 - **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 čakajú
+  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 vysvetľuje sa, 4 až 7 čakajú
 - **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
   - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
   - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
   - majiteľ chce červený rámček a zelené písmo; pred prihlásením ssh farby nepustí (overené), preto zdôraznenie iba textom a rámčekom
-  - v hláške je aj to, že veľa pokusov zablokuje adresu (**SSHGuard**). Kde nie je, agent ho doinštaluje (je v Debiane 12, 13 aj Ubuntu 22.04, 24.04, jeden balík). Kde už SSHGuard alebo fail2ban je, jeho nastavenie nechá
-  - pozor: SSHGuard blokuje celú adresu, aj kolegov za ňou, a počíta aj zlý kód z mobilu vlastných ľudí. Treba adresy, ktoré sa nikdy neblokujú (čaká na dohodu). Blokovanie účtu na 15 minút ostáva
+  - SSHGuard sa **nedáva** (rozhodol majiteľ): blokuje celú adresu aj s kolegami za ňou. Hláška blokovanie adresy nespomína
   - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
