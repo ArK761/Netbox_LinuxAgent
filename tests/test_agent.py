@@ -1122,5 +1122,32 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.31", "0f2fa512c6b5efdd1d7b56a81a88026ab9dca40525e46a47711400aa44ac130d"))
 
 
+class RequirementsFile(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("nla_version", ROOT / "version.py")
+        self.v = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.v)
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "local_requirements.txt")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def state(self, text):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return self.v.requirements_state(self.path, "1.2.3")
+
+    def test_states(self):
+        good = "netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.3"
+        self.assertEqual(self.v.requirements_line("1.2.3"), good)
+        self.assertEqual(self.state("other\n" + good + "\n"), ("ok", ""))
+        self.assertEqual(self.state("# " + good + "\n"), ("missing", ""))
+        self.assertEqual(self.state("netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.2\n"),
+                         ("wrong", "netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.2"))
+        self.assertEqual(self.state(good + "\n" + good + "\n")[0], "wrong")
+        self.assertEqual(self.v.requirements_state(os.path.join(self.dir, "nope.txt"), "1.2.3"), ("unknown", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,5 @@
-# 0.9.31
+# 0.9.32
 
-- **Zablokovaný účet** (päť zlých kódov): server sa už na kód nepýta. Ukáže rámček, prečo je účet zablokovaný, za koľko minút sa odblokuje sám a že o odblokovanie treba požiadať správcu
-- Rámček pri odmietnutom prihlásení (zablokovaný účet, zatvorené podľa kalendára) má červený okraj a zelené vnútro
-
-**Zmenil sa iba agent**: v NetBoxe stačí Skontrolovať novú verziu agenta a potom Aktualizovať agenta.
+- **Riadok do `local_requirements.txt` je pod verziou vysvetlený**: ukáže súbor `/opt/netbox/local_requirements.txt`, presný riadok, ktorý v ňom musí byť, a upozornenie, že po každej aktualizácii ho treba prepísať na novú verziu
+- **Kontrola súboru**: plugin súbor iba prečíta a ukáže zelenú značku, keď tam presne tento riadok je, alebo červenú, keď je tam iný alebo chýba. Nikdy do súboru nepíše. Keď ho nevie prečítať, nič nezobrazí
+- Agent sa nemení, servery netreba aktualizovať. Plugin treba aktualizovať

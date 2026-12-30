@@ -7,7 +7,7 @@ from django.utils.html import format_html
 from ..i18n import date as _date
 from ..i18n import stamp
 from ..i18n import t as _t
-from ..version import __version__, git_ref
+from ..version import REQUIREMENTS_FILE, __version__, git_ref, requirements_line, requirements_state
 
 register = template.Library()
 
@@ -19,12 +19,29 @@ def t(sk, en):
 
 @register.simple_tag
 def plugin_version():
-    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin), under it the line for
-    /opt/netbox/local_requirements.txt, ready to be copied before an upgrade of NetBox (owner)."""
+    """Version badge of every plugin page: version + the commit it was installed from (like the ISC DHCP plugin), under it what must
+    be in /opt/netbox/local_requirements.txt (the exact line, checked read-only against the file) (owner)."""
     ref = git_ref()
+    state, found = requirements_state()
+    if state == "ok":
+        check = format_html('<div class="text-success">&#10003; {}</div>', _t("V súbore je presne tento riadok.", "The file has exactly this line."))
+    elif state == "wrong":
+        check = format_html('<div class="text-danger">&#10007; {} <code class="text-break">{}</code></div>',
+                            _t("V súbore je iný riadok, oprav ho na tento:", "The file has a different line, change it to this one:"), found)
+    elif state == "missing":
+        check = format_html('<div class="text-danger">&#10007; {}</div>', _t("V súbore tento riadok chýba, pridaj ho.", "This line is missing in the file, add it."))
+    else:
+        check = ""
     return format_html('<span id="linux-agent-version" class="badge text-bg-primary" title="{}">Linux Agent v{}{}</span>'
-                       '<div class="small text-secondary mt-1">/opt/netbox/local_requirements.txt<br><code id="linux-agent-line" class="user-select-all text-break">{}</code></div>',
-                       ref, __version__, "" if ref == "main" else " · " + ref[:7], f"netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@{__version__}")
+                       '<div class="small text-secondary mt-1">{}<br>{}: <strong>{}</strong>'
+                       '<br><code id="linux-agent-line" class="user-select-all text-break">{}</code>{}'
+                       '<div>{}</div></div>',
+                       ref, __version__, "" if ref == "main" else " · " + ref[:7],
+                       _t("Súbor na NetBox serveri, v ňom musí byť presne tento riadok (po každej aktualizácii ho prepíš na novú verziu):",
+                          "File on the NetBox server, it must contain exactly this line (change it to the new version after every update):"),
+                       _t("Súbor", "File"), REQUIREMENTS_FILE, requirements_line(), check,
+                       _t("Bez správneho riadku sa pri ďalšom upgrade NetBoxu nainštaluje stará verzia pluginu alebo žiadna.",
+                          "Without the right line the next NetBox upgrade installs an old version of the plugin or none."))
 
 
 @register.filter
