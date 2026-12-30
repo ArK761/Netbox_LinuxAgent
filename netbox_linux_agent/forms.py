@@ -2,17 +2,18 @@ import functools
 import json
 import pathlib
 import re
+import zoneinfo
 
 from dcim.models import Device
 from django import forms
 from utilities.forms.fields import DynamicModelChoiceField
 from virtualization.models import VirtualMachine
 
-from . import access, logins, pgp
+from . import access, logins, pgp, times
 from .accounts import can_manage, pin_installed
 from .companies import group_paths
 from .i18n import t
-from .models import Person, Server, Settings, Source, notice_text
+from .models import AccessTime, Person, Server, Settings, Source, notice_text
 from .persons import LOGIN_CHARS, base_login, bad_login, key_text, mail_login, pin_text, shared_mailbox
 
 
@@ -68,7 +69,7 @@ class ServerForm(forms.ModelForm):
 class SettingsForm(forms.ModelForm):
     class Meta:
         model = Settings
-        fields = ("language", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
+        fields = ("language", "time_format", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
         widgets = {x: forms.Textarea(attrs={"rows": 6, "class": "font-monospace"}) for x in ("notice_text", "notice_text_en")}
 
     def __init__(self, *args, user, **kwargs):
@@ -109,12 +110,17 @@ class SettingsForm(forms.ModelForm):
         self.fields["notice_text"].widget.attrs["placeholder"] = notice_text("sk")
         self.fields["notice_text_en"].widget.attrs["placeholder"] = notice_text("en")
         self.fields["language"].label = t("Jazyk", "Language")
+        self.fields["time_format"].label = t("Ako sa píše dátum a čas", "How a date and time are written")
+        self.fields["time_format"].choices = [("eu", "EU: 31.12.2026 14:30"), ("us", "USA: 12/31/2026 2:30 PM")]
+        self.fields["time_format"].required = False
+        self.fields["time_format"].help_text = t("Platí v NetBoxe, v mailoch aj v hláškach na serveroch.", "In NetBox, in mails and in the messages on the servers.")
         self.fields["interval"].label = t("Ako často sa agent hlási (sekundy, 10 – 3600)", "How often the agent reports (seconds, 10 – 3600)")
         self.fields["inventory_minutes"].label = t("Ako často posiela celý zoznam (minúty, 5 – 1440)",
                                                    "How often it sends the full inventory (minutes, 5 – 1440)")
 
     def clean(self):
         data = super().clean()
+        data["time_format"] = data.get("time_format") or "eu"
         if data.get("accounts_enabled") and not data.get("pin_integration"):
             self.add_error("accounts_enabled", t("Najprv zapni integráciu s NetBox UserPIN.", "Switch on the integration with NetBox UserPIN first."))
         return data
@@ -361,6 +367,59 @@ class HoursForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["login_hours"].label, self.fields["root_hours"].label = t("Prihlásenie, hodín", "Login, hours"), t("Prechod do roota, hodín", "Becoming root, hours")
+
+
+class CalendarForm(forms.ModelForm):
+    """The rule of the calendar of one account. The times are in the time zone of the row, not of NetBox."""
+    days = forms.MultipleChoiceField(required=False, widget=forms.CheckboxSelectMultiple)
+    country = forms.ChoiceField(required=False)
+
+    class Meta:
+        model = AccessTime
+        fields = ("mode", "days", "start", "end", "country", "zone", "since", "until")
+        widgets = {**{x: forms.TimeInput(format="%H:%M", attrs={"type": "time", "class": "form-control w-auto"}) for x in ("start", "end")},
+                   **{x: forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local", "class": "form-control w-auto"}) for x in ("since", "until")},
+                   "zone": forms.TextInput(attrs={"class": "form-control", "list": "la-zones", "style": "width:16rem", "autocomplete": "off"})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        row = self.instance
+        self.initial["days"] = list(row.days)
+        self.fields["days"].choices = [(str(i), t(*x)) for i, x in enumerate(times.DAYS)]
+        self.fields["country"].choices = [("", t("sviatky neriešiť", "holidays do not matter")), *times.countries()]
+        self.fields["country"].widget.attrs.update({"class": "form-select w-auto"})
+        for x in ("since", "until"):
+            self.fields[x].input_formats = ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S"]
+            if value := getattr(row, x):
+                self.initial[x] = value.astimezone(zoneinfo.ZoneInfo(row.zone)).replace(tzinfo=None)
+
+    def clean_days(self):
+        return "".join(sorted(self.cleaned_data["days"]))
+
+    def clean_zone(self):
+        zone = self.cleaned_data["zone"].strip()
+        if zone not in zoneinfo.available_timezones():
+            raise forms.ValidationError(t("Také časové pásmo nie je, napríklad Europe/Bratislava.", "There is no such time zone, for example Europe/London."))
+        return zone
+
+    def clean_country(self):
+        value = self.cleaned_data["country"]
+        if value and not times.holidays_known():
+            raise forms.ValidationError(t("Na NetBoxe chýba knižnica holidays, sviatky by nikto nestrážil. Vyber „sviatky neriešiť“ alebo ju doinštaluj.",
+                                          "The library holidays is missing on NetBox, nobody would watch the holidays. Choose “holidays do not matter” or install it."))
+        return value
+
+    def clean(self):
+        data = super().clean()
+        if zone := data.get("zone"):  # the browser sent the clock of this zone
+            for x in ("since", "until"):
+                if data.get(x):
+                    data[x] = data[x].replace(tzinfo=zoneinfo.ZoneInfo(zone))
+        if data.get("since") and data.get("until") and data["since"] >= data["until"]:
+            self.add_error("until", t("Koniec musí byť po začiatku.", "The end must be after the start."))
+        if data.get("mode") == "week" and not data.get("days") and "days" not in self.errors:
+            self.add_error("days", t("Vyber aspoň jeden deň.", "Choose at least one day."))
+        return data
 
 
 class OwnerForm(forms.Form):

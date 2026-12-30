@@ -134,6 +134,7 @@ def told_owner(job, name):
         "login_unblock": (f"prihlásenie na účet {name} bolo odblokované", f"the login to the account {name} was unblocked", True),
         "login_root": (f"účet {name} smie prejsť do roota príkazom sudo -i", f"the account {name} may become root with sudo -i", True) if on else
                       (f"účet {name} už nesmie prejsť do roota, prihlásenie ostáva", f"the account {name} may not become root any more, the login stays", True),
+        "login_time": (f"zmenil sa kalendár účtu {name}", f"the calendar was changed for the account {name}", True) if job.params.get("mail") else None,
     }.get(job.action)
 
 
@@ -154,10 +155,11 @@ def tell_owner(job, person=None, told=()):
     at = t(f" na serveri s krycím menom {server.cover}", f" on the server with the cover name {server.cover}") if server.cover else ""
     contact = Settings.load().admin_contact or "—"
     end_sk, end_en = ("", "") if good else ("Týmto účtom alebo kľúčom sa už neprihlásite.\n", "You cannot log in with it any more.\n")
+    more = f"\n{job.params['mail']}\n\n" if job.params.get("mail") else ""
     try:
         mailer.send(person.email, t(f"Prístup na server: {sk}", f"Access to a server: {en}"), t(
-            f"Dobrý deň, {person.name},\n\n{sk}{at}.\n{end_sk}Ak o tom neviete, volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\n{en}{at}.\n{end_en}If you do not know about it, call the administrator: {contact}\n"))
+            f"Dobrý deň, {person.name},\n\n{sk}{at}.\n{end_sk}{more}Ak o tom neviete, volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\n{en}{at}.\n{end_en}{more}If you do not know about it, call the administrator: {contact}\n"))
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{name}: {e}", ok=False)
 

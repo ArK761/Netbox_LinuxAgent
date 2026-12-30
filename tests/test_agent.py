@@ -311,6 +311,62 @@ class LoginCode(unittest.TestCase):
         with self.assertRaises(ValueError):
             nla.pam_text("auth required pam_unix.so\n", "JAVOR", "sk")
 
+    CAL = {"id": "ab" * 8, "rule": "Po–Pi 08:00 – 14:30, okrem sviatkov", "names": {"2026-12-24": "sviatok: Štedrý deň", "2026-12-26": ""}, "format": "eu", "contact": "0900", "since": 0, "until": 0, "offset": 60}
+
+    def test_calendar_words(self):
+        day = 1798095600  # 24.12.2026 08:00 in Bratislava
+        cal, w = {**self.CAL, "windows": [[day - 86400, day - 86400 + 23400, 60], [day + 4 * 86400, day + 4 * 86400 + 23400, 60]]}, nla.WORDS["sk"]
+        self.assertEqual([nla.time_say(day + 48720, {**cal, "format": f}, w) for f in ("eu", "us")], ["stvrtok 24.12.2026 21:32", "stvrtok 12/24/2026 9:32 PM"])
+        self.assertEqual([nla.time_say(day + x, {**cal, "format": "us"}, w, False) for x in (-8 * 3600, 4 * 3600)], ["12:00 AM", "12:00 PM"])
+        self.assertEqual([nla.time_why(cal, day + x, w) for x in (3600, 2 * 86400, 86400)], ["sviatok: Štedrý deň", w["t_day"], w["t_hours"]])
+        self.assertEqual((nla.time_why({**cal, "until": day}, day + 5, w), nla.time_why({**cal, "since": day}, day - 5, w)), (w["t_until"], w["t_since"]))
+        self.assertEqual((bool(nla.time_open(cal, day - 86400)), nla.time_open(cal, day - 86400 + 23400)), (True, None))
+        self.assertEqual(nla.time_cut(cal, day), day - 86400 + 23400 + 1800)
+        with mock.patch.object(nla.time, "time", return_value=day + 3600):
+            text = nla.time_text("eva", cal, w)
+        for part in ("eva", "ZATVORENE", "Najblizsie", "pondelok 28.12.2026 08:00 - 14:30", "0900"):
+            self.assertIn(part, text)
+
+    def test_calendar(self):
+        now = int(time.time())
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1}, new={"ready": 0}))
+        done = []
+        with mock.patch.object(nla, "login_user", side_effect=lambda p: {"name": p["user"]}), mock.patch.object(nla, "time_hold", side_effect=lambda n, c: done.append((n, c)) or nla.login_state(lambda st: st["users"][n].update(held=2 if c else 0))), \
+                mock.patch.object(nla, "ssh_sessions", return_value=[7]), mock.patch.object(nla, "started", return_value=now - 9000), mock.patch.object(nla, "tell_sessions") as said, mock.patch.object(nla, "disconnect", return_value="") as out, \
+                mock.patch.object(nla, "write_root_hint"), mock.patch.object(nla, "log"):
+            def put(*windows, user="eva", **more):
+                return nla.login_time({"user": user, "time": {**self.CAL, "windows": [[now + a, now + b, 60] for a, b in windows], **more}})[0]
+            self.assertEqual((put((-60, 60)), done, said.call_count), ("ok", [], 0))
+            self.assertEqual(nla.login_states()["eva"]["cal"], "ab" * 8)
+            self.assertEqual((put((900, 1000)), done, said.call_count, out.call_count), ("ok", [("eva", True)], 1, 0))  # closed in the middle of the work: 30 minutes
+            nla.time_tick()
+            self.assertEqual((said.call_count, len(done)), (1, 1))  # nothing twice
+            put((-9000, 60))
+            self.assertEqual((done[1:], said.call_count), ([("eva", False)], 2))  # longer again, and told so
+            put((-9000, -1700))
+            self.assertEqual((said.call_count, out.call_count), (3, 0))
+            put((-9000, -1801))
+            nla.TIME_TOLD.clear()
+            nla.login_state(lambda st: None)
+            cal = nla.times()["eva"]
+            nla.time_save("eva", {**cal, "cut": 0})
+            nla.time_tick()
+            self.assertEqual(out.call_count, 1)
+            with mock.patch.object(nla, "started", return_value=now + 5):  # it came after the end: only the window with the reason
+                nla.time_tick()
+            self.assertEqual(out.call_count, 1)
+            put((900, 1000), user="new")
+            self.assertNotIn("new", [n for n, _ in done])  # before the first login it is in the window anyway
+            for service, last, want in (("sshd", -60, 1), ("sudo-i", -60, 0), ("sudo-i", -1900, 1)):  # PAM looks at the clock itself
+                nla.time_save("eva", {**cal, "cut": 0, "windows": [[now - 9000, now + last, 60]]})
+                with mock.patch.dict(os.environ, PAM_USER="eva", PAM_SERVICE=service), mock.patch("builtins.print"):
+                    self.assertEqual((nla.login_check("gate"), nla.login_check("good")), (want, want), service)
+            for bad in ({"windows": [[5, 4, 0]]}, {"windows": [[1, 5, 0], [4, 9, 0]]}, {"windows": [["1", 5, 0]]}, {"windows": None}, {"names": []}, {"id": "../x"}):
+                self.assertEqual(nla.login_time({"user": "eva", "time": {**self.CAL, "windows": [], **bad}})[0], "failed", bad)
+            self.assertEqual(nla.login_time({"user": "nobody", "time": None})[0], "failed")
+            done.clear()
+            self.assertEqual((nla.login_time({"user": "eva", "time": None})[0], done, "eva" in nla.times()), ("ok", [("eva", False)], False))
+
     def test_block(self):
         def do(what, name="eva"):
             with mock.patch.dict(os.environ, PAM_USER=name), mock.patch("builtins.print") as p:
@@ -1029,7 +1085,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.28", "a19dfb79a3c6e14ef6d08aa92b1c46dc2add3a462014e8a29455a82eb75ead24"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.29", "a6ea91e3cfbe74d7ee0ba9e520aa6fdec5753bb2db176fef50f86c3ee1dc7646"))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 {% load linux_agent %}<style>#la-sheet,#la-sheet *{color:#000!important}#la-sheet{background:#fff!important}@media print{body *{visibility:hidden!important}#la-sheet,#la-sheet *{visibility:visible!important}#la-sheet{position:fixed!important;inset:0;border:0!important}@page{margin:2cm}}</style>
-<div class="card mb-3" id="la-sheet"><div class="card-body"><h1 class="mb-1">{{ server.name }}</h1><p>{% t "Heslo používateľa" "Password of the user" %} <strong>root</strong> · {{ rec.changed|date:"d.m.Y H:i" }}</p>
+<div class="card mb-3" id="la-sheet"><div class="card-body"><h1 class="mb-1">{{ server.name }}</h1><p>{% t "Heslo používateľa" "Password of the user" %} <strong>root</strong> · {{ rec.changed|dt }}</p>
 <p class="my-4" style="font:700 2rem monospace;background:none">{% for x in sheet|by_four %}<span style="margin-right:1.2rem">{{ x }}</span>{% endfor %}</p>
 <p>{% t "Iba malé písmená, medzery sa nepíšu. Platí v konzole servera." "Small letters only, without the spaces. It works in the console of the server." %}</p>{{ qr|safe }}
 <p class="mt-4 mb-0">{% t "Vytlačil a do trezora uložil" "Printed and stored by" %}: ______________________________ &nbsp; {% t "Dátum" "Date" %}: ______________</p></div></div>

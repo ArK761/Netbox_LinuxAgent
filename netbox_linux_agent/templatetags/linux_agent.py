@@ -4,6 +4,8 @@ from django import template
 from django.utils import timezone
 from django.utils.html import format_html
 
+from ..i18n import date as _date
+from ..i18n import stamp
 from ..i18n import t as _t
 from ..version import __version__, git_ref
 
@@ -38,7 +40,7 @@ def ago(when):
 
 @register.filter
 def unixtime(ts):
-    return timezone.localtime(datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)).strftime("%d.%m.%Y %H:%M") if ts else ""
+    return stamp(datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)) if ts else ""
 
 
 @register.filter
@@ -105,6 +107,22 @@ def envelope_bad(server):
 
 
 @register.filter
+def dt(x):
+    """Date and time as the plugin settings say (EU / USA)."""
+    return stamp(x) if x else ""
+
+
+@register.filter
+def dts(x):
+    return stamp(x, seconds=True) if x else ""
+
+
+@register.filter
+def day(x):
+    return _date(timezone.localtime(x) if isinstance(x, datetime.datetime) else x) if x else ""
+
+
+@register.filter
 def by_four(text):
     return [text[i:i + 4] for i in range(0, len(text), 4)]
 
@@ -115,7 +133,7 @@ def action(value):
             "key_pause": _t("Pozastaviť SSH kľúč", "Pause an SSH key"), "key_resume": _t("Obnoviť SSH kľúč", "Resume an SSH key"),
             "login_on": _t("Zapnúť prihlásenie s kódom z mobilu", "Login with a code from the phone"), "login_pin": _t("Povoliť prvé prihlásenie", "Allow the first login"),
             "login_root": _t("Právo prejsť do roota", "Right to become root"), "login_set": _t("Ako dlho platí kód", "How long a code is valid"),
-            "login_reset": _t("Reset 2FA", "Reset of 2FA"), "login_unblock": _t("Odblokovať prihlásenie", "Unblock the login"),
+            "login_reset": _t("Reset 2FA", "Reset of 2FA"), "login_unblock": _t("Odblokovať prihlásenie", "Unblock the login"), "login_time": _t("Kalendár účtu", "Calendar of an account"),
             "user_add": _t("Vytvoriť účet", "Make an account"),
             "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
             "root_password": _t("Nové heslo roota", "New password of root"),

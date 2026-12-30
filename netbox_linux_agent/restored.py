@@ -6,6 +6,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import audit, rootpw
+from .i18n import stamp
 from .models import Server
 
 
@@ -42,7 +43,7 @@ def check(server, sent):
 
 
 def audit_date(since):
-    return timezone.localtime(since).strftime("%d.%m.%Y %H:%M") if since and timezone.is_aware(since) else ""
+    return stamp(since) if since and timezone.is_aware(since) else ""
 
 
 def differences(server):

@@ -84,6 +84,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 - **Každé nastavenie kódu má v mobile vlastný riadok**: krycie meno + dátum a čas, napr. `LIPA 29.12. 23h05` (`row` v stave agenta, 0.9.25). Po resete ostáva v mobile starý riadok a s rovnakým menom sa nedali rozoznať. Server riadok napíše pred každou otázkou na kód.
 - **Reset konta, Reset 2FA, zablokovanie účtu a pozastavenie kľúča odpoja otvorené SSH spojenia účtu** (0.9.24, `disconnect` v agentovi), aj keď je v nich root. Pri kľúči iba vtedy, keď na účte neostal iný platný kľúč (inak by to odpojilo kolegu na firemnom účte). Služby, cron a čo beží na pozadí ide ďalej.
 - Zobratie roota meno účtu nemení: `-la` ostane `-la`, iba sa z neho nedá do roota.
+- **Zobrazuje sa dôvod**: kto má podľa kalendára zatvorené, vidí na serveri prečo, dokedy a komu volať, vo formáte času z Nastavení (0.9.29).
 - Root iba cez obálku, každý človek vlastný účet.
 
 ## Keď sa niečo pokazí
@@ -96,6 +97,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový PIN a kľúč |
 | zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
 | PIN vypršal, päť zlých pokusov, stratený kľúč | Nový PIN a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| „ma teraz podla kalendara ZATVORENE“ | Prístup → Kalendár → Otvoriť hneď na 1–8 h, alebo Vypnúť kalendár |
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
 | stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
 | nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
@@ -122,7 +124,27 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | päť zlých kódov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
 | odblokovanie, zablokovanie a povolenie účtu alebo kľúča, dať a zobrať root, zmazanie účtu * | jedna veta | `logins.told_owner` |
 
+| Kalendár: pravidlo, dni, predĺženie, vypnutie * | jedna veta a čo platí; obnova po 30 dňoch nič neposiela | `logins.told_owner`, `params.mail` |
 \* vypína sa v Linux Agent → Mail (`Settings.mail_owner`). Vlastný text správcu (Texty mailov) platí iba pre nový účet a mail s kľúčom.
+
+## Kalendár účtu (0.9.29, iba testovacie servery)
+
+Server → Prístup → **Kalendár** pri účte s kódom (`CalendarView`, `times.py`, `AccessTime`; bez riadka alebo `on=False` = dá sa vždy).
+
+| Čo | Ako |
+|---|---|
+| pravidlo | pracovné dni a hodiny bez sviatkov (`week`), iba vybrané dni (`days`), každý deň (`all`); k tomu platí od – do |
+| dni dopredu | označiť viac dní naraz → Zapnúť (hodiny alebo celý deň), Vypnúť, Vrátiť podľa pravidla (`special`), silnejšie ako pravidlo |
+| Predĺžiť / Otvoriť hneď | 1, 2, 4, 8 h (`extra_from`, `extra_to`), silnejšie ako všetko, aj ako platí do |
+| sviatky a pracovné dni | UserPIN `netbox_user_pin/work.py`, druhý kalendár nerobiť. Bez knižnice `holidays` sa krajina nedá uložiť a stránka to hlási |
+| pásmo | pri účte, predvolene pásmo NetBoxu; keď je UTC a jazyk slovenský, Europe/Bratislava |
+| dátum a čas | Nastavenia → EU `31.12.2026 14:30` / USA `12/31/2026 2:30 PM` (`Settings.time_format`): stránky, maily, server. V kóde `i18n.stamp`, filtre `dt`, `dts`, `day`, nikdy nie `date:"d.m.Y"` |
+
+- NetBox vypočíta úseky na 366 dní a pošle ich (`login_time`); server ich stráži sám, aj keď NetBox nejde. `times.renew` každú hodinu: nové po 30 dňoch, alebo keď má server iný kalendár (`code.cal` ≠ `sent`); bez mailu, po chybe raz za deň.
+- Agent (`time_tick` každých 15 s): zatvorené = kľúč otvorí iba okno s dôvodom a najbližším časom (`time_text`), stav `held`. `login_check` sa pozerá na hodiny aj sám, keby agent meškal. Kto je dnu, dostane na konci správu a **30 minút** (`TIME_GRACE`), v nich ide aj `sudo`, potom `disconnect`. Služby a cron idú ďalej.
+- Po prihlásení mu server napíše, že účet je viazaný na kalendár a dokedy má otvorené.
+- Reset 2FA, Reset konta a Zobrať root kalendár nemenia, zmazanie účtu ho zmaže.
+- Účet s rootom (`-la`) má mimo času zatvorené tiež: vtedy ostáva Predĺžiť v NetBoxe alebo konzola a obálka.
 
 ## Zmazanie účtu
 
@@ -146,14 +168,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - koniec ÚČTU: zablokuje sa celý aj s cronom
   - platnosť KĽÚČA do dátumu; kľúč nepoužitý 7 dní od telefonátu sa pozastaví
   - mail osobe aj správcovi 14, 7 a 1 deň vopred a v deň konca, v NetBoxe tlačidlo PREDĹŽIŤ
-- **ÚLOHA: prístup a root na čas s kalendárom** (majiteľ chce, zapísané po 0.9.24)
-  - kalendár = UserPIN `netbox_user_pin/work.py` (`is_workday`, `holiday_name`, `country_choices`, dni, hodiny, 31 krajín), druhý nerobiť. Musí brať do úvahy **sviatky aj pracovné dni**. Bez knižnice `holidays` UserPIN sviatky ticho preskočí → jasne upozorniť (`work.available()`)
-  - prístup: dnes, zajtra, od – do, alebo pracovné dni a hodiny, krajina sa vyberá pri účte
-  - root na čas rovnako, po skončení zanikne sám
+- **ÚLOHA: root na čas a `-la` po zobratí roota** (majiteľ chce, zapísané po 0.9.24; prístup podľa kalendára je hotový v 0.9.29)
+  - root na čas rovnakým kalendárom (`times.py`), po skončení zanikne sám
   - po zobratí roota ostane `-la` ešte 30 dní, koniec sa posunie na najbližší pracovný deň, potom sa zablokuje, nemaže sa; vopred mail
-  - na konci času upozornenie, 30 minút, potom `disconnect`; tlačidlo Predĺžiť
-  - čas stráži server sám (`login_check` „gate“ v agentovi), NetBox pošle dni dopredu
-  - poradie: prístup, koniec a predĺženie, potom root a `-la`; najprv iba testovacie servery
+  - najprv iba testovacie servery
 - ZABLOKOVAŤ PRIHLÁSENIE, prenos účtu
 - maily s heslom a oznámenia, jump server
 

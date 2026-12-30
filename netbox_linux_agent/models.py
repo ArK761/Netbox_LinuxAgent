@@ -1,3 +1,4 @@
+import datetime
 import hashlib
 import secrets
 from datetime import timedelta
@@ -36,6 +37,7 @@ class Settings(models.Model):
     """One row (pk 1)."""
 
     language = models.CharField(max_length=2, default="sk", choices=(("sk", "Slovenčina"), ("en", "English")))
+    time_format = models.CharField(max_length=2, default="eu", choices=(("eu", "EU"), ("us", "USA")))  # 31.12.2026 14:30 or 12/31/2026 2:30 PM
     interval = models.PositiveIntegerField(default=60, validators=[MinValueValidator(10), MaxValueValidator(3600)])  # seconds
     inventory_minutes = models.PositiveIntegerField(default=60, validators=[MinValueValidator(5), MaxValueValidator(1440)])
 
@@ -249,12 +251,12 @@ class Package(models.Model):
 class Job(models.Model):
     # THE ONLY actions; the agent has the same list (tests compare them)
     ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
-    ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")  # only through accounts.py: administrator + PIN
+               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+    ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")  # only through accounts.py: administrator + PIN
     BASE_ACTIONS = ("base_check", "base_apply")  # only from the page of the basic equipment
     SOURCE_ACTIONS = ("source_set", "source_off")  # only from the page of the source; source_set only with PIN + 2FA
-    TEST_ACTIONS = ("user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")  # only on test servers (Server.testing) until the owner releases them for all
-    STOP_ACTIONS = ("user_lock", "key_pause", "login_on", "login_reset")  # with a critical account only with PIN + 2FA; key_remove never
+    TEST_ACTIONS = ("user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")  # only on test servers (Server.testing) until the owner releases them for all
+    STOP_ACTIONS = ("user_lock", "key_pause", "login_on", "login_reset", "login_time")  # with a critical account only with PIN + 2FA; key_remove never
     UPDATE_ACTIONS = ("update_all", "update_security", "update_packages", "dist_check", "dist_upgrade", "base_check", "base_apply", "source_set", "source_off")  # refused with Server.no_update
     ACTIVE = ("queued", "sent", "running")
 
@@ -279,7 +281,7 @@ class Job(models.Model):
     def detail(self):
         if self.action in self.ACCOUNT_ACTIONS:
             key = self.params.get("key", "").split(" ")
-            return " · ".join(x for x in (self.params.get("user", ""), "sudo" if self.params.get("sudo") else "", {True: "on", False: "off"}.get(self.params.get("on"), ""), key[2] if len(key) > 2 else self.params.get("comment", ""), self.params.get("fp", "")) if x)
+            return " · ".join(x for x in (self.params.get("user", ""), "sudo" if self.params.get("sudo") else "", {True: "on", False: "off"}.get(self.params.get("on"), ""), key[2] if len(key) > 2 else self.params.get("comment", ""), self.params.get("fp", ""), self.params.get("note", "")) if x)
         if self.action in self.SOURCE_ACTIONS:
             return " · ".join(x for x in (self.params.get("name", ""), self.params.get("url", ""), " ".join(self.params.get("packages", []))) if x)
         if self.action in self.BASE_ACTIONS:
@@ -466,6 +468,25 @@ class AccountOwner(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("server", "username"), name="linux_agent_account_owner")]
+
+
+class AccessTime(models.Model):
+    """The calendar of one account: when the person may log in (times.py). No row or on=False = always."""
+    account = models.OneToOneField(AccountOwner, on_delete=models.CASCADE, related_name="time")
+    on = models.BooleanField(default=False)
+    mode = models.CharField(max_length=4, default="week", choices=[(x, x) for x in ("week", "days", "all")])  # working days and hours, only the chosen days, every day
+    days = models.CharField(max_length=7, default="01234")  # 0 = Monday
+    start = models.TimeField(default=datetime.time(8))
+    end = models.TimeField(default=datetime.time(16))  # not after the start = the next day
+    country = models.CharField(max_length=2, blank=True, default="")  # its public holidays are closed, "" = holidays do not matter
+    zone = models.CharField(max_length=64, default="UTC")
+    since = models.DateTimeField(null=True, blank=True)
+    until = models.DateTimeField(null=True, blank=True)
+    special = models.JSONField(default=dict, blank=True)  # {"2026-12-31": ["08:00", "12:00"] or [] = closed}, stronger than the rule
+    extra_from = models.DateTimeField(null=True, blank=True)  # opened or made longer by hand
+    extra_to = models.DateTimeField(null=True, blank=True)
+    sent = models.CharField(max_length=32, blank=True, default="")  # what the server should have, "" = no calendar
+    sent_at = models.DateTimeField(null=True, blank=True)
 
 
 class AccountBackup(models.Model):

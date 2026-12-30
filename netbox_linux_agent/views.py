@@ -1,6 +1,8 @@
 import hashlib
 import re
-from datetime import datetime, timedelta
+import zoneinfo
+from datetime import date as Date
+from datetime import datetime, time, timedelta
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -20,12 +22,12 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, persons, restored, rootpw
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
-from .forms import (BaseEquipmentForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
+from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
-from .i18n import t
-from .models import AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
+from .i18n import clock, date, t
+from .models import AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
 from .version import __version__
 from .templatetags.linux_agent import action as action_name
 
@@ -1093,6 +1095,116 @@ class AccessView(AccountBase):
                 return None
         messages.success(request, t("Uložené.", "Saved."))
         return None
+
+
+class CalendarView(AccountBase):
+    """When one account may log in: the rule, single days switched on or off ahead, and longer right now (times.py)."""
+    HOURS = (1, 2, 4, 8)
+
+    def account(self, pk, number):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        return srv, get_object_or_404(AccountOwner.objects.select_related("person"), pk=number, server=srv, service=False)
+
+    def get(self, request, pk, number, form=None):
+        srv, a = self.account(pk, number)
+        row = AccessTime.objects.filter(account=a).first() or times.new(a)
+        today = timezone.now().astimezone(zoneinfo.ZoneInfo(row.zone)).date()
+        shown, first = re.fullmatch(r"(20\d\d)-(0[1-9]|1[0-2])", request.GET.get("month", "")), today.replace(day=1)
+        if shown:
+            first = Date(int(shown[1]), int(shown[2]), 1)
+        step = lambda n: f"{first.year + (first.month - 1 + n) // 12}-{(first.month - 1 + n) % 12 + 1:02}"  # noqa: E731
+        return render(request, TPL + "calendar.html", {
+            "server": srv, "a": a, "p": a.person, "row": row, "job": srv.active_job, "form": form or CalendarForm(instance=row), "why": times.why_not(srv), "state": times.status(a), "zones": times.zones(),
+            "months": times.months(row, first.year, first.month) if row.on else [], "days": [t(*x) for x in times.DAYS], "before": step(-3) if first > today.replace(day=1) else "", "after": step(3), "month": step(0), "hours": self.HOURS,
+            "known": times.holidays_known(), "own": (row.start, row.end) if row.mode == "week" else (time(8), time(16)), "back": reverse("plugins:netbox_linux_agent:access", args=[pk])})
+
+    def post(self, request, pk, number):
+        srv, a = self.account(pk, number)
+        do, why, mail = request.POST.get("do"), times.why_not(srv), ""
+        month = request.GET.get("month", "")
+        back = redirect(reverse("plugins:netbox_linux_agent:calendar", args=[pk, number]) + (f"?month={month}" if re.fullmatch(r"20\d\d-\d\d", month) else ""))
+        if do not in ("rule", "off", "days_on", "days_off", "days_back", "longer"):
+            raise Http404
+        if not logins.state(srv, a.username):
+            why = why or t("Účet ešte nemá kód z mobilu.", "The account has no code from the phone yet.")
+        if why:
+            messages.error(request, why)
+            return back
+        with transaction.atomic():
+            AccountOwner.objects.select_for_update().get(pk=a.pk)
+            row = AccessTime.objects.filter(account=a).first() or times.new(a)
+            if do == "rule":
+                form = CalendarForm(request.POST, instance=row)
+                if not form.is_valid():
+                    return self.get(request, pk, number, form)
+                row = form.save(commit=False)
+                row.on, row.extra_from, row.extra_to = True, None, None
+                mail = t(f"Prihlásiť sa môžete: {times.rule(row)}.", f"You can log in: {times.rule(row)}.")
+            elif not row.on:
+                why = t("Najprv ulož kalendár.", "Save the calendar first.")
+            elif do == "off":
+                row.on, row.extra_from, row.extra_to = False, None, None
+                mail = t("Účet už nie je viazaný na kalendár, prihlásiť sa môžete kedykoľvek.", "The account is not bound to a calendar any more, you can log in at any time.")
+            elif do == "longer":
+                why, mail = self.longer(row, request.POST.get("hours", ""))
+            else:
+                why, mail = self.days(row, do, request.POST)
+            if not why:
+                times.tidy(row)
+                row.save()
+                why = queue(srv, "login_time", [], request, times.params(row, mail), line=True)[1]
+            if why:
+                transaction.set_rollback(True)
+        if why:
+            messages.error(request, why)
+        else:
+            messages.success(request, t("Uložené, server to má do minúty.", "Saved, the server has it in a minute."))
+        return back
+
+    def longer(self, row, hours):
+        """From now, or from the end of the window that is open. Returns (why not, mail)."""
+        if hours not in map(str, self.HOURS):
+            return t("Vyber, o koľko hodín.", "Choose how many hours."), ""
+        now = timezone.now()
+        window = next((w for w in times.windows(row, now=now) if w[0] <= now < w[1]), None)
+        if window and window[1] - now > timedelta(days=30):
+            return t("Účet je otvorený ešte dlho, predĺžiť ho netreba.", "The account is open for long, there is nothing to make longer."), ""
+        if not (row.extra_from and row.extra_from <= now < row.extra_to):
+            row.extra_from = now
+        row.extra_to = (window[1] if window else now) + timedelta(hours=int(hours))
+        end = row.extra_to.astimezone(zoneinfo.ZoneInfo(row.zone))
+        return "", t(f"Teraz máte otvorené do {date(end)} {clock(end)}.", f"It is open now until {date(end)} {clock(end)}.")
+
+    @staticmethod
+    def days(row, do, data):
+        """Several days at once. Returns (why not, mail)."""
+        chosen = []
+        for x in data.getlist("day")[:400]:
+            try:
+                chosen.append(Date.fromisoformat(x))
+            except ValueError:
+                pass
+        if not chosen:
+            return t("Označ v kalendári aspoň jeden deň.", "Mark at least one day in the calendar."), ""
+        own = []
+        if do == "days_on":
+            try:
+                own = ["00:00", "00:00"] if data.get("whole") else [time.fromisoformat(data.get(x, "")).strftime("%H:%M") for x in ("from", "to")]
+            except ValueError:
+                return t("Zadaj hodiny od – do.", "Write the hours from – to."), ""
+        for day in chosen:
+            if do == "days_back":
+                row.special.pop(day.isoformat(), None)
+            else:
+                row.special[day.isoformat()] = own
+        many = ", ".join(date(x) for x in sorted(chosen)[:40]) + (" …" if len(chosen) > 40 else "")
+        if do == "days_off":
+            text = t("vypnuté", "switched off")
+        elif do == "days_back":
+            text = t("znova podľa pravidla", "by the rule again") + f" ({times.rule(row)})"
+        else:
+            text = t("otvorené celý deň", "open all day") if own[0] == own[1] == "00:00" else t("otvorené ", "open ") + " – ".join(clock(time.fromisoformat(x)) for x in own)
+        return "", f"{many}: {text}."
 
 
 class PersonsView(AccountBase):

@@ -7,6 +7,7 @@ urlpatterns = [
     path("servers/add/", views.InstallView.as_view(), name="install"),
     path("servers/<int:pk>/caretakers/", views.CaretakersView.as_view(), name="caretakers"),
     path("servers/<int:pk>/access/", views.AccessView.as_view(), name="access"),
+    path("servers/<int:pk>/calendar/<int:number>/", views.CalendarView.as_view(), name="calendar"),
     path("servers/<int:pk>/delete-account/", views.DeleteAccountView.as_view(), name="account_delete"),
     path("servers/<int:pk>/backup/<int:number>/", views.BackupView.as_view(), name="backup"),
     path("servers/<int:pk>/envelope/", views.EnvelopeView.as_view(), name="envelope"),

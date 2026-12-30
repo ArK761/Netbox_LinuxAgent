@@ -1,7 +1,7 @@
 """Tab Access of one server: who gets there and what she may do. A person is chosen from the contact groups of NetBox, she gets her own account,
 key and code from the phone. Two levels = two accounts, each with its own key
 and code: x-lu is ordinary and never gets root, x-la may become root (sudo -i asks for a new code)."""
-from . import accounts, logins, mailer
+from . import accounts, logins, mailer, times
 from .i18n import t
 from .models import AccountOwner, AuditEvent, Job
 from .persons import bad_login
@@ -16,7 +16,7 @@ def rows(server):
             continue
         code, p = u.get("code") or {}, a.person
         waits = code.get("state") in ("setup", "open")
-        res.append({"again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
+        res.append({"time": times.status(a), "again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
                     "delete": accounts.may_delete(server, u), "wrong": a.username == p.login and unused(p), "call": waits and not p.ended})
     return res
 

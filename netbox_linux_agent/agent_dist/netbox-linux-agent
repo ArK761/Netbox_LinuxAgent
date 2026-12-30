@@ -20,6 +20,7 @@ import platform
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -29,13 +30,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.28"
+VERSION = "0.9.29"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -49,8 +51,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -775,6 +777,38 @@ def ssh_sessions(name):
         except OSError:
             pass  # it has just ended
     return res
+
+
+def tell_sessions(name, text):
+    """One line for everybody who sits at this account. The terminal is held by the process of the person, so its owner is checked."""
+    uid = pwd.getpwnam(name).pw_uid
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        m = re.match(r"sshd(?:-session)?: %s@(pts/\d+)" % re.escape(name), read("/proc/%s/cmdline" % pid))
+        try:
+            if m and os.stat("/dev/" + m.group(1)).st_uid == uid:
+                tell_tty("/dev/" + m.group(1), text)
+        except OSError:
+            pass
+
+
+def tell_tty(tty, text):
+    if not re.match(r"^/dev/pts/\d+$", tty):
+        return
+    try:
+        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        os.write(fd, ("\r\n%s\r\n" % text).encode())
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def started(pid):
+    """When the process started, 0 = it is not there any more."""
+    try:
+        ticks = float(read("/proc/%d/stat" % pid).rpartition(")")[2].split()[19])
+        return time.time() - float(read("/proc/uptime").split()[0]) + ticks / os.sysconf("SC_CLK_TCK")
+    except (IndexError, ValueError):
+        return 0
 
 
 def disconnect(name):
@@ -1515,6 +1549,7 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
             unlock_user(name)
         return "failed", "%s: %s, not deleted" % (name, e), saved
     login_state(lambda st: st["users"].pop(name, None))
+    time_save(name, None)
     secret = os.path.join(login_dir(), name)
     if os.path.isfile(secret):
         os.unlink(secret)
@@ -1642,7 +1677,13 @@ WORDS = {  # what the person reads in the window, without diacritics
                    "  1. ten isty prikaz alebo PuTTY\n  2. NOVYCH 6 cislic z riadku %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ",
            "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych kodov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
-           "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi."},
+           "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi.",
+           "t_head": "SERVER JE POD OCHRANOU LINUX AGENT", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
+           "t_hours": "mimo nastavenych hodin", "t_day": "dnes nie je pracovny den", "t_since": "pristup sa este nezacal", "t_until": "pristup sa skoncil", "t_none": "nie je naplanovane",
+           "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
+           "t_bound": "Ucet %s je viazany na kalendar:", "t_till": "Teraz mate otvorene do %s, potom je 30 minut na ulozenie prace a server vas odpoji.",
+           "t_end": "CAS PODLA KALENDARA SKONCIL. Ulozte si pracu, server vas odpoji o %s. Potrebujete dlhsie? Volajte spravcu%s.", "t_cut": "Cas podla kalendara skoncil, server vas odpaja.", "t_more": "Pristup je predlzeny do %s.",
+           "days": ("pondelok", "utorok", "streda", "stvrtok", "piatok", "sobota", "nedela")},
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
            "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters together, not shown, only this once): ",
            "badpin": "Wrong PIN.", "scan": "1. Delete the old rows %s in the phone, if there are any. They do not work any more.\n2. Scan this QR code with Google or Microsoft Authenticator.\n   You get the row %s:", "row": "Row in the phone: %s",
@@ -1652,7 +1693,13 @@ WORDS = {  # what the person reads in the window, without diacritics
                    "  1. the same command or PuTTY\n  2. NEW 6 digits of the row %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ",
            "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong codes: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
-           "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator."}}
+           "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator.",
+           "t_head": "THIS SERVER IS PROTECTED BY LINUX AGENT", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
+           "t_hours": "outside the hours set", "t_day": "today is not a working day", "t_since": "the access has not started yet", "t_until": "the access has ended", "t_none": "nothing is planned",
+           "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
+           "t_bound": "The account %s is bound to a calendar:", "t_till": "It is open until %s, then you have 30 minutes to save your work and the server disconnects you.",
+           "t_end": "THE TIME BY THE CALENDAR IS OVER. Save your work, the server disconnects you at %s. Do you need longer? Call the administrator%s.", "t_cut": "The time by the calendar is over, the server disconnects you.", "t_more": "The access is longer now, until %s.",
+           "days": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}}
 
 
 def login_dir():
@@ -1765,11 +1812,11 @@ def login_good(user):
 
 def login_states():
     """{user: state} for NetBox: setup = waits for the PIN, open = the PIN is allowed, ready = the code is on, broken = somebody changed the server."""
-    res, now = {}, time.time()
+    res, now, cals = {}, time.time(), times()
     for name, u in login_state()["users"].items():
         pin = u.get("pin") or {}
         state = "ready" if u.get("ready") else "open" if pin.get("until", 0) > now and pin.get("tries", 0) < LOGIN_TRIES else "setup"
-        res[name] = {"state": state, "since": int(u.get("ready") or 0), "blocked": u.get("blocked", 0) > now}
+        res[name] = {"state": state, "since": int(u.get("ready") or 0), "blocked": u.get("blocked", 0) > now, "cal": (cals.get(name) or {}).get("id", "")}
     return res
 
 
@@ -2031,7 +2078,10 @@ def login_check(what):
     u, words = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"])
     if not u or not u.get("ready"):
         return 1
-    blocked = u.get("blocked", 0) > now
+    blocked, cal = u.get("blocked", 0) > now, times().get(name)
+    if cal and what != "bad" and not time_open(cal, now) and (now >= time_cut(cal, now) or not os.environ.get("PAM_SERVICE", "").startswith("sudo")):
+        print(words["t_closed"] % name)  # sudo still works in the last 30 minutes
+        return 1
     if what == "gate":
         if u.get("row") and not blocked:
             print(words["row"] % u["row"])
@@ -2054,15 +2104,189 @@ def login_check(what):
 
 
 def kick_out(name, words):
-    tty = os.environ.get("PAM_TTY", "")
-    if re.match(r"^/dev/pts/\d+$", tty):  # sudo has no other way to say why the connection ends
-        try:
-            fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-            os.write(fd, ("\r\n%s\r\n" % words["kicked"]).encode())
-            os.close(fd)
-        except OSError:
-            pass
+    tell_tty(os.environ.get("PAM_TTY", ""), words["kicked"])  # sudo has no other way to say why the connection ends
     disconnect(name)
+
+
+# ---------------------------------------------------------------- access by the calendar (owner, 0.9.29)
+# NetBox sends a year of windows [start, end, minutes from UTC], so the server keeps the time alone, also when NetBox does not work.
+# Closed = the key opens only the window with the reason (group SETUP_GROUP, /bin/sh); services and cron of the account go on.
+TIME_GRACE = 1800
+TIME_LOCK = threading.RLock()  # the job and the keeper
+TIME_TOLD = {}  # {name: how much of the end the person has been told}
+
+
+def times():
+    try:
+        data = json.loads(read(os.path.join(STATE_DIR, "times.json"), 1 << 24) or "{}")
+    except ValueError:
+        data = None
+    return data if isinstance(data, dict) else {}
+
+
+def time_save(name, cal):
+    with TIME_LOCK:
+        data = times()
+        if cal or name in data:
+            data.pop(name, None)
+            if cal:
+                data[name] = cal
+            write_private(os.path.join(STATE_DIR, "times.json"), json.dumps(data))
+
+
+def time_open(cal, now):
+    """The window that is open now, or None."""
+    return next((w for w in cal["windows"] if w[0] <= now < w[1]), None)
+
+
+def time_cut(cal, now):
+    """When the open connections end (or have ended) after the last window; 0 = there was none."""
+    return max([w[1] + TIME_GRACE for w in cal["windows"] if w[1] <= now] + [cal.get("cut", 0)])
+
+
+def time_say(ts, cal, words, day=True):
+    """A time as people there write it: eu 30.12.2026 14:30, us 12/30/2026 2:30 PM."""
+    near = min(cal["windows"], key=lambda w: min(abs(w[0] - ts), abs(w[1] - ts)), default=(0, 0, cal.get("offset", 0)))
+    x, us = time.gmtime(ts + near[2] * 60), cal.get("format") == "us"
+    clock = "%d:%02d %s" % (x.tm_hour % 12 or 12, x.tm_min, "PM" if x.tm_hour > 11 else "AM") if us else "%02d:%02d" % (x.tm_hour, x.tm_min)
+    date = "%d/%d/%d" % (x.tm_mon, x.tm_mday, x.tm_year) if us else "%02d.%02d.%d" % (x.tm_mday, x.tm_mon, x.tm_year)
+    return "%s %s %s" % (words["days"][x.tm_wday], date, clock) if day else clock
+
+
+def time_until(window, cal, words):
+    """The end of a window: only the hour when it is soon."""
+    return time_say(window[1], cal, words, window[1] - time.time() > 86400)
+
+
+def time_why(cal, now, words):
+    if cal.get("until") and now >= cal["until"]:
+        return words["t_until"]
+    if cal.get("since") and now < cal["since"]:
+        return words["t_since"]
+    near = min(cal["windows"], key=lambda w: abs(w[0] - now), default=(0, 0, cal.get("offset", 0)))
+    today = time.strftime("%Y-%m-%d", time.gmtime(now + near[2] * 60))
+    name = cal["names"].get(today)
+    return words["t_hours"] if name is None else name or words["t_day"]
+
+
+def time_text(name, cal, words):
+    now = time.time()
+    coming, line = next((w for w in cal["windows"] if w[0] > now), None), "=" * 66
+    rows = [(words["t_now"], time_say(now, cal, words)), (words["t_why"], time_why(cal, now, words)), (words["t_rule"], cal["rule"]),
+            (words["t_next"], "%s - %s" % (time_say(coming[0], cal, words), time_say(coming[1], cal, words, coming[1] - coming[0] > 86400)) if coming else words["t_none"])]
+    return "\n%s\n  %s\n%s\n  %s\n\n%s\n\n  %s%s.\n%s\n" % (
+        line, words["t_head"], line, words["t_closed"] % name, "\n".join("  %-14s %s" % (a + ":", b) for a, b in rows), words["t_call"], ": " + cal["contact"] if cal.get("contact") else "", line)
+
+
+def time_wait(words):
+    """PuTTY closes its window at once, so there must be time to read it."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        signal.alarm(120)
+        try:
+            input(words["t_enter"])
+        except (EOFError, OSError):
+            pass
+    return 1
+
+
+def time_hold(name, closed):
+    """closed: the key opens only the window. The shell goes first and comes back last, bash would read .bashrc of the person before the window."""
+    shell = pwd.getpwnam(name).pw_shell
+
+    def change(st):
+        u = st["users"][name]
+        if closed and shell != "/bin/sh":
+            u["shell"] = shell
+        u["held"] = 1  # 2 = closed completely, so what was cut off in the middle is done again
+    st = login_state(change)
+    if closed:
+        if shell != "/bin/sh" and run(["usermod", "-s", "/bin/sh", name])[0] or not in_group(name, SETUP_GROUP, True):
+            raise ValueError("%s could not be closed by the calendar" % name)
+        login_state(lambda st: st["users"][name].update(held=2))
+        return
+    if not in_group(name, SETUP_GROUP, False) or run(["usermod", "-s", st["users"][name].get("shell") or "/bin/bash", name])[0]:
+        raise ValueError("%s could not be opened by the calendar" % name)
+    login_state(lambda st: st["users"][name].pop("held", None))
+
+
+def time_tick():
+    """Opens and closes the accounts, says when the time ends and disconnects."""
+    with TIME_LOCK:
+        cals, st, now = times(), login_state(), time.time()
+        words = WORDS.get(st.get("lang"), WORDS["sk"])
+        for name, u in st["users"].items():
+            cal = cals.get(name)
+            try:
+                if not cal:
+                    TIME_TOLD.pop(name, None)
+                    if u.get("held") and u.get("ready"):
+                        time_hold(name, False)
+                    continue
+                window = time_open(cal, now)
+                if u.get("ready") and u.get("held", 0) != (0 if window else 2):  # before the first login it is in the window anyway
+                    time_hold(name, not window)
+                if window:
+                    if TIME_TOLD.pop(name, 0):
+                        tell_sessions(name, words["t_more"] % time_until(window, cal, words))
+                    continue
+                cut = time_cut(cal, now)
+                old = [p for p in ssh_sessions(name) if 0 < started(p) < cut - TIME_GRACE]  # later ones see only the window
+                if not old:
+                    continue
+                if now >= cut:
+                    tell_sessions(name, words["t_cut"])
+                    log("calendar: %s, %s" % (name, disconnect(name)))
+                    TIME_TOLD.pop(name, None)
+                    continue
+                step = 2 if cut - now <= 300 else 1
+                if TIME_TOLD.get(name, 0) < step:
+                    TIME_TOLD[name] = step
+                    tell_sessions(name, words["t_end"] % (time_say(cut, cal, words, False), ": " + cal["contact"] if cal.get("contact") else ""))
+            except (ValueError, OSError, KeyError) as e:
+                log("calendar: %s: %s" % (name, e))
+        write_root_hint()
+
+
+def time_keeper():
+    while True:
+        try:
+            time_tick()
+        except Exception as e:  # noqa: BLE001 - the time must be kept whatever happens
+            log("calendar: %s: %s" % (type(e).__name__, e))
+        time.sleep(15)
+
+
+def plain(text, most):
+    """Only what every console can show."""
+    text = unicodedata.normalize("NFKD", str(text).replace("\u2013", "-"))
+    return re.sub(r"[^ -~]", "", text)[:most]
+
+
+def login_time(params):
+    """The calendar of one account; "time": None = no calendar, open always."""
+    try:
+        name, cal, whole = login_user(params)["name"], params.get("time"), lambda x: type(x) is int and 0 <= x < 1 << 40
+        if name not in login_state()["users"]:
+            raise ValueError("%s has no login with a code here, nothing done" % name)
+        if cal is not None:
+            rows = cal.get("windows") if isinstance(cal, dict) else None
+            good = isinstance(rows, list) and len(rows) <= 2000 and all(isinstance(w, list) and len(w) == 3 and whole(w[0]) and whole(w[1]) and w[0] < w[1] and type(w[2]) is int and abs(w[2]) <= 900 for w in rows)
+            if not good or any(a[1] > b[0] for a, b in zip(rows, rows[1:])) or not isinstance(cal.get("names"), dict) or not re.match(r"^[0-9a-f]{8,32}\Z", str(cal.get("id"))):
+                raise ValueError("bad calendar, nothing done")
+            now, old = time.time(), times().get(name)
+            cal = {"id": cal["id"], "windows": rows, "rule": plain(cal.get("rule", ""), 200), "contact": plain(cal.get("contact", ""), 100), "format": "us" if cal.get("format") == "us" else "eu",
+                   "since": cal.get("since") if whole(cal.get("since")) else 0, "until": cal.get("until") if whole(cal.get("until")) else 0, "offset": cal.get("offset") if type(cal.get("offset")) is int else 0,
+                   "names": {str(k)[:10]: plain(v, 60) for k, v in list(cal["names"].items())[:800]}}
+            if not time_open(cal, now):  # closed in the middle of the work: also then 30 minutes
+                was = old is None or time_open(old, now)
+                cal["cut"] = int(now) + TIME_GRACE if was else time_cut(old, now)
+        time_save(name, cal)
+        time_tick()
+        if cal is None:
+            return "ok", "%s: no calendar, the login is open always" % name
+        return "ok", "%s: calendar %s, %s" % (name, cal["rule"], "open now" if time_open(cal, time.time()) else "closed now")
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        return "failed", str(e)
 
 
 def login_window():
@@ -2075,6 +2299,14 @@ def login_window():
     if not u or name not in members(SETUP_GROUP):
         print(w["closed"])
         return 1
+    cal = times().get(name)
+    if cal and not time_open(cal, time.time()):
+        print(time_text(name, cal, w))
+        return time_wait(w)
+    if u.get("held"):  # it has just opened, the agent is a few seconds late
+        time_hold(name, False)
+        print("\n%s\n" % w["t_again"])
+        return time_wait(w)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(w["tty"])
         return 1
@@ -3034,8 +3266,8 @@ class Agent:
                     result = "ok", "%d files" % self.base["backup"]["total"]
                 elif job["action"].startswith("backup_"):
                     result = backup_job(job["action"], params, yes(self.conf["ALLOW_UPDATES"]), progress)
-                elif job["action"] in ("login_pin", "login_reset", "login_unblock", "login_root"):
-                    result = {"login_pin": login_pin, "login_reset": login_reset, "login_unblock": login_unblock, "login_root": login_root}[job["action"]](params)
+                elif job["action"] in ("login_pin", "login_reset", "login_unblock", "login_root", "login_time"):
+                    result = {"login_pin": login_pin, "login_reset": login_reset, "login_unblock": login_unblock, "login_root": login_root, "login_time": login_time}[job["action"]](params)
                 else:
                     result = account_job(job["action"], params)
                 self.send_inventory()
@@ -3266,17 +3498,24 @@ def write_notice(text):
 
 def write_root_hint():
     """After the login: how to become root, only for the persons who may ("su root" wants the password from the envelope). One small file for sh."""
-    path, st = "/etc/profile.d/netbox-linux-agent.sh", login_state()
+    path, st, now = "/etc/profile.d/netbox-linux-agent.sh", login_state(), time.time()
     if not st.get("cover") or not os.path.isdir(os.path.dirname(path)):
         return
     text = ("# netbox-linux-agent: only a text after the login\n"
             "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) case \" $(id -nG 2>/dev/null) \" in *\" sudo \"*|*\" wheel \"*)\n"
             "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
-    if read(path) != text:
-        try:
-            etc_file(path, text, 0o644)
-        except OSError as e:
-            log("the hint was not written: %s" % e)
+    words = WORDS.get(st.get("lang"), WORDS["sk"])
+    for name, cal in sorted(times().items()):  # whose account is bound to the calendar reads it after every login
+        window = time_open(cal, now)
+        if window and name in st["users"]:
+            rows = [words["t_bound"] % name, cal["rule"], words["t_till"] % time_until(window, cal, words)]
+            text += "case $- in *i*) case \"$(id -un 2>/dev/null)\" in %s) printf '%%s\\n\\n' %s\n;; esac ;; esac\n" % (shlex.quote(name), shlex.quote("\n".join("  " + x for x in rows)))
+    with TIME_LOCK:
+        if read(path) != text:
+            try:
+                etc_file(path, text, 0o644)
+            except OSError as e:
+                log("the hint was not written: %s" % e)
 
 
 def tail_or_empty(path):
@@ -3295,6 +3534,7 @@ def explain(e):
 def daemon(agent):
     log("netbox-linux-agent %s, NetBox %s" % (VERSION, agent.url))
     down, agent.fresh = "", True
+    threading.Thread(target=time_keeper, daemon=True).start()
     while True:
         try:
             wait = agent.contact()
@@ -3372,6 +3612,7 @@ def main():
             agent.contact()
         except OSError as e:
             raise SystemExit(explain(e))
+        time_tick()
         return
     daemon(agent)
 

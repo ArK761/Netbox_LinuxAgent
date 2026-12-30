@@ -1,5 +1,6 @@
 """Needs NetBox:  python manage.py test netbox_linux_agent"""
 import base64
+import datetime
 import gzip
 import hashlib
 import json
@@ -7,6 +8,7 @@ import re
 import secrets
 import time
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 from pathlib import Path
 from unittest import mock
@@ -24,8 +26,8 @@ from tenancy.models import Contact, ContactGroup, Tenant
 from users.models import ObjectPermission
 from virtualization.models import VirtualMachine, VMInterface
 
-from . import accounts, agent_file, backups, companies, envelope, logins, mailer, persons, rootpw, views
-from .models import AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Person, RootPassword, Server, Settings, hash_key, Source
+from . import accounts, agent_file, backups, companies, envelope, logins, mailer, persons, rootpw, times, views
+from .models import AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Person, RootPassword, Server, Settings, hash_key, Source
 from .services import clean_inventory
 from .version import __version__, bundled_agent
 
@@ -1850,6 +1852,110 @@ class Persons(Base):
         Server.objects.update(testing=False)
         self.assertIn("Add key", users())
         self.assertNotContains(self.client.get(page), "Add a person")
+
+    def test_calendar(self):
+        """The rule, days ahead, longer now, the time format, what goes to the server and to the mail."""
+        p = self.person()
+        Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, cover="JAVOR")
+        a = AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        url, back = self.url("calendar", self.srv.pk, a.pk), lambda **d: self.client.post(url, d, follow=True)
+
+        def seen(cal=""):
+            self.agent("inventory/", {"system": {"hostname": "web1"}, "packages": [], "users": [
+                {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [], "code": {"state": "ready", "since": 5, "blocked": False, "cal": cal}}]})
+        rule = {"do": "rule", "mode": "week", "days": list("01234"), "start": "08:00", "end": "14:30", "country": "SK", "zone": "Europe/Bratislava", "since": "", "until": ""}
+        self.assertContains(back(**rule), "no code from the phone yet")
+        seen()
+        with mock.patch("netbox_linux_agent.times.holidays_known", return_value=False):
+            self.assertContains(back(**rule), "library holidays is missing")  # never silently without the holidays
+        for bad in ({"days": []}, {"zone": "Mars/Base"}, {"since": "2027-01-02T10:00", "until": "2027-01-01T10:00"}, {"start": ""}):
+            back(**{**rule, **bad})
+            self.assertFalse(AccessTime.objects.exists(), bad)
+        self.assertContains(self.client.get(url), "The login is open always")
+        now = datetime.datetime(2026, 12, 23, 9, 0, tzinfo=datetime.timezone.utc)  # Wednesday, 10:00 in Bratislava
+        with mock.patch("netbox_linux_agent.times.timezone.now", return_value=now), mock.patch("netbox_linux_agent.views.timezone.now", return_value=now):
+            page = back(**rule)
+            self.assertContains(page, "open now")
+            self.assertContains(page, "23.12.2026 14:30")
+            self.assertContains(page, "not on the server yet")
+            job = Job.objects.latest("pk")
+            cal = job.params["time"]
+            self.assertEqual((job.action, job.params["user"], cal["id"]), ("login_time", p.login, AccessTime.objects.get().sent))
+            local = [datetime.datetime.fromtimestamp(w[0], ZoneInfo("Europe/Bratislava")).strftime("%d.%m. %H:%M") for w in cal["windows"][:5]]
+            self.assertEqual(local, ["22.12. 08:00", "23.12. 08:00", "28.12. 08:00", "29.12. 08:00", "30.12. 08:00"])  # no Christmas, no weekend
+            self.assertEqual({w[2] for w in cal["windows"]}, {60, 120})  # summer time
+            self.assertTrue(all(w[1] - w[0] == 23400 for w in cal["windows"]))
+            self.assertIn("Štedrý", cal["names"]["2026-12-24"] + cal["names"]["2026-12-25"])
+            self.assertEqual(cal["names"]["2026-12-27"], "")
+            seen(cal["id"])
+            self.assertNotContains(self.client.get(url), "not on the server yet")
+            self.assertContains(self.client.get(self.url("access", self.srv.pk)), "Mon–Fri 08:00 – 14:30, except public holidays")
+            job.status = "ok"
+            job.save()
+            self.sent.clear()
+            logins.tell_owner(job)
+            self.assertIn("Mon–Fri 08:00 – 14:30", self.sent[-1][2])
+            self.assertIn("JAVOR", self.sent[-1][2])
+            self.assertNotIn(self.srv.name, self.sent[-1][2])
+            # more days ahead
+            back(do="days_off", day=["2026-12-28", "2026-12-29", "nonsense"])
+            back(do="days_on", day=["2026-12-26"], **{"from": "09:15", "to": "12:00"})
+            back(do="days_on", day=["2026-12-27"], whole="1")
+            row = AccessTime.objects.get()
+            self.assertEqual(row.special, {"2026-12-26": ["09:15", "12:00"], "2026-12-27": ["00:00", "00:00"], "2026-12-28": [], "2026-12-29": []})
+            zone = ZoneInfo("Europe/Bratislava")
+            self.assertEqual([[x.astimezone(zone).strftime("%d. %H:%M") for x in w] for w in times.windows(row)[2:5]], [["26. 09:15", "26. 12:00"], ["27. 00:00", "28. 00:00"], ["30. 08:00", "30. 14:30"]])
+            back(do="days_back", day=["2026-12-26", "2026-12-28", "2026-12-29"])
+            self.assertEqual(list(AccessTime.objects.get().special), ["2026-12-27"])
+            count = Job.objects.count()
+            for bad in ({"do": "days_off"}, {"do": "days_on", "day": ["2026-12-30"], "from": "", "to": "9"}, {"do": "longer", "hours": "999"}):
+                back(**bad)
+                self.assertEqual(Job.objects.count(), count, bad)
+            # longer: from the end of the open window, twice adds up
+            back(do="longer", hours="2")
+            self.assertContains(back(do="longer", hours="1"), "23.12.2026 17:30")
+            Settings.objects.update(time_format="us")
+            self.assertContains(self.client.get(url), "12/23/2026 5:30 PM")
+            back(do="days_off", day=["2026-12-31"])
+            self.assertEqual((Job.objects.latest("pk").params["time"]["format"], Job.objects.latest("pk").params["time"]["rule"].count("PM")), ("us", 1))
+            Settings.objects.update(time_format="eu")
+            # a night shift, a hard end, only the chosen days, every day
+            back(**{**rule, "start": "22:00", "end": "06:00", "country": "", "until": "2026-12-25T01:00"})
+            row = AccessTime.objects.get()
+            self.assertEqual([[x.astimezone(zone).strftime("%d. %H:%M") for x in w] for w in times.windows(row)[1:]], [["23. 22:00", "24. 06:00"], ["24. 22:00", "25. 01:00"], ["27. 00:00", "28. 00:00"]][:2])
+            back(**{**rule, "mode": "days"})
+            self.assertEqual(len(times.windows(AccessTime.objects.get())), 1)
+            back(do="days_back", day=["2026-12-31"])
+            back(**{**rule, "mode": "all"})
+            self.assertEqual(len(times.windows(AccessTime.objects.get())), 1)
+            self.assertContains(back(do="longer", hours="1"), "open for long")
+            # another calendar on the server (a restored backup) is put right without a mail, once a day after a failure
+            Job.objects.all().delete()
+            seen("0" * 16)
+            Server.objects.update(last_seen=now, last_inventory=now + datetime.timedelta(hours=1))
+            times.renew()
+            times.renew()
+            job = Job.objects.get()
+            self.assertEqual((job.action, "mail" in job.params, job.user), ("login_time", False, None))
+            self.assertIsNone(logins.told_owner(job, p.login))
+            job.status = "failed"
+            job.save()
+            Job.objects.update(created=now)
+            times.renew()
+            self.assertEqual(Job.objects.count(), 1)
+            Job.objects.all().delete()
+            seen(AccessTime.objects.get().sent)
+            times.renew()
+            self.assertFalse(Job.objects.exists())
+            back(do="off")
+            self.assertIsNone(Job.objects.get().params["time"])
+            self.assertContains(self.client.get(url), "The login is open always")
+        Server.objects.update(testing=False)
+        count = Job.objects.count()
+        self.assertContains(back(**rule), "only on test servers")
+        self.assertEqual(Job.objects.count(), count)
+        self.client.force_login(get_user_model().objects.create_user("nobody2"))
+        self.assertNotEqual(self.client.get(url).status_code, 200)
 
     def test_code_from_the_phone(self):
         """The call allows the first login, the second half waits for the server; reset; mails; NetBox never keeps the PIN."""

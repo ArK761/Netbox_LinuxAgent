@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from . import audit, mailer, rootpw
 from .accounts import can_view
-from .i18n import t
+from .i18n import stamp, t
 from .mailer import MailError
 from .models import AuditEvent, RootPassword, Settings
 
@@ -80,7 +80,7 @@ def stored(rec, user):
     """The end: printed and in the safe, no more reminders. Returns the problem or ""."""
     if not Settings.load().envelope_stored_mail:
         return ""
-    who, name, when = user.get_full_name() or user.username, rec.server.name, timezone.localtime(rec.stored).strftime("%d.%m.%Y %H:%M")
+    who, name, when = user.get_full_name() or user.username, rec.server.name, stamp(rec.stored)
     return tell(rec, t(f"Obálka: {name}, vytlačená a uložená", f"Envelope: {name}, printed and stored"), t(
         f"Nová obálka s heslom roota servera {name} je vytlačená a uložená v trezore.\n\nPotvrdil: {who}, {when}\n\nStarú obálku znič, už neplatí. Pripomienky končia.\n",
         f"The new envelope with the password of root of the server {name} is printed and in the safe.\n\nConfirmed by: {who}, {when}\n\nDestroy the old one, it does not work any more. The reminders end.\n"))

@@ -4,7 +4,7 @@
 {% block title %}{{ job.action|action }} #{{ job.pk }}{% endblock %}
 {% block control-buttons %}<a class="btn" href="{{ job.server.get_absolute_url }}">{{ job.server.name }}</a>{% if active and perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:job_cancel' job.pk %}">{% csrf_token %}<button class="btn">{% t "Zrušiť úlohu" "Cancel job" %}</button></form>{% endif %}{% endblock %}
 {% block content %}
-<p>{{ job.status|status }} {% t "Zadal" "Requested by" %} {{ job.user|default:"—" }}, {{ job.created|date:"d.m.Y H:i:s" }}{% if job.finished %} · {% t "dokončené" "finished" %} {{ job.finished|date:"d.m.Y H:i:s" }}{% endif %}</p>
+<p>{{ job.status|status }} {% t "Zadal" "Requested by" %} {{ job.user|default:"—" }}, {{ job.created|dts }}{% if job.finished %} · {% t "dokončené" "finished" %} {{ job.finished|dts }}{% endif %}</p>
 {% if job.params %}<p>{{ job.detail }}</p>{% endif %}
 {% if job.action == 'dist_check' and job.status == 'ok' and job.output|slice:':17' != 'nothing to update' %}
 <div class="alert alert-{% if job.packages %}danger{% else %}success{% endif %}">{% if job.packages %}<strong>{% t "Odstránia sa tieto balíčky" "These packages will be removed" %} ({{ job.packages|length }}):</strong> {{ job.packages|join:", " }}{% else %}{% t "Nič sa neodstráni." "Nothing will be removed." %}{% endif %}</div>

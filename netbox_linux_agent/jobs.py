@@ -11,9 +11,11 @@ class Envelopes(JobRunner):
     def run(self, *args, **kwargs):
         from .backups import rekey
         from .envelope import remind
+        from .times import renew
 
         rekey()  # a new key of NetBox_UserPIN
         remind()
+        renew()  # calendars of the accounts
 
 
 @system_job(interval=1440)
