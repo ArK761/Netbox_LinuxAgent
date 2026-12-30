@@ -27,7 +27,7 @@ Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a sta
 
 **Hold** (`apt-mark hold`, `Package.held`): počet na záložke Aktualizácie a v zozname serverov, názvy v Prehľade, v Balíčkoch aj ten, ktorý nie je nainštalovaný, celá tabuľka dole v Aktualizáciách. Zmenu balíčkov aj hold si agent všimne sám pri najbližšom hlásení.
 
-Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček o súbore `/opt/netbox/local_requirements.txt` (0.9.33, vzhľad podľa pluginu ISC DHCP): **červený na každej stránke**, kým je v súbore iná verzia alebo riadok chýba (čo tam je, čo tam má byť), **zelený iba v Nastaveniach**, keď sedí. Neprečítateľný súbor: žltý v Nastaveniach. Plugin súbor iba číta (`version.requirements_state`), nikdy do neho nepíše.
+Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček o súbore `/opt/netbox/local_requirements.txt` (0.9.33, vzhľad podľa pluginu ISC DHCP): **červený na každej stránke**, kým je v súbore iná verzia alebo riadok chýba (čo tam je, čo tam má byť), **zelený iba v Nastaveniach**, keď sedí. Neprečítateľný súbor: žltý v Nastaveniach. Stránka súbor iba číta (`version.requirements_state`). **Zapisuje ho inštalačný príkaz** (0.9.34): `manage.py linux_agent_update` = databáza + riadok (`requirements_write`), ostatné riadky, práva aj vlastník súboru ostanú. Keď sa zapísať nedá, príkaz pokračuje a povie to stránka.
 
 ## Čo na čo nadväzuje
 

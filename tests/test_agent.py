@@ -1138,6 +1138,31 @@ class RequirementsFile(unittest.TestCase):
             f.write(text)
         return self.v.requirements_state(self.path, "1.2.3")
 
+    def written(self, text):
+        self.state(text)
+        os.chmod(self.path, 0o640)
+        changed = self.v.requirements_write(self.path, "1.2.3")
+        self.assertEqual((self.v.requirements_state(self.path, "1.2.3"), os.stat(self.path).st_mode & 0o777), (("ok", ""), 0o640))
+        self.assertEqual(os.listdir(self.dir), ["local_requirements.txt"])  # nothing is left behind
+        with open(self.path, encoding="utf-8", newline="") as f:
+            return changed, f.read()
+
+    def test_write(self):
+        """Our line is changed in its place, the others stay exactly as they were."""
+        old = "netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.2"
+        good = old.replace("1.2.2", "1.2.3")
+        self.assertEqual(self.written("# mine\n" + old + "\nnetbox-isc-dhcp @ git+https://x/y.git@abc\n\n"), (True, "# mine\n" + good + "\nnetbox-isc-dhcp @ git+https://x/y.git@abc\n\n"))
+        self.assertEqual(self.written("a==1\n" + good + "\n"), (False, "a==1\n" + good + "\n"))
+        self.assertEqual(self.written("a==1"), (True, "a==1\n" + good + "\n"))
+        self.assertEqual(self.written("# " + old + "\n"), (True, "# " + old + "\n" + good + "\n"))
+        self.assertEqual(self.written(old + "\nb\nNetbox_Linux_Agent==1\n"), (True, good + "\nb\n"))  # twice would stop pip
+        self.assertEqual(self.written("git+https://github.com/ArK761/netbox_linuxagent.git@1.0.0\n"), (True, good + "\n"))
+        self.assertEqual(self.written(old + "\r\nb\r\n"), (True, good + "\r\nb\r\n"))
+        self.assertEqual(self.written("netbox-linux-agent-x==1\n"), (True, "netbox-linux-agent-x==1\n" + good + "\n"))
+        os.remove(self.path)
+        self.assertTrue(self.v.requirements_write(self.path, "1.2.3"))
+        self.assertEqual(self.v.requirements_state(self.path, "1.2.3"), ("ok", ""))
+
     def test_states(self):
         good = "netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@1.2.3"
         self.assertEqual(self.v.requirements_line("1.2.3"), good)

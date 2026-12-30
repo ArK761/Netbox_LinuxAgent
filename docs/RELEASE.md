@@ -1,5 +1,5 @@
-# 0.9.33
+# 0.9.34
 
-- **Upozornenie na `local_requirements.txt`**: kým je v súbore iná verzia pluginu alebo riadok chýba, na každej stránke pluginu je červený rámček, čo v ňom je a čo v ňom má byť
-- Keď riadok sedí, zelený rámček „OK“ je iba v Nastaveniach
+- **Inštalačný príkaz prepíše riadok v `local_requirements.txt` sám**. Ostatné riadky v súbore ostanú, ako sú. Súbor už netreba upravovať ručne
+- V príkaze je namiesto `migrate netbox_linux_agent` nové `linux_agent_update`, ktoré spraví databázu aj ten riadok
 - Agent sa nemení (ostáva 0.9.31), servery netreba aktualizovať. Plugin treba aktualizovať
