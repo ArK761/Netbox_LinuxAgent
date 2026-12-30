@@ -1350,7 +1350,7 @@ class Persons(Base):
         self.assertContains(self.client.get(page), "Root has no key")
         self.client.post(page, {"on": "1"})
         job = self.agent("checkin/", {"version": __version__, "allow_accounts": True})["job"]
-        self.assertEqual((job["action"], job["params"]), ("root_ssh", {"user": "root", "on": True}))
+        self.assertEqual((job["action"], job["params"]), ("root_ssh", {"user": "root", "on": True, "lang": "en"}))
         self.agent(f"job/{job['id']}/", {"status": "ok"})
         Server.objects.update(system={"root_ssh": "prohibit-password"})
         for answer, n in (("Wrong PIN.", 1), ("", 2)):  # back only with PIN and 2FA
@@ -1358,6 +1358,13 @@ class Persons(Base):
                 self.client.post(page, {"off": "1"})
             self.assertEqual(Job.objects.count(), n)
         self.assertEqual(self.client.get(self.url("account", "root_ssh")).status_code, 404)
+        for now in ("no", "prohibit-password"):  # closed already: only the message is missing
+            Server.objects.update(system={"root_ssh": now})
+            self.assertContains(self.client.get(page), "Switch on the message")
+            Server.objects.update(system={"root_ssh": now, "root_says": "yes"})
+            r = self.client.get(page)
+            self.assertNotContains(r, "Switch on the message")
+            self.assertContains(r, "Put it back")
 
     def test_new_account(self):
         p = self.person()

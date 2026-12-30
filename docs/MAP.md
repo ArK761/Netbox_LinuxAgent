@@ -99,6 +99,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
 | stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
 | nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
+| `ssh root@server` sa pýta na heslo, ktoré nikdy nezoberie | Používatelia → root → SSH prihlásenie → **Zapnúť hlášku pre root** (0.9.28, agent `root_ssh`, `ROOT_SAYS`): ukáže „Server je pod ochranou Linux Agent“ a na heslo sa nepýta. `no` ostáva `no`, cudzí Banner sa neprepíše. Hlášku vidí aj ten, kto ide na root kľúčom |
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
 

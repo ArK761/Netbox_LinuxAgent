@@ -50,7 +50,7 @@ LEVELS = ("root", "admin", "root_group", "limited", "user")
 def clean_inventory(data):
     """(fields of Server, [fields of Package])"""
     raw = data.get("system") if isinstance(data.get("system"), dict) else {}
-    system = {k: _s(raw.get(k)) for k in ("hostname", "os", "os_id", "os_version", "kernel", "arch", "manager", "root_ssh", "kernel_missing")}
+    system = {k: _s(raw.get(k)) for k in ("hostname", "os", "os_id", "os_version", "kernel", "arch", "manager", "root_ssh", "root_says", "kernel_missing")}
     system.update({k: _i(raw.get(k)) for k in ("cpus", "mem_total", "mem_available", "uptime")})
     system["ips"] = _strs(raw.get("ips"), 50, 100)
     system["disks"] = [{"mount": _s(d.get("mount")), "total": _i(d.get("total")), "pct": min(_i(d.get("pct")), 100)}

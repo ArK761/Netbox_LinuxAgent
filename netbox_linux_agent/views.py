@@ -762,14 +762,14 @@ class RootSshView(AccountBase):
     def get(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
         root = next((u for u in srv.users if u["uid"] == 0), {})
-        return render(request, TPL + "root_ssh.html", {"server": srv, "now": srv.system.get("root_ssh", ""), "why": rootpw.ready(srv, (0, 8, 14)), "job": srv.active_job,
+        return render(request, TPL + "root_ssh.html", {"server": srv, "now": srv.system.get("root_ssh", ""), "says": srv.system.get("root_says") == "yes", "why": rootpw.ready(srv, (0, 9, 28)), "job": srv.active_job,
                                                        "keys": [k for k in root.get("keys", []) if not k.get("paused")], "back": reverse("plugins:netbox_linux_agent:server_tab", args=[pk, "users"])})
 
     def post(self, request, pk):
         srv, on = get_object_or_404(Server, pk=pk, status="approved"), "on" in request.POST
-        why = rootpw.ready(srv, (0, 8, 14)) or ("" if on else accounts.confirm(request))
+        why = rootpw.ready(srv, (0, 9, 28)) or ("" if on else accounts.confirm(request))
         if not why:
-            why = queue(srv, "root_ssh", [], request, {"user": "root", "on": on})[1]
+            why = queue(srv, "root_ssh", [], request, {"user": "root", "on": on, "lang": t("sk", "en")})[1]
         if why:
             messages.error(request, why)
         else:

@@ -905,24 +905,38 @@ class RootSsh(unittest.TestCase):
     KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"a" * 32).decode() + " me"
     CONF = {"permitrootlogin": "yes", "pubkeyauthentication": "yes", "authorizedkeysfile": ".ssh/authorized_keys .ssh/authorized_keys2", "authenticationmethods": "any"}
 
-    def go(self, on, before="yes", after="prohibit-password", why="", match="", reload=True, old=""):
-        written = []
-        with mock.patch.object(nla, "sshd_config", side_effect=[{"permitrootlogin": before}, {"permitrootlogin": after}]), mock.patch.object(nla, "read", return_value=old), \
+    def go(self, on, before="yes", after="prohibit-password", why="", match="", reload=True, old="", says=True, **conf):
+        written, real = [], {"permitrootlogin": after, "banner": nla.ROOT_BANNER if says else "none"}
+        with mock.patch.object(nla, "sshd_config", side_effect=[{"permitrootlogin": before, **conf}, real]), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: old if p == nla.SSHD_FILE else nla.ROOT_SAYS["sk"]), \
                 mock.patch.object(nla, "root_key_works", return_value=why), mock.patch.object(nla, "match_for_root", return_value=match), mock.patch.object(nla, "reload_sshd", return_value=reload), \
-                mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "write_sshd", written.append):
+                mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "write_sshd", lambda text, path=None: path or written.append(text)):
             return nla.root_ssh(on)[0], written
 
     def test_switch(self):
-        on, off = nla.SSHD_ON, nla.SSHD_OFF
+        on, say, key, off = nla.sshd_text(True, True), nla.sshd_text(False, True), nla.sshd_text(True, False), nla.SSHD_OFF
+        old = "# x\n" + nla.SSHD_KEY  # as 0.8.14 wrote it: the line must stay
         self.assertEqual(self.go(True), ("ok", [on]))
         self.assertEqual(self.go(False, "prohibit-password", "yes", old=on), ("ok", [off]))
+        self.assertEqual(self.go(True, "prohibit-password", old=old), ("ok", [on]))
+        for closed in ("no", "prohibit-password"):  # closed by the server itself: only the message, never weaker, no key of root needed
+            self.assertEqual(self.go(True, closed, closed, why="no key"), ("ok", [say]))
+        self.assertEqual(self.go(True, "no", "prohibit-password"), ("failed", [say, off]))
+        self.assertEqual(self.go(True, "no", "no", says=False), ("failed", [say, off]))
         self.assertEqual(self.go(True, after="yes"), ("failed", [on, off]))  # another file wins
         self.assertEqual(self.go(True, after=None), ("failed", [on, off]))
         self.assertEqual(self.go(True, reload=False), ("failed", [on, off]))
-        self.assertNotIn("yes", on + off)
+        for conf in ({"banner": "/etc/issue.net"}, {"authenticationmethods": "publickey,keyboard-interactive"}):  # somebody has it his way
+            self.assertEqual(self.go(True, **conf), ("ok", [key]))
+            self.assertEqual(self.go(True, "no", "no", **conf), ("ok", []))
+        self.assertNotIn("yes", on + say + off)
+        for text in nla.ROOT_SAYS.values():
+            self.assertTrue(text.isascii())
+            self.assertIn("LINUX AGENT", text)
 
     def test_nothing_done(self):
-        for want, args in (("failed", {"why": "no key"}), ("failed", {"match": "x"}), ("ok", {"before": "no"}), ("ok", {"before": "prohibit-password"}), ("failed", {"before": None})):
+        for want, args in (("failed", {"why": "no key"}), ("failed", {"match": "x"}), ("failed", {"match": "x", "before": "no"}), ("failed", {"before": None}),
+                           ("ok", {"before": "no", "old": nla.sshd_text(False, True)}), ("ok", {"before": "prohibit-password", "old": nla.sshd_text(True, True)})):
             with self.subTest(args):
                 self.assertEqual(self.go(True, **args), (want, []))
         self.assertEqual((self.go("yes"), self.go(False)), (("failed", []), ("ok", [])))
@@ -1015,7 +1029,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.26", "7aaf11698b9a487f406762b9d2a48bc8386de402d7e88b686ecf19fe1808fc7a"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.28", "a19dfb79a3c6e14ef6d08aa92b1c46dc2add3a462014e8a29455a82eb75ead24"))
 
 
 if __name__ == "__main__":

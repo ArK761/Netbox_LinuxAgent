@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.26"
+VERSION = "0.9.28"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -366,13 +366,14 @@ def system():
             disks.append({"mount": mnt, "total": total, "pct": round(100 * used / (used + s.f_bavail * s.f_frsize or 1))})
     up = read("/proc/uptime").split()
     ips = re.findall(r"^\d+:\s+(\S+)\s+inet6?\s+(\S+)", run(["ip", "-o", "addr", "show", "scope", "global"])[1], re.M)
+    ssh = sshd_config()
     return {
         "hostname": socket.gethostname(), "os": osr.get("PRETTY_NAME", ""), "os_id": osr.get("ID", ""),
         "os_version": osr.get("VERSION_ID", ""), "kernel": platform.release(), "arch": platform.machine(),
         "cpus": os.cpu_count() or 0, "mem_total": int(mem.get("MemTotal", 0)) * 1024,
         "mem_available": int(mem.get("MemAvailable", 0)) * 1024, "disks": disks,
         "uptime": int(float(up[0])) if up else 0, "ips": ["%s %s" % x for x in ips][:50], "manager": manager(),
-        "kernel_missing": kernel_missing(), "root_ssh": sshd_config().get("permitrootlogin", ""),
+        "kernel_missing": kernel_missing(), "root_ssh": ssh.get("permitrootlogin", ""), "root_says": "yes" if ssh.get("banner") == ROOT_BANNER else "",
     }
 
 
@@ -891,7 +892,43 @@ def root_password(params):
 # sshd_config and the files of other people are never changed.
 SSHD_FILE = "/etc/ssh/sshd_config.d/00-netbox-linux-agent.conf"
 SSHD_OFF = "# netbox-linux-agent: nothing is set here\n"
-SSHD_ON = "# netbox-linux-agent: root only with a key (switched in NetBox)\nPermitRootLogin prohibit-password\n"
+SSHD_KEY = "PermitRootLogin prohibit-password\n"
+# Who tries root from outside learns at once that it is closed, instead of a question for a password that never works (owner, 0.9.28).
+ROOT_BANNER = "/etc/ssh/netbox-linux-agent-root.txt"
+SSHD_SAY = "Match User root\n  Banner %s\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n" % ROOT_BANNER
+ROOT_SAYS = {
+    "sk": """
+==============================================================
+  SERVER JE POD OCHRANOU LINUX AGENT
+==============================================================
+  Na ucet root sa zvonka neprihlasuje, heslo tu neplati.
+
+  Pouzi svoj ucet:        ssh -l TVOJLOGIN SERVER
+  Potom, ak smies, root:  sudo -i
+
+  Nemas ucet alebo kluc? Volaj spravcu servera.
+  Kazdy pokus sa zaznamenava.
+==============================================================
+
+""",
+    "en": """
+==============================================================
+  THIS SERVER IS PROTECTED BY LINUX AGENT
+==============================================================
+  Nobody logs in as root from outside, no password works here.
+
+  Use your own account:       ssh -l YOURLOGIN SERVER
+  Then root, if you may:      sudo -i
+
+  No account or key? Call the administrator of the server.
+  Every attempt is recorded.
+==============================================================
+
+"""}
+
+
+def sshd_text(key, say):
+    return "# netbox-linux-agent: root over SSH (switched in NetBox)\n" + (SSHD_KEY if key else "") + (SSHD_SAY if say else "")
 
 
 def sshd_config():
@@ -957,30 +994,40 @@ def reload_sshd():
     return True
 
 
-def root_ssh(on):
-    """on = root only with a key, off = as the server has it itself. Never PermitRootLogin yes from here. Open sessions go on."""
+def root_ssh(on, lang="sk"):
+    """on = root only with a key (when a password was enough till now) and a message for who tries it, off = as the server has it itself.
+    Never PermitRootLogin yes from here, "no" stays "no". Open sessions go on."""
     if not isinstance(on, bool):
         return "failed", "bad request, nothing done"
     conf, old = sshd_config(), read(SSHD_FILE)
     now = conf.get("permitrootlogin")
     if not now:
         return "failed", "there is no sshd or its configuration is wrong, nothing done"
+    says, note = False, ""
     if on:
-        if now != "yes":
-            return "ok", "nothing to do, root over SSH is already: " + now
         path = match_for_root()
-        why = "%s allows the password of root in a Match block" % path if path else root_key_works(conf)
+        why = "%s allows the password of root in a Match block" % path if path else root_key_works(conf) if now == "yes" else ""
         if why:
             return "failed", why + ", nothing done"
         if not os.path.isdir(os.path.dirname(SSHD_FILE)):
             return "failed", "this sshd does not read /etc/ssh/sshd_config.d, nothing done"
+        # a key together with something else would not work without passwords, and the message of somebody else stays
+        says = conf.get("authenticationmethods", "any") in ("any", "publickey") and conf.get("banner", "none") in ("none", ROOT_BANNER)
+        note = "" if says else ", without the message: this sshd has its own Banner or AuthenticationMethods"
+        text = sshd_text(now == "yes" or SSHD_KEY in old, says)
+        if text == old and (not says or read(ROOT_BANNER) == ROOT_SAYS.get(lang, ROOT_SAYS["sk"])) or not says and now != "yes":
+            return "ok", "nothing to do, root over SSH is already: " + now + note
     elif old in ("", SSHD_OFF):
         return "ok", "nothing to do, root over SSH: " + now
     try:
-        write_sshd(SSHD_ON if on else SSHD_OFF)
-        new = sshd_config().get("permitrootlogin")
-        if new and (not on or new == "prohibit-password") and reload_sshd():
-            return "ok", "root over SSH: " + new
+        if says:
+            write_sshd(ROOT_SAYS.get(lang, ROOT_SAYS["sk"]), ROOT_BANNER)
+        write_sshd(text if on else SSHD_OFF)
+        conf = sshd_config()
+        new = conf.get("permitrootlogin")
+        good = new == ("prohibit-password" if now == "yes" else now) and (not says or conf.get("banner") == ROOT_BANNER) if on else new
+        if good and reload_sshd():
+            return "ok", "root over SSH: " + new + (", with the message" if says else note)
     except OSError as e:
         log("sshd: %s" % e)
     write_sshd(old or SSHD_OFF)
@@ -988,12 +1035,12 @@ def root_ssh(on):
     return "failed", "sshd did not take it, everything is as before" + ("" if back else ", but sshd does not run, look at it")
 
 
-def write_sshd(text):
-    new = SSHD_FILE + ".new"
+def write_sshd(text, path=SSHD_FILE):
+    new = path + ".new"
     with open(new, "w") as f:
         f.write(text)
     os.chmod(new, 0o644)
-    os.replace(new, SSHD_FILE)
+    os.replace(new, path)
 
 
 def lock_file():
@@ -2970,7 +3017,7 @@ class Agent:
                 elif job["action"] == "root_password":
                     result = root_password(params)
                 elif job["action"] == "root_ssh":
-                    result = root_ssh(params.get("on"))
+                    result = root_ssh(params.get("on"), params.get("lang"))
                 elif job["action"] == "login_on":
                     result = login_on(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "login_set":
