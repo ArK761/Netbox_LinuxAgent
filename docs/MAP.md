@@ -166,6 +166,8 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 ## Čo ešte chýba
 
 
+- **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
+  - stav: 1 vysvetľuje sa, 2 až 7 čakajú
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
