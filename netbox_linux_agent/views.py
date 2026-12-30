@@ -521,7 +521,8 @@ class AccountView(AccountBase):
         server = request.GET.get("server", "")
         for r in rows:
             r["ticked"] = r["value"] in chosen if chosen is not None else str(r["server"].pk) == server
-        return render(request, TPL + "account.html", {
+        back = at_account(server, user) if user and any(str(r["server"].pk) == server for r in rows) else reverse("plugins:netbox_linux_agent:keys")
+        return render(request, TPL + "account.html", {"back": back,
             "action": action, "rows": rows, "confirm": action in Job.STOP_ACTIONS and any(r["critical"] for r in rows), "user": user, "fp": fp, "key": key, "service": service, "person": str(person or request.GET.get("person", "")),
             "known": known or fp, "offer": keylines.offer() if action == "key_add" else [], "persons": Person.objects.filter(ended=None) if action == "key_add" else []})
 
@@ -645,7 +646,7 @@ class DeleteAccountView(AccountOnServer):
         deleting = Job.objects.filter(server=self.srv, action="user_delete", params__user=self.user, status__in=Job.ACTIVE).exists()
         return render(request, TPL + "account_delete.html", {"fresh": backups.fresh(self.srv, self.user), "owner": Settings.load().mail_owner and AccountOwner.objects.filter(server=self.srv, username=self.user, service=False).select_related("person").first(), "srv": self.srv, "only": self.srv.pk, "user": self.user, "check": job, "waiting": deleting or bool(job and job.status in Job.ACTIVE),
                                                               "ready": bool(job and job.status == "ok" and not res["stop"]), "res": res, "size": res["size"] * 1024, "dir": folder or backups.DIR,
-                                                              "back": reverse("plugins:netbox_linux_agent:access", args=[pk]), "mail_to": backups.mail_people(request.user)})
+                                                              "back": at_account(pk, self.user), "mail_to": backups.mail_people(request.user)})
 
     def post(self, request, pk):
         u = next((x for x in self.srv.users if x["name"] == self.user), None)
@@ -693,7 +694,7 @@ class BackupView(AccountBase):
         if not rec.files and not jobs.exists():  # a backup made by 0.9.7: the agent reads the list by itself, it changes nothing
             queue(rec.server, "backup_list", [], request, {"backup": rec.pk, "user": rec.username})
         rows, (level, own) = rec.files.get("files", []), backups.advice(rec)
-        return render(request, TPL + "backup.html", {"b": rec, "advice": level, "mail_to": backups.mail_people(request.user), "reading": jobs.filter(status__in=Job.ACTIVE).exists(), "own": own, "srv": rec.server, "only": pk, "scripts": [x for x in rows if x[2]], "others": [x for x in rows if not x[2] and x[0].startswith("/home/")],
+        return render(request, TPL + "backup.html", {"b": rec, "back": reverse("plugins:netbox_linux_agent:access", args=[pk]) + "#la-backups", "advice": level, "mail_to": backups.mail_people(request.user), "reading": jobs.filter(status__in=Job.ACTIVE).exists(), "own": own, "srv": rec.server, "only": pk, "scripts": [x for x in rows if x[2]], "others": [x for x in rows if not x[2] and x[0].startswith("/home/")],
                                                      "outside": [x for x in rows if not x[2] and not x[0].startswith("/home/")],
                                                      "more": rec.files.get("total", 0) - len(rows), "res": backups.links(rec.report)})
 
@@ -1121,7 +1122,7 @@ class CalendarView(AccountBase):
         return render(request, TPL + "calendar.html", {
             "server": srv, "a": a, "p": a.person, "row": row, "job": srv.active_job, "form": form or CalendarForm(instance=row), "why": times.why_not(srv), "state": times.status(a), "zones": times.zones(),
             "months": times.months(row, first.year, first.month) if row.on else [], "days": [t(*x) for x in times.DAYS], "before": step(-3) if first > today.replace(day=1) else "", "after": step(3), "month": step(0), "hours": self.HOURS,
-            "known": times.holidays_known(), "own": (row.start, row.end) if row.mode == "week" else (time(8), time(16)), "back": reverse("plugins:netbox_linux_agent:access", args=[pk])})
+            "known": times.holidays_known(), "own": (row.start, row.end) if row.mode == "week" else (time(8), time(16)), "back": at_account(pk, a.username)})
 
     def post(self, request, pk, number):
         srv, a = self.account(pk, number)
@@ -1305,6 +1306,12 @@ class PersonView(AccountBase):
     CALL = "linux_agent_call"  # the first half matched: the second one is shown for a while
 
     @staticmethod
+    def at(request):
+        """?at= : opened from an account of this server, so the arrow leads back there."""
+        at = request.GET.get("at", "")
+        return f"?at={at}" if at.isdecimal() else ""
+
+    @staticmethod
     def making(p):
         return Job.objects.filter(status__in=Job.ACTIVE, action__in=("user_add", "login_on", "login_reset"), params__user=p.login).exists()
 
@@ -1323,11 +1330,12 @@ class PersonView(AccountBase):
         p = get_object_or_404(Person.objects.select_related("user", "contact"), pk=pk)
         second, wait, bad = self.second_half(request, p)
         known = {(o.server_id, o.username) for o in p.accounts.all()}
+        back = next((at_account(*x) for x in sorted(known) if self.at(request) == f"?at={x[0]}"), reverse("plugins:netbox_linux_agent:persons"))
         same = [(s, u["name"]) for s in Server.objects.filter(status="approved") for u in s.users
                 if u["name"] == p.login and u["uid"] and (s.pk, u["name"]) not in known]
         keys = {k["fp"]: k for k in accounts.all_keys()}
         taken = {(o.server_id, o.username) for o in AccountOwner.objects.filter(username=p.login)}
-        return render(request, TPL + "person.html", {
+        return render(request, TPL + "person.html", {"back": back, 
             "p": p, "only_pin": p.pub_key and (p.own_key or (bool(p.pin_told) or not p.pin_valid) and any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "again": [a.server.name for a in logins.restartable(p)], "done": bool(p.pin_told) and (p.pin_told < timezone.now() - persons.SHOWN or bool(logins.restartable(p)) and not any(c.get("state") in ("setup", "open") for _, c in logins.places(p))), "twins": p.twins, "second": second, "second_wait": wait, "second_bad": bad, "second_nowhere": bool(second) and not request.session[self.CALL]["jobs"], "making": self.making(p), "warnings": persons.warnings(p), "problem": mailer.problem(), "accounts": logins.places(p),
             "same": [x for x in same if (x[0].pk, x[1]) not in taken], "keys": [(o, keys.get(o.fp)) for o in p.keys.order_by("pk")], "places": persons.key_places(p), "others": persons.other_keys(p),
             "contact": Settings.load().admin_contact})
@@ -1340,7 +1348,7 @@ class PersonView(AccountBase):
         if do == "call" and self.making(get_object_or_404(Person, pk=pk)):  # the PIN would miss the server
             messages.warning(request, t("Účet sa na serveri ešte pripravuje. Počkaj, kým pri ňom bude „čaká na telefonát“, a potom over prvú polovicu.",
                                         "The account is still being prepared on the server. Wait until it says “waits for the call” and then check the first half."))
-            return redirect("plugins:netbox_linux_agent:person", pk=pk)
+            return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request))
         if do == "restart":
             p, srv = get_object_or_404(Person, pk=pk, ended=None), request.GET.get("server", "")
             why = accounts.confirm(request, second=False)  # not by mistake (owner, 0.9.21)
@@ -1353,7 +1361,7 @@ class PersonView(AccountBase):
             else:
                 messages.success(request, t("Konto je resetované, odišli tri maily: čo zmazať, prvá polovica PIN-u a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu PIN-u.",
                                             "The account is reset, three mails were sent: what to delete, the first half of the PIN and the key. Within a minute it waits for the call, then check the first half of the PIN here."))
-            return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + "#la-top")
+            return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request) + "#la-top")
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
             if p.ended and do != "reopen":
@@ -1385,7 +1393,7 @@ class PersonView(AccountBase):
                     audit.log("person_reopen", None, request, p.login)
             except ValueError as e:  # reopen
                 messages.error(request, str(e))
-                return redirect(p.get_absolute_url())
+                return redirect(p.get_absolute_url() + self.at(request))
             except mailer.MailError as e:
                 audit.log({"send_pin": "person_pin", "new_pin": "person_new_pin", "send_key": "person_key"}[do], None, request, p.login, ok=False)
                 messages.error(request, str(e))
@@ -1398,7 +1406,7 @@ class PersonView(AccountBase):
                 self.end(request, x)
         elif do == "reopen":
             tell(request, t(f"Osoba je znova otvorená: {p}", f"Person opened again: {p}"))
-        return redirect(p.get_absolute_url() + "#la-top")  # without it the browser keeps #la-call and stays below the result
+        return redirect(p.get_absolute_url() + self.at(request) + "#la-top")  # without it the browser keeps #la-call and stays below the result
 
     def restart(self, request, p):
         """As if the account was new, but it and its files stay (owner, 0.9.20): the old code ends, a new PIN and key go out, all keys

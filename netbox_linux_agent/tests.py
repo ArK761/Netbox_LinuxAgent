@@ -1887,6 +1887,22 @@ class Persons(Base):
         self.assertIn("Add key", users())
         self.assertNotContains(self.client.get(page), "Add a person")
 
+    def test_way_back(self):
+        """Every page opened from an account leads back to it with the arrow (owner, 0.9.36)."""
+        p = self.person()
+        Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, accounts_on=True, cover="JAVOR")
+        a = AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        self.agent("inventory/", {"system": {"hostname": "web1"}, "packages": [], "users": [
+            {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [], "code": {"state": "ready", "since": 5, "blocked": False}}]})
+        pk, there = self.srv.pk, f"?server={self.srv.pk}&user={p.login}"
+        home = f'id="la-back" href="{self.url("access", pk)}#acc-{p.login}"'
+        for page in (self.url("calendar", pk, a.pk), self.url("account", "key_add") + there, self.url("owner") + there, self.url("caretakers", pk) + f"?user={p.login}",
+                     self.url("account_delete", pk) + f"?user={p.login}", self.url("person", p.pk) + f"?at={pk}"):
+            self.assertIn(home, self.client.get(page).content.decode(), page)
+        for page, to in ((self.url("person", p.pk), "persons"), (self.url("person", p.pk) + "?at=x", "persons"), (self.url("person", p.pk) + "?at=999999", "persons"), (self.url("account", "key_add"), "keys")):
+            self.assertIn(f'id="la-back" href="{self.url(to)}"', self.client.get(page).content.decode(), page)
+        self.assertNotContains(self.client.get(self.url("access", pk)), 'id="la-back"')
+
     def test_calendar(self):
         """The rule, days ahead, longer now, the time format, what goes to the server and to the mail."""
         p = self.person()

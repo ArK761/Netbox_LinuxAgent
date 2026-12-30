@@ -1,7 +1,6 @@
 {% extends 'netbox_linux_agent/base.html' %}
 {% load linux_agent %}
 {% block title %}{% t "Záloha účtu" "Backup of the account" %} {{ b.username }}{% endblock %}
-{% block control-buttons %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:access' srv.pk %}">{% t "Späť na server" "Back to the server" %}</a>{% endblock %}
 {% block content %}<div class="card mb-3" data-live="backup"><table class="table card-table"><tbody>
 <tr><th class="w-25">{% t "Server" "Server" %}</th><td>{{ srv.name }}</td></tr>{% if b.person %}<tr><th>{% t "Patril" "Belonged to" %}</th><td>{{ b.person.name }}</td></tr>{% endif %}
 <tr><th>{% t "Vytvorená" "Made" %}</th><td>{{ b.created|dt }}, {{ b.made_by }}</td></tr>

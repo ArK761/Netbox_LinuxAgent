@@ -1,4 +1,4 @@
-# 0.9.35
+# 0.9.36
 
-- **Kalendár účtu má viditeľné tlačidlo**: Server → Prístup → pri účte „Kalendár: kedykoľvek“ (alebo jeho pravidlo), a ešte raz medzi tlačidlami pod účtom. Doteraz to bol iba malý odkaz bez názvu
+- **Šípka Späť** vľavo hore na každej stránke otvorenej z účtu: kalendár, pridanie kľúča, komu patrí, správcovia, zmazanie účtu, záloha aj osoba. Vráti ťa na ten istý účet a nechá ho rozbalený
 - Agent sa nemení (ostáva 0.9.31), servery netreba aktualizovať. Plugin treba aktualizovať
