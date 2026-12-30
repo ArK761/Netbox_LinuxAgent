@@ -334,8 +334,8 @@ class Pages(Base):
                 self.assertNotIn(b"<script>x</script>", r.content)
                 self.assertContains(r, f"Linux Agent v{__version__}", 1)
                 self.assertContains(r, f">netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@{__version__}</code>", 1)
-        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), "eva")
-        self.assertNotContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), "daemon")
+        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users"), follow=True), "eva")
+        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), 'data-in="la-system" hidden')  # daemon is folded
         self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "software")), "/opt/netbox")
 
     def test_rights(self):
@@ -700,7 +700,7 @@ class Accounts(Base):
         for u in (self.add, reverse("plugins:netbox_linux_agent:keys"), reverse("plugins:netbox_linux_agent:audit")):
             self.assertEqual(self.client.get(u).status_code, 403)
         self.assertEqual(self.client.post(self.add, {"target": self.target, "key": KEY, "person": self.whose().pk}).status_code, 403)
-        self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"]), follow=True).status_code, 404)
         self.client.post(reverse("plugins:netbox_linux_agent:server_run", args=[self.srv.pk]), {"action": "user_lock"})
         self.assertEqual(Job.objects.count(), 1)
         self.assertEqual(list(Job.seen_by(bob)), [])
@@ -723,7 +723,7 @@ class Accounts(Base):
         self.assertEqual(Job.objects.count(), 1)  # never root
         self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:keys")), "SHA256:abc")
         for page in (reverse("plugins:netbox_linux_agent:keys"), reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])):
-            self.assertContains(self.client.get(page), "RSA 1024 bit")
+            self.assertContains(self.client.get(page, follow=True), "RSA 1024 bit")
         self.assertEqual([accounts.key_strength({"type": x, "bits": n}) for x, n in (("ssh-dss", 1024), ("ssh-rsa", 1024), ("ssh-rsa", 2048), ("ssh-rsa", 4096), ("ssh-ed25519", 0))], [0, 0, 1, 2, 2])
         self.assertEqual(self.client.get(self.add).status_code, 200)
         r = self.client.get(reverse("plugins:netbox_linux_agent:audit"))
@@ -784,7 +784,7 @@ class Accounts(Base):
             self.assertIsNone(views.queue(self.srv, "key_remove", [], None, {"user": "eva"}, confirmed=True)[0])
             self.assertIsNone(views.queue(self.srv, "user_lock", [], None, {"user": "eva"})[0])
             for page in (reverse("plugins:netbox_linux_agent:keys"), reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])):
-                self.assertContains(self.client.get(page), "critical")
+                self.assertContains(self.client.get(page, follow=True), "critical")
             self.client.post(url("key_pause"), good)
             job = Job.objects.get()
             self.assertEqual(job.action, "key_pause")
@@ -812,7 +812,7 @@ class Accounts(Base):
         self.assertEqual(Caretaker.objects.count(), 3)
         self.assertEqual((Job.objects.count(), Person.objects.count()), (0, 0))  # an information only
         for where in (page, page + f"?group={it.pk}", page + f"?group={apps.pk}", page + "?q=jano", reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])):
-            self.assertContains(self.client.get(where), "IT / Apps")
+            self.assertContains(self.client.get(where, follow=True), "IT / Apps")
         for where in (page + f"?group={net.pk}", page + "?q=zzz"):
             self.assertContains(self.client.get(where), "Nothing yet")
         self.assertContains(self.client.get(page), "0911")
@@ -899,7 +899,7 @@ class Accounts(Base):
         self.on()
         other = Server.objects.create(name="other", status="approved")
         Server.objects.update(accounts_on=False)
-        url, tab = (reverse(f"plugins:netbox_linux_agent:{n}", args=a) for n, a in (("accounts_here", [self.srv.pk]), ("server_tab", [self.srv.pk, "users"])))
+        url, tab = (reverse(f"plugins:netbox_linux_agent:{n}", args=a) for n, a in (("accounts_here", [self.srv.pk]), ("access", [self.srv.pk])))
         self.client.force_login(get_user_model().objects.create_user("bob"))
         self.assertEqual(self.client.post(url, {"on": "1"}).status_code, 403)
         self.client.force_login(self.admin)
@@ -1349,10 +1349,10 @@ class Persons(Base):
         self.agent("checkin/", {"version": __version__, "allow_accounts": True})
         self.assertContains(self.client.post(page, {"on": "1"}, follow=True), "only on test servers")
         Server.objects.update(testing=True, system={"root_ssh": "yes"})
-        self.assertContains(self.client.get(page), "Root has no key")
+        self.assertContains(self.client.get(page, follow=True), "has no key")
         self.client.post(page, {"on": "1"})
         job = self.agent("checkin/", {"version": __version__, "allow_accounts": True})["job"]
-        self.assertEqual((job["action"], job["params"]), ("root_ssh", {"user": "root", "on": True, "lang": "en"}))
+        self.assertEqual((job["action"], job["params"]), ("root_ssh", {"user": "root", "on": True}))
         self.agent(f"job/{job['id']}/", {"status": "ok"})
         Server.objects.update(system={"root_ssh": "prohibit-password"})
         for answer, n in (("Wrong PIN.", 1), ("", 2)):  # back only with PIN and 2FA
@@ -1362,11 +1362,45 @@ class Persons(Base):
         self.assertEqual(self.client.get(self.url("account", "root_ssh")).status_code, 404)
         for now in ("no", "prohibit-password"):  # closed already: only the message is missing
             Server.objects.update(system={"root_ssh": now})
-            self.assertContains(self.client.get(page), "Switch on the message")
+            Job.objects.all().delete()
+            self.assertContains(self.client.get(page, follow=True), 'aria-checked="false" name="on" value="1">')  # one click
             Server.objects.update(system={"root_ssh": now, "root_says": "yes"})
-            r = self.client.get(page)
-            self.assertNotContains(r, "Switch on the message")
-            self.assertContains(r, "Put it back")
+            self.assertContains(self.client.get(page, follow=True), 'aria-checked="true" name="off" value="1" data-ask-pin="2"')  # weaker: PIN + 2FA
+        users = Server.objects.get().users
+        next(u for u in users if u["name"] == "root")["keys"] = [{"type": "ssh-ed25519", "bits": 256, "fp": "SHA256:x", "comment": "my-key", "paused": False}]
+        Server.objects.update(system={"root_ssh": "yes"}, users=users)
+        self.assertContains(self.client.get(page, follow=True), "my-key. Is at least one yours")  # nobody closes the way for herself
+
+    def test_one_tab(self):
+        """People and accounts together, every account once; the envelope of root is only a link, or a warning when it does not work."""
+        p, page = self.person(), self.url("access", self.srv.pk)
+        users = [{"name": n, "uid": i, "level": lv, "human": h, "login": h, "local": True, "password": "locked", "keys": []} for n, i, lv, h in (
+            ("root", 0, "root", True), ("toor", 0, "root", True), (p.login, 1001, "user", True), ("backup2", 1002, "user", True), ("daemon", 1, "user", False))]
+        Server.objects.update(testing=True, agent_version=__version__, allow_accounts=True, users=users)
+        AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        self.assertRedirects(self.client.get(self.url("server_tab", self.srv.pk, "users")), page)
+        html = self.client.get(page).content.decode()
+        self.assertEqual([html.count(f'<tr id="acc-{u["name"]}" hidden>') for u in users], [1] * 5)
+        self.assertEqual((html.count("another account with the rights of root"), html.count("root has no envelope")), (1, 1))
+        self.assertLess(html.index('id="acc-backup2"'), html.index('id="la-system"'))
+        self.assertLess(html.index('id="la-system"'), html.index('id="acc-daemon"'))
+        self.assertNotIn('/user_lock/?server=%d&user=daemon' % self.srv.pk, html)
+        rec = RootPassword.objects.create(server=self.srv, envelope=True, stored=timezone.now(), changed=timezone.now())
+        self.assertContains(self.client.get(page), "the password is in the envelope")
+        RootPassword.objects.filter(pk=rec.pk).update(stored=None)
+        self.assertContains(self.client.get(page), "the envelope is not right")
+        # locking right from the row; a critical account asks for the PIN and 2FA there
+        r = self.client.post(self.url("account", "user_lock") + f"?server={self.srv.pk}&user=backup2", {"target": f"{self.srv.pk}:backup2"})
+        self.assertEqual((r.url, Job.objects.get().action), (page + "#acc-backup2", "user_lock"))
+        Job.objects.all().delete()
+        Server.objects.update(critical=["backup2"])
+        self.assertContains(self.client.get(page), 'user=backup2" data-ask-pin="2" data-ask="The password')
+        self.client.post(self.url("account", "user_lock") + f"?server={self.srv.pk}&user=backup2", {"target": f"{self.srv.pk}:backup2"})
+        self.assertFalse(Job.objects.exists())
+        with mock.patch("netbox_linux_agent.accounts.switched_on", return_value=False):  # only to read
+            r = self.client.get(page, follow=True)
+            self.assertContains(r, 'id="acc-backup2"')
+            self.assertNotContains(r, "user_lock")
 
     def test_new_account(self):
         p = self.person()
@@ -1473,7 +1507,7 @@ class Persons(Base):
         for action in ("user_delete", "backup_open", "backup_restore", "backup_delete"):
             self.assertIn("2FA", views.queue(self.srv, action, [], None, {"user": "admin"})[1])
         for x in (self.url("access", self.srv.pk), self.url("server_tab", self.srv.pk, "users")):
-            self.assertContains(self.client.get(x), "Delete the account", 1)
+            self.assertContains(self.client.get(x, follow=True), "Delete the account", 1)
         yes = mock.patch("netbox_linux_agent.accounts.confirm", return_value="")
 
         def run(status, output="", users=(), base=None):
@@ -1771,7 +1805,7 @@ class Persons(Base):
         for source, contact_ok, user_ok in (("", False, False), ("contacts", True, False), ("users", False, True), ("both", True, True)):
             Settings.objects.update(people_from=source)
             for page in (access, users, choose):
-                self.assertEqual("la-people-from" in self.client.get(page).content.decode(), not source, (page, source))
+                self.assertEqual("la-people-from" in self.client.get(page, follow=True).content.decode(), not source, (page, source))
             for page in (access, choose):
                 html = self.client.get(page).content.decode()
                 self.assertEqual((contact_url in html, user_url in html), (contact_ok, user_ok), (page, source))
@@ -1845,7 +1879,7 @@ class Persons(Base):
         self.assertRedirects(r, f"{page}?person={p.pk}", fetch_redirect_response=False)
         self.assertContains(self.client.get(f"{page}?person={p.pk}"), "ab123456")
         self.assertNotContains(self.client.post(self.url("person_add_contact", self.contact.pk) + "?next=//evil.sk/", {"login": "x"}), "evil.sk", status_code=404)
-        users = lambda: self.client.get(self.url("server_tab", self.srv.pk, "users") + "?all=1").content.decode()  # noqa: E731
+        users = lambda: self.client.get(self.url("server_tab", self.srv.pk, "users"), follow=True).content.decode()  # noqa: E731
         self.agent("inventory/", {**INV, "users": [{"name": "root", "uid": 0, "level": "root", "human": True, "login": True, "local": True, "password": "set", "keys": []}]})
         self.assertNotIn("Add key", users())
         self.assertFalse(accounts.targets("key_add", "root"))
@@ -2026,7 +2060,7 @@ class Persons(Base):
         self.agent(f"job/{got['id']}/", {"status": "ok"})
         level[0] = "user"
         seen("ready", 1700000000)
-        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "Give root")
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="root_on"')
         self.at("hours", login_hours=0, root_hours=25)
         self.assertFalse(Job.objects.filter(action="login_set").exists())
         self.at("hours", login_hours=0, root_hours=2)
@@ -2236,7 +2270,7 @@ class Persons(Base):
         self.assertEqual(AccountOwner.objects.get().person, p)
         self.assertEqual(Job.objects.count(), 0)  # nothing on the server
         self.assertContains(self.client.get(self.url("keys")), "Jozko Novak")
-        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users")), "Jozko Novak")
+        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "users"), follow=True), "Jozko Novak")
         self.assertContains(self.client.get(self.url("person", p.pk)), "stranger")  # a key of nobody in her account
         self.do(p, "send_pin")
         Job.objects.create(server=self.srv, action="refresh", user=self.admin)  # a running job does not stop it

@@ -7,9 +7,9 @@
 | Stránka | Adresa (za `/plugins/linux-agent/`) | Trieda vo `views.py` | Šablóna | Logika |
 |---|---|---|---|---|
 | Servery, detail so záložkami | `servers/`, `servers/<pk>/<tab>/` | ServersView, ServerView | servers, server_* | models |
-| **Prístup** (záložka) | `servers/<pk>/access/` | AccessView | server_access | access, logins, persons |
+| **Prístup** (jediná záložka o ľuďoch a účtoch, 0.9.30) | `servers/<pk>/access/#acc-<účet>`, stará `…/users/` presmeruje | AccessView | server_access → `_accounts`, `_account_row`, `_account_more` | access (`everybody`, `root`), logins, persons |
 | Obálka (záložka) | `servers/<pk>/envelope/` | EnvelopeView | server_envelope | envelope, rootpw |
-| SSH prihlásenie roota | `servers/<pk>/root-ssh/` | RootSshView | root_ssh | rootpw |
+| Prepínač Hláška pre root | `servers/<pk>/root-ssh/` (iba POST, inak späť na Prístup) | RootSshView | `_accounts` | rootpw |
 | Zmazať účet, záloha účtu | `servers/<pk>/delete-account/`, `servers/<pk>/backup/<id>/` | DeleteAccountView, BackupView | account_delete, backup | backups |
 | Akcie s účtom a kľúčom | `servers/accounts/<akcia>/`, `keys/key_*/` | AccountView | account | accounts |
 | SSH kľúče | `keys/` | KeysView | keys | accounts, keylines |
@@ -76,6 +76,8 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 ## Dohodnuté s majiteľom, nemeniť bez opýtania
 
+- **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka, systémové zbalené. Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a kritický sa potvrdia v riadku, pri kritickom účte s PIN + 2FA (`data-ask-pin="2"`).
+- **Root a obálka**: funkčná = zelený odkaz na záložku Obálka, inak výstraha (nemá obálku, alebo prečo nie je v poriadku). Záložka Obálka sa nemení. Ďalší účet s uid 0 má červenú výstrahu.
 - **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
 - **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
 - Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
@@ -102,7 +104,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
 | stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
 | nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
-| `ssh root@server` sa pýta na heslo, ktoré nikdy nezoberie | Používatelia → root → SSH prihlásenie → **Zapnúť hlášku pre root** (0.9.28, agent `root_ssh`, `ROOT_SAYS`): ukáže „Server je pod ochranou Linux Agent“ a na heslo sa nepýta. `no` ostáva `no`, cudzí Banner sa neprepíše. Hlášku vidí aj ten, kto ide na root kľúčom |
+| `ssh root@server` sa pýta na heslo, ktoré nikdy nezoberie | Prístup → riadok root → prepínač **Hláška pre root** (0.9.30, agent `root_ssh`, `ROOT_SAYS`): rámček PROTECTED SERVER, vždy po anglicky, a na heslo sa nepýta. Bez farieb, ssh ich pred prihlásením vypíše ako text; bez mena servera, vidí to hocikto. Nový text si agent po aktualizácii vymení sám (`root_says_again`). `no` ostáva `no`, cudzí Banner sa neprepíše. Hlášku vidí aj ten, kto ide na root kľúčom |
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
 
@@ -169,12 +171,6 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - koniec ÚČTU: zablokuje sa celý aj s cronom
   - platnosť KĽÚČA do dátumu; kľúč nepoužitý 7 dní od telefonátu sa pozastaví
   - mail osobe aj správcovi 14, 7 a 1 deň vopred a v deň konca, v NetBoxe tlačidlo PREDĹŽIŤ
-- **NÁVRH, ešte neodsúhlasený: spojiť záložky Prístup a Používatelia do jednej** (po 0.9.29)
-  - hore riadok root: prepínač Hláška, stav SSH (iba kľúčom, zakázané, aj heslom), Obálka. Zapnúť jedným klikom; čo server oslabí (vrátiť pôvodné), pýta PIN + 2FA v riadku. Kým root ide aj heslom, prepínač najprv ukáže jeho kľúče, aby si nikto nezatvoril cestu
-  - ľudia: meno, účet, prepínač Root, Kalendár, stav prihlásenia, jedno hlavné tlačidlo podľa stavu (Zavolať mu, Odblokovať); ostatné sa rozbalí v riadku (Reset 2FA, Reset konta, Zmeniť login, kľúče, zablokovať, zmazať)
-  - účty bez človeka a služby: Komu patrí, Správcovia, Kritický, kľúče, zablokovať, zmazať
-  - systémové účty bez prihlásenia zbalené dole
-  - nič z dnešných dvoch záložiek sa nesmie stratiť; stará adresa `users` presmeruje
 - **ÚLOHA: root na čas a `-la` po zobratí roota** (majiteľ chce, zapísané po 0.9.24; prístup podľa kalendára je hotový v 0.9.29)
   - root na čas rovnakým kalendárom (`times.py`), po skončení zanikne sám
   - po zobratí roota ostane `-la` ešte 30 dní, koniec sa posunie na najbližší pracovný deň, potom sa zablokuje, nemaže sa; vopred mail

@@ -37,7 +37,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.29"
+VERSION = "0.9.30"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -930,35 +930,17 @@ SSHD_KEY = "PermitRootLogin prohibit-password\n"
 # Who tries root from outside learns at once that it is closed, instead of a question for a password that never works (owner, 0.9.28).
 ROOT_BANNER = "/etc/ssh/netbox-linux-agent-root.txt"
 SSHD_SAY = "Match User root\n  Banner %s\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n" % ROOT_BANNER
-ROOT_SAYS = {
-    "sk": """
-==============================================================
-  SERVER JE POD OCHRANOU LINUX AGENT
-==============================================================
-  Na ucet root sa zvonka neprihlasuje, heslo tu neplati.
+# Always English (owner, 0.9.30), in the same frame as the notice after the login. No colours: ssh shows them before the login as \\033[32m.
+ROOT_SAYS = """PROTECTED SERVER
+Guard         Linux Agent
+Managed       NetBox
+Root login    closed, no password works here
 
-  Pouzi svoj ucet:        ssh -l TVOJLOGIN SERVER
-  Potom, ak smies, root:  sudo -i
+Your login    ssh -l YOURLOGIN SERVER
+Then root     sudo -i  (only if you may)
 
-  Nemas ucet alebo kluc? Volaj spravcu servera.
-  Kazdy pokus sa zaznamenava.
-==============================================================
-
-""",
-    "en": """
-==============================================================
-  THIS SERVER IS PROTECTED BY LINUX AGENT
-==============================================================
-  Nobody logs in as root from outside, no password works here.
-
-  Use your own account:       ssh -l YOURLOGIN SERVER
-  Then root, if you may:      sudo -i
-
-  No account or key? Call the administrator of the server.
-  Every attempt is recorded.
-==============================================================
-
-"""}
+Every attempt is recorded.
+Authorized persons only."""
 
 
 def sshd_text(key, say):
@@ -1028,7 +1010,7 @@ def reload_sshd():
     return True
 
 
-def root_ssh(on, lang="sk"):
+def root_ssh(on):
     """on = root only with a key (when a password was enough till now) and a message for who tries it, off = as the server has it itself.
     Never PermitRootLogin yes from here, "no" stays "no". Open sessions go on."""
     if not isinstance(on, bool):
@@ -1049,13 +1031,13 @@ def root_ssh(on, lang="sk"):
         says = conf.get("authenticationmethods", "any") in ("any", "publickey") and conf.get("banner", "none") in ("none", ROOT_BANNER)
         note = "" if says else ", without the message: this sshd has its own Banner or AuthenticationMethods"
         text = sshd_text(now == "yes" or SSHD_KEY in old, says)
-        if text == old and (not says or read(ROOT_BANNER) == ROOT_SAYS.get(lang, ROOT_SAYS["sk"])) or not says and now != "yes":
+        if text == old and (not says or root_said()) or not says and now != "yes":
             return "ok", "nothing to do, root over SSH is already: " + now + note
     elif old in ("", SSHD_OFF):
         return "ok", "nothing to do, root over SSH: " + now
     try:
         if says:
-            write_sshd(ROOT_SAYS.get(lang, ROOT_SAYS["sk"]), ROOT_BANNER)
+            write_sshd(notice_frame(ROOT_SAYS, False), ROOT_BANNER)
         write_sshd(text if on else SSHD_OFF)
         conf = sshd_config()
         new = conf.get("permitrootlogin")
@@ -1071,10 +1053,28 @@ def root_ssh(on, lang="sk"):
 
 def write_sshd(text, path=SSHD_FILE):
     new = path + ".new"
-    with open(new, "w") as f:
+    with open(new, "w", encoding="utf-8") as f:
         f.write(text)
     os.chmod(new, 0o644)
     os.replace(new, path)
+
+
+def root_said():
+    """Is the message on the disk the one of this version?"""
+    try:
+        with open(ROOT_BANNER, encoding="utf-8") as f:
+            return f.read() == notice_frame(ROOT_SAYS, False)
+    except (OSError, ValueError):
+        return False
+
+
+def root_says_again():
+    """After an update of the agent the new text, where the message is on. sshd reads the file at every login, nothing is reloaded."""
+    if ROOT_BANNER in read(SSHD_FILE) and not root_said():
+        try:
+            write_sshd(notice_frame(ROOT_SAYS, False), ROOT_BANNER)
+        except OSError as e:
+            log("the message for root was not written: %s" % e)
 
 
 def lock_file():
@@ -3249,7 +3249,7 @@ class Agent:
                 elif job["action"] == "root_password":
                     result = root_password(params)
                 elif job["action"] == "root_ssh":
-                    result = root_ssh(params.get("on"), params.get("lang"))
+                    result = root_ssh(params.get("on"))
                 elif job["action"] == "login_on":
                     result = login_on(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "login_set":
@@ -3347,6 +3347,7 @@ class Agent:
         if ans.get("inventory") or self.fresh or codes != self.codes or self.packages_changed():
             self.send_inventory()
             self.fresh, self.codes = False, codes
+        root_says_again()
         write_root_hint()
         if isinstance(ans.get("notice"), str):  # not from an older NetBox
             write_notice(ans["notice"])
@@ -3460,12 +3461,12 @@ class Agent:
         return ans
 
 
-def notice_frame(text):
+def notice_frame(text, colour=True):
     """The text in a frame, the first line is the title. The colours are only from here, control characters from the text are thrown away."""
     rows = ["".join(c for c in x if c.isprintable()).rstrip()[:74] for x in text.strip("\r\n").split("\n")[:20]]
     if not any(rows):
         return ""
-    width, green, bold, end = max(48, *map(len, rows)), "\033[32m", "\033[1;32m", "\033[0m"
+    width, green, bold, end = max(48, *map(len, rows)), *(("\033[32m", "\033[1;32m", "\033[0m") if colour else ("", "", ""))
     side = green + "\u2551" + end
     body = ["%s  %s%s%s  %s" % (side, bold if i == 0 else "", x.ljust(width), end if i == 0 else "", side) for i, x in enumerate(rows)]
     line = "\u2550" * (width + 4)

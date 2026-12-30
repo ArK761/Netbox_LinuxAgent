@@ -1,15 +1,42 @@
-"""Tab Access of one server: who gets there and what she may do. A person is chosen from the contact groups of NetBox, she gets her own account,
+"""Tab Access of one server, the only one about people and accounts (0.9.30): who gets there and what she may do. A person is chosen from the contact groups of NetBox, she gets her own account,
 key and code from the phone. Two levels = two accounts, each with its own key
 and code: x-lu is ordinary and never gets root, x-la may become root (sudo -i asks for a new code)."""
-from . import accounts, logins, mailer, times
+from . import accounts, companies, envelope, logins, mailer, rootpw, times
 from .i18n import t
-from .models import AccountOwner, AuditEvent, Job
+from .models import AccountOwner, AuditEvent, Job, RootPassword
 from .persons import bad_login
 
 
-def rows(server):
+ORDER = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
+
+
+def everybody(server):
+    """Every account of the server exactly once: root (more names with uid 0 are possible), people, others = services and accounts of nobody, system."""
+    whose = {o.username: o for o in AccountOwner.objects.filter(server=server).select_related("person")}
+    care, on = companies.caretakers(server=server), accounts.switched_on()
+    users = {}
+    for u in sorted(server.users, key=lambda u: (ORDER.get(u["level"], 5), u["uid"], u["name"])):
+        users[u["name"]] = {**u, "care": care.get((server.pk, u["name"])), "critical": u["name"] in server.critical, "owner": whose.get(u["name"]), "key_rows": u.get("keys", []), "can_delete": accounts.may_delete(server, u),
+                            "change": on and server.accounts_on and server.allow_accounts and (u["human"] or u["level"] != "user"), "real": u["human"] or u["level"] != "user"}
+    people = rows(server, users)
+    names = {r["u"]["name"] for r in people}
+    rest = [u for u in users.values() if u["uid"] and u["name"] not in names]
+    return {"roots": [u for u in users.values() if not u["uid"]], "people": people, "others": [u for u in rest if u["real"]], "system": [u for u in rest if not u["real"]], "root": root(server)}
+
+
+def root(server):
+    """The line of root: the envelope (only a link, everything about it is in its own tab) and the message for who tries it over SSH."""
+    rec, now = RootPassword.objects.filter(server=server).first(), server.system.get("root_ssh", "")
+    state, keys = envelope.state(rec), [k for u in server.users if not u["uid"] for k in u.get("keys", []) if not k.get("paused")]
+    why = rootpw.ready(server, (0, 9, 28)) or ("" if now else t("Agent ešte neposlal, ako sa root hlási cez SSH.", "The agent has not sent yet how root logs in over SSH."))
+    if not why and now == "yes" and not keys:
+        why = t("Root ide cez SSH heslom a nemá žiadny kľúč, nikto by sa naň nedostal.", "Root logs in over SSH with a password and has no key, nobody would get there.")
+    return {"envelope": state, "bad": envelope.text(state, rec), "ssh": now, "says": server.system.get("root_says") == "yes", "why": why, "keys": keys}
+
+
+def rows(server, users=None):
     """People with an account here; services are not people."""
-    users, res = {u["name"]: u for u in server.users}, []
+    users, res = users or {u["name"]: u for u in server.users}, []
     for a in AccountOwner.objects.filter(server=server, service=False).select_related("person").order_by("person__name", "username"):
         u = users.get(a.username)
         if u is None or not u["uid"]:

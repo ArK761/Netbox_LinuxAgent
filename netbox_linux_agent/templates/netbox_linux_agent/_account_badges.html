@@ -1,0 +1,1 @@
+{% load linux_agent %}{% if u.critical %} <span class="badge text-bg-purple">{% t "kritický" "critical" %}</span>{% endif %}{% if u.disabled %} <span class="badge text-bg-red">{% t "zablokovaný" "locked" %}</span>{% endif %}{% if u.password == "none" %} <span class="badge text-bg-red">{% t "BEZ HESLA" "NO PASSWORD" %}</span>{% endif %}

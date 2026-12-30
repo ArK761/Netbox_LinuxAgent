@@ -1,9 +1,8 @@
-# 0.9.29
+# 0.9.30
 
-- **Kalendár účtu** (server → Prístup → Kalendár): kedy sa človek smie prihlásiť. Pracovné dni a hodiny bez sviatkov, iba vybrané dni, alebo od – do. Viac dní sa dá zapnúť alebo vypnúť dopredu naraz, prístup sa dá hneď predĺžiť o 1 až 8 hodín
-- Mimo času server prihlásenie odmietne a napíše prečo a kedy sa otvorí. Kto je dnu, dostane upozornenie a 30 minút, potom ho odpojí. Čas stráži server sám, aj keď NetBox nejde
-- Po prihlásení server napíše, že účet je viazaný na kalendár a dokedy je otvorené
-- **Formát dátumu a času** v Nastaveniach: EU (31.12.2026 14:30) alebo USA (12/31/2026 2:30 PM), platí v NetBoxe, v mailoch o účte aj na serveroch
-- Zatiaľ iba na testovacích serveroch
+- **Používatelia a Prístup sú jedna záložka: Prístup.** Hore root, pod ním ľudia, potom služby a účty bez človeka, systémové účty sú zbalené dole. V riadku je iba to, čo treba práve teraz, ostatné rozbalí šípka. Záložka Obálka sa nemení
+- **Root**: keď je obálka v poriadku, je tam odkaz na ňu, inak výstraha a dôvod
+- **Prepínače priamo v riadku**: hláška pre root a prechod do roota. Zablokovanie účtu, kľúče a označenie kritický sa potvrdia tiež tam, PIN a kód z mobilu ostávajú
+- **Hláška pre root** má rámček a je vždy po anglicky. Kde už je zapnutá, vymení sa po aktualizácii agenta sama
 
-**Agenta aktualizuj na 0.9.29.** Mení sa databáza, najprv si ju zálohuj.
+**Agenta aktualizuj na 0.9.30.** Databáza sa od 0.9.29 nemení, pri prechode zo staršej verzie si ju najprv zálohuj.

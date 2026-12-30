@@ -3,7 +3,7 @@ import re
 import zoneinfo
 from datetime import date as Date
 from datetime import datetime, time, timedelta
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
@@ -170,13 +170,10 @@ class ServerView(PluginView):
             if request.GET.get("manual") == "1":
                 ctx["manual"], rows = True, rows.filter(manual=True)
             ctx["page"] = page_of(request, rows.filter(name__icontains=q) if q else rows)
-        elif tab == "users":
-            ctx["accounts_on"] = accounts.switched_on()
-            order = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
-            whose = {o.username: o for o in AccountOwner.objects.filter(server=srv).select_related("person")}
-            care = companies.caretakers(server=srv)
-            ctx["rows"] = sorted(({**u, "care": care.get((srv.pk, u["name"])), "critical": u["name"] in srv.critical, "can_delete": accounts.may_delete(srv, u), "key_rows": u.get("keys", []), "owner": whose.get(u["name"])} for u in srv.users if ctx["all"] or u["human"] or u["level"] != "user"),
-                                 key=lambda u: (order[u["level"]], u["uid"]))
+        elif tab == "users":  # joined with Access in 0.9.30; only without managing of accounts it is shown here, to read
+            if accounts.switched_on() and srv.status == "approved":
+                return redirect("plugins:netbox_linux_agent:access", pk=pk)
+            ctx.update(access.everybody(srv))
         elif tab == "audit":  # the small audit, only this server (owner); the big one is AuditView
             ctx["only"] = request.GET.get("only", "")
             ctx["page"] = page_of(request, audit_filter(AuditEvent.objects.filter(server=srv).select_related("person"), q, ctx["only"]))
@@ -501,7 +498,7 @@ class AccountsHereView(AccountBase):
         if on != srv.accounts_on:
             Server.objects.filter(pk=pk).update(accounts_on=on)
             audit.log("accounts_on" if on else "accounts_off", srv, request)
-        return redirect("plugins:netbox_linux_agent:server_tab", pk=pk, tab="users")
+        return redirect("plugins:netbox_linux_agent:access", pk=pk)
 
 
 class AccountView(AccountBase):
@@ -577,10 +574,15 @@ class AccountView(AccountBase):
             KeyOwner.objects.update_or_create(fp=key_fp, defaults={"person": owner, "service": service})
             audit.log("owner", None, request, f"{key_fp} -> {owner.login}{' (' + t('služba', 'service') + ')' if service else ''}")
         if len(jobs) == 1:
-            return redirect("plugins:netbox_linux_agent:server_tab", pk=jobs[0].server_id, tab="users")
+            return redirect(at_account(jobs[0].server_id, jobs[0].params["user"]))
         if jobs:
             messages.success(request, t(f"Úlohy zaradené: {len(jobs)} z {len(rows)}", f"Jobs queued: {len(jobs)} of {len(rows)}"))
         return redirect("plugins:netbox_linux_agent:jobs")
+
+
+def at_account(pk, name):
+    """The tab Access with this account unfolded."""
+    return f"{reverse('plugins:netbox_linux_agent:access', args=[pk])}#acc-{quote(name, safe='')}"
 
 
 class AccountOnServer(AccountBase):
@@ -594,7 +596,7 @@ class AccountOnServer(AccountBase):
         return super().dispatch(request, *args, **kwargs)
 
     def back(self):
-        return next_page(self.request) or reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])
+        return next_page(self.request) or at_account(self.srv.pk, self.user)
 
 
 class CaretakersView(AccountOnServer):
@@ -759,24 +761,22 @@ def set_critical(server, name, on, request):
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
 class RootSshView(AccountBase):
-    """Root over SSH only with a key. Back to what the server had itself: PIN and 2FA, it makes the server weaker."""
+    """The switch at root in the tab Access: root over SSH only with a key and the message for who tries it. Back to what the server had itself:
+    PIN and 2FA, it makes the server weaker."""
 
     def get(self, request, pk):
-        srv = get_object_or_404(Server, pk=pk, status="approved")
-        root = next((u for u in srv.users if u["uid"] == 0), {})
-        return render(request, TPL + "root_ssh.html", {"server": srv, "now": srv.system.get("root_ssh", ""), "says": srv.system.get("root_says") == "yes", "why": rootpw.ready(srv, (0, 9, 28)), "job": srv.active_job,
-                                                       "keys": [k for k in root.get("keys", []) if not k.get("paused")], "back": reverse("plugins:netbox_linux_agent:server_tab", args=[pk, "users"])})
+        return redirect(at_account(pk, "root"))
 
     def post(self, request, pk):
         srv, on = get_object_or_404(Server, pk=pk, status="approved"), "on" in request.POST
         why = rootpw.ready(srv, (0, 9, 28)) or ("" if on else accounts.confirm(request))
         if not why:
-            why = queue(srv, "root_ssh", [], request, {"user": "root", "on": on, "lang": t("sk", "en")})[1]
+            why = queue(srv, "root_ssh", [], request, {"user": "root", "on": on})[1]
         if why:
             messages.error(request, why)
         else:
-            messages.success(request, t("Nastavuje sa, výsledok uvidíš do minúty v úlohách servera.", "Being set, the result is in the jobs of the server in a minute."))
-        return redirect("plugins:netbox_linux_agent:root_ssh", pk=pk)
+            messages.success(request, t("Nastavuje sa, hotové je do minúty.", "Being set, it is done within a minute."))
+        return redirect("plugins:netbox_linux_agent:access", pk=pk)
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp"), sensitive_variables()], name="dispatch")
@@ -946,11 +946,16 @@ class AccessView(AccountBase):
     """The tab of one server (access.py)."""
     ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "login_unblock", "hours")
 
+    def dispatch(self, request, *args, **kwargs):
+        if self.has_permission() and accounts.can_manage(request.user) and not accounts.switched_on():
+            return redirect("plugins:netbox_linux_agent:server_tab", pk=kwargs["pk"], tab="users")  # the same list, only to read
+        return super().dispatch(request, *args, **kwargs)
+
     def get(self, request, pk, form=None, plan=None):
         srv = get_object_or_404(Server, pk=pk, status="approved")
         q, group, who = (request.GET.get(x, "").strip() for x in ("q", "group", "person"))
         person = Person.objects.filter(pk=who if who.isdecimal() else 0).first()
-        ctx = {"server": srv, "tab": "access", "job": srv.active_job, "admin": True, "rows": access.rows(srv), "plan": plan, "was": {x: request.GET.get(x, "") for x in ("by", "login", "level")}, "person": person, "why": access.why_new(srv, person) if person else "", "base": access.base_of(person) if person else "",
+        ctx = {"server": srv, "tab": "access", "job": srv.active_job, "admin": True, "accounts_on": True, **access.everybody(srv), "plan": plan, "was": {x: request.GET.get(x, "") for x in ("by", "login", "level")}, "person": person, "why": access.why_new(srv, person) if person else "", "base": access.base_of(person) if person else "",
                "choices": access.choices(srv, person) if person else [], "mail_login": persons.mail_login(person) if person else "",
                "add": not person and not plan and "add" in request.GET, "q": q, "group": group, "form": form or HoursForm(instance=srv), "here": request.path,
                "making": Job.objects.filter(server=srv, status__in=Job.ACTIVE, action="user_add").exists(), "backups": srv.backups.exclude(path="").select_related("person")}
@@ -962,7 +967,7 @@ class AccessView(AccountBase):
             if users:
                 ctx["tree"] = [{"group": t("Používatelia NetBoxu", "Users of NetBox"), "pad": 1}, *({"user": u, "pad": 3} for u in users)] + ctx["tree"]
             has = {}
-            for r in ctx["rows"]:
+            for r in ctx["people"]:
                 has.setdefault(r["p"].email, []).append(r["a"].username)
             for r in ctx["tree"]:
                 if r.get("person"):
@@ -1575,7 +1580,7 @@ class OwnerView(AccountBase):
         srv = get_object_or_404(Server, pk=server if server.isdigit() else 0, status="approved")
         if user not in {u["name"] for u in srv.users}:
             raise Http404
-        return AccountOwner, {"server": srv, "username": user}, f"{srv.name} / {user}", srv, reverse("plugins:netbox_linux_agent:server_tab", args=[srv.pk, "users"])
+        return AccountOwner, {"server": srv, "username": user}, f"{srv.name} / {user}", srv, at_account(srv.pk, user)
 
     def get(self, request):
         model, key, title, srv, back = self.what(request)

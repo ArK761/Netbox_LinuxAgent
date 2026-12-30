@@ -964,7 +964,7 @@ class RootSsh(unittest.TestCase):
     def go(self, on, before="yes", after="prohibit-password", why="", match="", reload=True, old="", says=True, **conf):
         written, real = [], {"permitrootlogin": after, "banner": nla.ROOT_BANNER if says else "none"}
         with mock.patch.object(nla, "sshd_config", side_effect=[{"permitrootlogin": before, **conf}, real]), \
-                mock.patch.object(nla, "read", side_effect=lambda p, *a: old if p == nla.SSHD_FILE else nla.ROOT_SAYS["sk"]), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: old if p == nla.SSHD_FILE else ""), mock.patch.object(nla, "root_said", return_value=True), \
                 mock.patch.object(nla, "root_key_works", return_value=why), mock.patch.object(nla, "match_for_root", return_value=match), mock.patch.object(nla, "reload_sshd", return_value=reload), \
                 mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "write_sshd", lambda text, path=None: path or written.append(text)):
             return nla.root_ssh(on)[0], written
@@ -986,9 +986,20 @@ class RootSsh(unittest.TestCase):
             self.assertEqual(self.go(True, **conf), ("ok", [key]))
             self.assertEqual(self.go(True, "no", "no", **conf), ("ok", []))
         self.assertNotIn("yes", on + say + off)
-        for text in nla.ROOT_SAYS.values():
-            self.assertTrue(text.isascii())
-            self.assertIn("LINUX AGENT", text)
+
+    def test_message(self):
+        """Always English, in a frame, no colours: ssh shows them before the login as text. After an update of the agent a server that has the message gets the new one."""
+        text = nla.notice_frame(nla.ROOT_SAYS, False)
+        rows = text.strip().splitlines()
+        self.assertEqual(({len(x) for x in rows}, "\033" in text, "\033" in nla.notice_frame(nla.ROOT_SAYS)), ({len(rows[0])}, False, True))
+        self.assertTrue(nla.ROOT_SAYS.isascii() and len(rows[0]) < 80 and "PROTECTED SERVER" in rows[1])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "SSHD_FILE", d + "/a.conf"), mock.patch.object(nla, "ROOT_BANNER", d + "/b.txt"):
+            nla.root_says_again()
+            self.assertFalse(os.path.exists(d + "/b.txt"))  # the message is off
+            nla.write_sshd("Match User root\n  Banner %s/b.txt\n" % d, d + "/a.conf")
+            nla.write_sshd("old text", d + "/b.txt")
+            nla.root_says_again()
+            self.assertTrue(nla.root_said())
 
     def test_nothing_done(self):
         for want, args in (("failed", {"why": "no key"}), ("failed", {"match": "x"}), ("failed", {"match": "x", "before": "no"}), ("failed", {"before": None}),
@@ -1085,7 +1096,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.29", "a6ea91e3cfbe74d7ee0ba9e520aa6fdec5753bb2db176fef50f86c3ee1dc7646"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.30", "9e2f07e824ecc9616c0fdc65080ff30fe1cc40432c62a3db4fd465644e3db2e4"))
 
 
 if __name__ == "__main__":

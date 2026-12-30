@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.29" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.30" && cd /opt/netbox/netbox && python manage.py migrate netbox_linux_agent && systemctl restart netbox netbox-rq'
 ```
 Aby plugin ostal aj po aktualizácii NetBoxu, daj do `/opt/netbox/local_requirements.txt`:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.29
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.30
 ```
 
 ## 2. Agent (každý Linux server)
@@ -50,7 +50,7 @@ PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy 
 
 ## Dôležité účty
 
-**Linux Agent → Dôležité účty** (iba správca): kritické účty, účty firiem a účty, o ktoré sa niekto stará, s kontaktom na správcu. Správcov (ľudia a oddelenia z kontaktov NetBoxu) aj označenie **kritický** nastavíš na serveri v záložke Používatelia. Kritický účet sa dá zablokovať a jeho kľúč pozastaviť iba s PIN-om a 2FA zadanými priamo pri tej akcii, kľúč sa z neho nedá odobrať.
+**Linux Agent → Dôležité účty** (iba správca): kritické účty, účty firiem a účty, o ktoré sa niekto stará, s kontaktom na správcu. Správcov (ľudia a oddelenia z kontaktov NetBoxu) aj označenie **kritický** nastavíš na serveri v záložke Prístup. Kritický účet sa dá zablokovať a jeho kľúč pozastaviť iba s PIN-om a 2FA zadanými priamo pri tej akcii, kľúč sa z neho nedá odobrať.
 
 ## Firmy
 

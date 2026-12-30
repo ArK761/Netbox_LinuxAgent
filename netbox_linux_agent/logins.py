@@ -56,7 +56,7 @@ def why_not(server, person, key=True):
     if version_of(server.agent_version) < AGENT:
         return t("treba aktualizovať agenta", "update the agent")
     if not (server.accounts_on and server.allow_accounts):
-        return t("zapni zmeny účtov pri serveri, záložka Používatelia", "switch on changes of accounts at the server, tab Users")
+        return t("zapni zmeny účtov pri serveri, záložka Prístup", "switch on changes of accounts at the server, tab Access")
     if root.get("password") != "set" and not RootPassword.objects.filter(server=server).exclude(secret="").exists():
         return t("root nemá heslo na núdzu, najprv sprav Obálku", "root has no password for an emergency, make the envelope first")
     if key and not person.pub_key:
