@@ -1,8 +1,6 @@
-# 0.9.30
+# 0.9.31
 
-- **Používatelia a Prístup sú jedna záložka: Prístup.** Hore root, pod ním ľudia, potom služby a účty bez človeka, systémové účty sú zbalené dole. V riadku je iba to, čo treba práve teraz, ostatné rozbalí šípka. Záložka Obálka sa nemení
-- **Root**: keď je obálka v poriadku, je tam odkaz na ňu, inak výstraha a dôvod
-- **Prepínače priamo v riadku**: hláška pre root a prechod do roota. Zablokovanie účtu, kľúče a označenie kritický sa potvrdia tiež tam, PIN a kód z mobilu ostávajú
-- **Hláška pre root** má rámček a je vždy po anglicky. Kde už je zapnutá, vymení sa po aktualizácii agenta sama
+- **Zablokovaný účet** (päť zlých kódov): server sa už na kód nepýta. Ukáže rámček, prečo je účet zablokovaný, za koľko minút sa odblokuje sám a že o odblokovanie treba požiadať správcu
+- Rámček pri odmietnutom prihlásení (zablokovaný účet, zatvorené podľa kalendára) má červený okraj a zelené vnútro
 
-**Agenta aktualizuj na 0.9.30.** Databáza sa od 0.9.29 nemení, pri prechode zo staršej verzie si ju najprv zálohuj.
+**Zmenil sa iba agent**: v NetBoxe stačí Skontrolovať novú verziu agenta a potom Aktualizovať agenta.

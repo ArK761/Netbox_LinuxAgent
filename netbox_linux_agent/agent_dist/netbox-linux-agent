@@ -30,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unicodedata
@@ -37,7 +38,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.30"
+VERSION = "0.9.31"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1676,9 +1677,9 @@ WORDS = {  # what the person reads in the window, without diacritics
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
                    "  1. ten isty prikaz alebo PuTTY\n  2. NOVYCH 6 cislic z riadku %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ",
-           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych kodov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Prilis vela zlych pokusov. Skuste o 15 minut alebo volajte spravcu.",
+           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych kodov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "pat zlych kodov z mobilu", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
            "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi.",
-           "t_head": "SERVER JE POD OCHRANOU LINUX AGENT", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
+           "t_head": "PRIHLASENIE ODMIETNUTE", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
            "t_hours": "mimo nastavenych hodin", "t_day": "dnes nie je pracovny den", "t_since": "pristup sa este nezacal", "t_until": "pristup sa skoncil", "t_none": "nie je naplanovane",
            "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
            "t_bound": "Ucet %s je viazany na kalendar:", "t_till": "Teraz mate otvorene do %s, potom je 30 minut na ulozenie prace a server vas odpoji.",
@@ -1692,9 +1693,9 @@ WORDS = {  # what the person reads in the window, without diacritics
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
                    "  1. the same command or PuTTY\n  2. NEW 6 digits of the row %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ",
-           "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong codes: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "Too many wrong tries. Try in 15 minutes or call the administrator.",
+           "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong codes: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five wrong codes from the phone", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
            "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator.",
-           "t_head": "THIS SERVER IS PROTECTED BY LINUX AGENT", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
+           "t_head": "LOGIN REFUSED", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
            "t_hours": "outside the hours set", "t_day": "today is not a working day", "t_since": "the access has not started yet", "t_until": "the access has ended", "t_none": "nothing is planned",
            "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
            "t_bound": "The account %s is bound to a calendar:", "t_till": "It is open until %s, then you have 30 minutes to save your work and the server disconnects you.",
@@ -2055,6 +2056,7 @@ def login_unblock(params):
         if name not in login_state()["users"]:
             raise ValueError("%s has no login with a code here, nothing done" % name)
         login_state(lambda st: st["users"][name].update(tries=0, last=0, blocked=0))
+        time_tick()
         return "ok", "%s may try the code again" % name
     except (ValueError, OSError, KeyError) as e:
         return "failed", str(e)
@@ -2083,10 +2085,15 @@ def login_check(what):
         print(words["t_closed"] % name)  # sudo still works in the last 30 minutes
         return 1
     if what == "gate":
-        if u.get("row") and not blocked:
+        if blocked:  # no code is asked (owner, 0.9.31). From the next login on her key opens only the window with the reason
+            if now - u.get("told", 0) > 10:  # ssh tries it again by itself, once is enough
+                login_state(lambda st: st["users"][name].update(told=int(now)))
+                print(words["blocked"])
+            return 1
+        if u.get("row"):
             print(words["row"] % u["row"])
-        if blocked or 0 <= now - u.get("last", 0) < 120:
-            print(words["blocked" if blocked else "wrong"])
+        if 0 <= now - u.get("last", 0) < 120:
+            print(words["wrong"])
         return 0
     if blocked:
         return 1
@@ -2098,8 +2105,13 @@ def login_check(what):
             x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
     if what == "bad" or u.get("tries"):
         st = login_state(change)
-    if what == "bad" and st["users"][name].get("blocked", 0) > now and os.environ.get("PAM_SERVICE", "").startswith("sudo"):
-        kick_out(name, words)  # somebody sits at an open connection and guesses the code to become root (owner, 0.9.26)
+    if what == "bad" and st["users"][name].get("blocked", 0) > now:
+        try:
+            time_hold(name, True)
+        except (ValueError, OSError, KeyError) as e:  # the gate refuses it anyway, the agent tries it again in a few seconds
+            log("blocked: %s: %s" % (name, e))
+        if os.environ.get("PAM_SERVICE", "").startswith("sudo"):
+            kick_out(name, words)  # somebody sits at an open connection and guesses the code to become root (owner, 0.9.26)
     return 0
 
 
@@ -2110,7 +2122,8 @@ def kick_out(name, words):
 
 # ---------------------------------------------------------------- access by the calendar (owner, 0.9.29)
 # NetBox sends a year of windows [start, end, minutes from UTC], so the server keeps the time alone, also when NetBox does not work.
-# Closed = the key opens only the window with the reason (group SETUP_GROUP, /bin/sh); services and cron of the account go on.
+# Closed = the key opens only the window with the reason (group SETUP_GROUP, /bin/sh); services and cron of the account go on. The same
+# window has an account blocked after five wrong codes (0.9.31).
 TIME_GRACE = 1800
 TIME_LOCK = threading.RLock()  # the job and the keeper
 TIME_TOLD = {}  # {name: how much of the end the person has been told}
@@ -2169,13 +2182,39 @@ def time_why(cal, now, words):
     return words["t_hours"] if name is None else name or words["t_day"]
 
 
+def refused_text(words, first, pairs, last):
+    """What the window says when it lets nobody in: title, one sentence, label and value, what to do. Red frame, green inside (owner, 0.9.31)."""
+    rows = [words["t_head"], first, ""]
+    for a, b in pairs:
+        parts = textwrap.wrap(str(b), 56) or [""]
+        rows += ["%-15s %s" % (a + ":", parts[0])] + [" " * 16 + x for x in parts[1:]]
+    rows.append("")
+    for x in last:
+        rows += textwrap.wrap(x, 72)
+    return notice_frame("\n".join(rows), sys.stdout.isatty(), "31", "32")
+
+
+def show(text):
+    """The frame is not ASCII and sudo may start us with any locale."""
+    sys.stdout.flush()
+    os.write(1, text.encode("utf-8"))
+
+
+def call_whom(words, key, cal):
+    return "%s%s." % (words[key], ": " + cal["contact"] if cal and cal.get("contact") else "")
+
+
 def time_text(name, cal, words):
     now = time.time()
-    coming, line = next((w for w in cal["windows"] if w[0] > now), None), "=" * 66
-    rows = [(words["t_now"], time_say(now, cal, words)), (words["t_why"], time_why(cal, now, words)), (words["t_rule"], cal["rule"]),
-            (words["t_next"], "%s - %s" % (time_say(coming[0], cal, words), time_say(coming[1], cal, words, coming[1] - coming[0] > 86400)) if coming else words["t_none"])]
-    return "\n%s\n  %s\n%s\n  %s\n\n%s\n\n  %s%s.\n%s\n" % (
-        line, words["t_head"], line, words["t_closed"] % name, "\n".join("  %-14s %s" % (a + ":", b) for a, b in rows), words["t_call"], ": " + cal["contact"] if cal.get("contact") else "", line)
+    coming = next((w for w in cal["windows"] if w[0] > now), None)
+    return refused_text(words, words["t_closed"] % name, [
+        (words["t_now"], time_say(now, cal, words)), (words["t_why"], time_why(cal, now, words)), (words["t_rule"], cal["rule"]),
+        (words["t_next"], "%s - %s" % (time_say(coming[0], cal, words), time_say(coming[1], cal, words, coming[1] - coming[0] > 86400)) if coming else words["t_none"])], [call_whom(words, "t_call", cal)])
+
+
+def blocked_text(name, until, cal, words):
+    return refused_text(words, words["b_head"] % name, [(words["t_why"], words["b_five"]), (words["b_wait"], words["b_in"] % max(1, -int(-(until - time.time()) // 60)))],
+                        [call_whom(words, "b_call", cal), words["b_not"]])
 
 
 def time_wait(words):
@@ -2201,11 +2240,11 @@ def time_hold(name, closed):
     st = login_state(change)
     if closed:
         if shell != "/bin/sh" and run(["usermod", "-s", "/bin/sh", name])[0] or not in_group(name, SETUP_GROUP, True):
-            raise ValueError("%s could not be closed by the calendar" % name)
+            raise ValueError("%s could not be closed" % name)
         login_state(lambda st: st["users"][name].update(held=2))
         return
     if not in_group(name, SETUP_GROUP, False) or run(["usermod", "-s", st["users"][name].get("shell") or "/bin/bash", name])[0]:
-        raise ValueError("%s could not be opened by the calendar" % name)
+        raise ValueError("%s could not be opened" % name)
     login_state(lambda st: st["users"][name].pop("held", None))
 
 
@@ -2217,14 +2256,13 @@ def time_tick():
         for name, u in st["users"].items():
             cal = cals.get(name)
             try:
+                window = time_open(cal, now) if cal else None
+                closed = u.get("blocked", 0) > now or bool(cal and not window)
+                if u.get("ready") and u.get("held", 0) != (2 if closed else 0):  # before the first login it is in the window anyway
+                    time_hold(name, closed)
                 if not cal:
                     TIME_TOLD.pop(name, None)
-                    if u.get("held") and u.get("ready"):
-                        time_hold(name, False)
                     continue
-                window = time_open(cal, now)
-                if u.get("ready") and u.get("held", 0) != (0 if window else 2):  # before the first login it is in the window anyway
-                    time_hold(name, not window)
                 if window:
                     if TIME_TOLD.pop(name, 0):
                         tell_sessions(name, words["t_more"] % time_until(window, cal, words))
@@ -2301,7 +2339,10 @@ def login_window():
         return 1
     cal = times().get(name)
     if cal and not time_open(cal, time.time()):
-        print(time_text(name, cal, w))
+        show(time_text(name, cal, w))
+        return time_wait(w)
+    if u.get("blocked", 0) > time.time():
+        show(blocked_text(name, u["blocked"], cal, w))
         return time_wait(w)
     if u.get("held"):  # it has just opened, the agent is a few seconds late
         time_hold(name, False)
@@ -3461,17 +3502,17 @@ class Agent:
         return ans
 
 
-def notice_frame(text, colour=True):
-    """The text in a frame, the first line is the title. The colours are only from here, control characters from the text are thrown away."""
+def notice_frame(text, colour=True, border="32", inside=""):
+    """The text in a frame, the first line is the title. border, inside = numbers of colours. The colours are only from here, control characters from the text are thrown away."""
     rows = ["".join(c for c in x if c.isprintable()).rstrip()[:74] for x in text.strip("\r\n").split("\n")[:20]]
     if not any(rows):
         return ""
-    width, green, bold, end = max(48, *map(len, rows)), *(("\033[32m", "\033[1;32m", "\033[0m") if colour else ("", "", ""))
-    side = green + "\u2551" + end
-    body = ["%s  %s%s%s  %s" % (side, bold if i == 0 else "", x.ljust(width), end if i == 0 else "", side) for i, x in enumerate(rows)]
+    width, paint = max(48, *map(len, rows)), lambda code, x: "\033[%sm%s\033[0m" % (code, x) if colour and code else x
+    side = paint(border, "\u2551")
+    body = ["%s  %s  %s" % (side, paint("1;32" if i == 0 else inside, x.ljust(width)), side) for i, x in enumerate(rows)]
     line = "\u2550" * (width + 4)
-    body.insert(1, green + "\u255f" + "\u2500" * (width + 4) + "\u2562" + end)
-    return "\n".join(["", green + "\u2554" + line + "\u2557" + end, *body, green + "\u255a" + line + "\u255d" + end, "", ""])
+    body.insert(1, paint(border, "\u255f" + "\u2500" * (width + 4) + "\u2562"))
+    return "\n".join(["", paint(border, "\u2554" + line + "\u2557"), *body, paint(border, "\u255a" + line + "\u255d"), "", ""])
 
 
 def write_notice(text):

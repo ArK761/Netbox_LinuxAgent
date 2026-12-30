@@ -367,6 +367,28 @@ class LoginCode(unittest.TestCase):
             done.clear()
             self.assertEqual((nla.login_time({"user": "eva", "time": None})[0], done, "eva" in nla.times()), ("ok", [("eva", False)], False))
 
+    def test_blocked_window(self):
+        """Blocked = the key opens only the window with the reason, in colours only on a terminal; it opens by itself or by NetBox."""
+        now, done = int(time.time()), []
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1, "blocked": now + 700}))
+        hold = mock.patch.object(nla, "time_hold", side_effect=lambda n, c: done.append((n, c)) or nla.login_state(lambda st: st["users"][n].update(held=2 if c else 0)))
+        with hold, mock.patch.object(nla, "write_root_hint"), mock.patch.object(nla, "ssh_sessions", return_value=[]):
+            nla.time_tick()
+            nla.time_tick()
+            self.assertEqual(done, [("eva", True)])
+            with mock.patch.object(nla, "login_user", side_effect=lambda p: {"name": p["user"]}):
+                self.assertEqual(nla.login_unblock({"user": "eva"})[0], "ok")
+            self.assertEqual(done[1:], [("eva", False)])
+        for lang in nla.WORDS:
+            with mock.patch.object(nla.sys, "stdout", mock.Mock(isatty=lambda: False)):
+                text = nla.blocked_text("eva", now + 700, {**self.CAL, "windows": []}, nla.WORDS[lang])
+            self.assertTrue("12 min" in text and "eva" in text and "0900" in text and "\033" not in text)
+            self.assertEqual(len({len(x) for x in text.strip().splitlines()}), 1)  # the right side is straight
+        with mock.patch.object(nla.sys, "stdout", mock.Mock(isatty=lambda: True)):
+            text = nla.blocked_text("eva", now + 700, None, nla.WORDS["sk"])
+        self.assertTrue(text.startswith("\n\033[31m\u2554") and "\033[32m" in text)
+        self.assertEqual(nla.notice_frame("A\nbb").count("\033[31m"), 0)  # the notice after the login stays green
+
     def test_block(self):
         def do(what, name="eva"):
             with mock.patch.dict(os.environ, PAM_USER=name), mock.patch("builtins.print") as p:
@@ -379,7 +401,8 @@ class LoginCode(unittest.TestCase):
         for _ in range(5):
             do("bad")
         self.assertTrue(nla.login_states()["eva"]["blocked"])
-        self.assertEqual((do("good")[0], do("gate")), (1, (0, 1)))  # a right code does not help now
+        self.assertEqual((do("good")[0], do("gate")), (1, (1, 1)))  # a right code does not help now, no code is asked
+        self.assertEqual(do("gate"), (1, 0))  # ssh tries it again by itself, said once
         with mock.patch.object(nla, "disconnect") as out:
             for service, kicked in (("sshd", 0), ("sudo-i", 1)):  # with a stolen key nobody throws the owner out; at sudo she is inside already
                 nla.login_state(lambda st: st["users"]["eva"].update(blocked=0, tries=0))
@@ -1096,7 +1119,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.30", "9e2f07e824ecc9616c0fdc65080ff30fe1cc40432c62a3db4fd465644e3db2e4"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.31", "0f2fa512c6b5efdd1d7b56a81a88026ab9dca40525e46a47711400aa44ac130d"))
 
 
 if __name__ == "__main__":
