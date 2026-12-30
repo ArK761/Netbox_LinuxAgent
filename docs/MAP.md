@@ -167,13 +167,19 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 
 - **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 vysvetľuje sa, 4 až 7 čakajú
+  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 dohodnutý, 4 až 7 čakajú
 - **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
   - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
   - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
   - majiteľ chce červený rámček a zelené písmo; pred prihlásením ssh farby nepustí (overené), preto zdôraznenie iba textom a rámčekom
   - SSHGuard sa **nedáva** (rozhodol majiteľ): blokuje celú adresu aj s kolegami za ňou. Hláška blokovanie adresy nespomína
   - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
+- **ÚLOHA: inštalačka a plná verzia agenta** (majiteľ, pri bode 3). Inštalačný príkaz dá na server iba inštalačku: ohlási meno servera a systém a čaká na token, nič iné nerobí ani nečíta. Správca potvrdí s PIN-om → token → až potom sa z NetBoxu stiahne plná verzia, overí sa jej odtlačok a inštalačku nahradí
+- **ÚLOHA: agent stráži sám seba** (majiteľ, úvaha pri bode 3, spôsob čaká na súhlas)
+  - bežiaca plná verzia sleduje svoj súbor; keď ho zmení niekto iný ako aktualizácia, vráti správny, odpojí toho, kto má v tej chvíli na serveri otvorený root, a ohlási to do NetBoxu (audit, výstraha pri serveri, mail vybraným)
+  - NetBox pozná správny odtlačok a porovná ho pri každom kontakte
+  - aktualizácia z NetBoxu ani nový inštalačný príkaz nesmú spustiť poplach
+  - hranica: kto má plný root, vie agenta najprv zastaviť. Úplná ochrana je až Uzavretý root
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
