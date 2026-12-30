@@ -172,6 +172,8 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
   - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
   - majiteľ chce červený rámček a zelené písmo; pred prihlásením ssh farby nepustí (overené), preto zdôraznenie iba textom a rámčekom
+  - v hláške je aj to, že veľa pokusov zablokuje adresu (**SSHGuard**). Kde nie je, agent ho doinštaluje (je v Debiane 12, 13 aj Ubuntu 22.04, 24.04, jeden balík). Kde už SSHGuard alebo fail2ban je, jeho nastavenie nechá
+  - pozor: SSHGuard blokuje celú adresu, aj kolegov za ňou, a počíta aj zlý kód z mobilu vlastných ľudí. Treba adresy, ktoré sa nikdy neblokujú (čaká na dohodu). Blokovanie účtu na 15 minút ostáva
   - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
