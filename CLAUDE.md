@@ -3,6 +3,7 @@
 Owner: ArK761 (Slovak; answer in Slovak, short; when guiding, ONE step at a time). NetBox Community 4.7.7. Sister plugin: ArK761/NetBox_ISC-DHCP.
 
 - READ `docs/MAP.md` BEFORE EVERY CHANGE and correct it after (owner, 0.9.5): pages, code, the way of a person step by step, what is missing, check list before a release.
+- FEWEST CLICKS (owner, after 0.9.29): what is done with a thing is done right at it, a switch in the row instead of another page, one main button by the state, the rest unfolds in the row, no pop-ups. PIN / 2FA stay, asked in the same row.
 - THE REPOSITORY IS PUBLIC, ANONYMIZE EVERYTHING (owner, 0.9.14): NO PERSONAL DATA of anybody (names, mails, phones, logins, keys), never quote the owner's messages, never write the name, the departments, the form of the internal numbers, people, servers or addresses of the owner's organization, not in code, texts, tests, notes, commit messages or releases. Only made-up data (firma.sk, example, 192.0.2.x). Check it before every release.
 - Goal: see in NetBox what is on every Linux server (packages, available updates, software such as /opt/netbox, users + rights) and update it from there.
 - Agent = `netbox_linux_agent/agent_dist/netbox-linux-agent`, one Python 3.6+ file, stdlib only, root, outbound only. Keep it 3.6 compatible.

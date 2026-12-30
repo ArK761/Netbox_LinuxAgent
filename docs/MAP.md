@@ -76,6 +76,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 ## Dohodnuté s majiteľom, nemeniť bez opýtania
 
+- **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
 - **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
 - Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
@@ -168,6 +169,12 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - koniec ÚČTU: zablokuje sa celý aj s cronom
   - platnosť KĽÚČA do dátumu; kľúč nepoužitý 7 dní od telefonátu sa pozastaví
   - mail osobe aj správcovi 14, 7 a 1 deň vopred a v deň konca, v NetBoxe tlačidlo PREDĹŽIŤ
+- **NÁVRH, ešte neodsúhlasený: spojiť záložky Prístup a Používatelia do jednej** (po 0.9.29)
+  - hore riadok root: prepínač Hláška, stav SSH (iba kľúčom, zakázané, aj heslom), Obálka. Zapnúť jedným klikom; čo server oslabí (vrátiť pôvodné), pýta PIN + 2FA v riadku. Kým root ide aj heslom, prepínač najprv ukáže jeho kľúče, aby si nikto nezatvoril cestu
+  - ľudia: meno, účet, prepínač Root, Kalendár, stav prihlásenia, jedno hlavné tlačidlo podľa stavu (Zavolať mu, Odblokovať); ostatné sa rozbalí v riadku (Reset 2FA, Reset konta, Zmeniť login, kľúče, zablokovať, zmazať)
+  - účty bez človeka a služby: Komu patrí, Správcovia, Kritický, kľúče, zablokovať, zmazať
+  - systémové účty bez prihlásenia zbalené dole
+  - nič z dnešných dvoch záložiek sa nesmie stratiť; stará adresa `users` presmeruje
 - **ÚLOHA: root na čas a `-la` po zobratí roota** (majiteľ chce, zapísané po 0.9.24; prístup podľa kalendára je hotový v 0.9.29)
   - root na čas rovnakým kalendárom (`times.py`), po skončení zanikne sám
   - po zobratí roota ostane `-la` ešte 30 dní, koniec sa posunie na najbližší pracovný deň, potom sa zablokuje, nemaže sa; vopred mail
