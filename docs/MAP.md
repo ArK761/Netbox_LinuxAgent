@@ -182,9 +182,26 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 - ZABLOKOVAŤ PRIHLÁSENIE, prenos účtu
 - maily s heslom a oznámenia, jump server
 
+## Bezpečnosť: pravidlá, aby sa chyby neopakovali
+
+Celý kód bol prejdený ako útočník po 0.9.36. Pred každou zmenou prejdi tento zoznam. **Presný opis diery, ktorá ešte nie je opravená, sem nepatrí** (repozitár je verejný), zapíše sa až s opravou.
+
+- **Žiadny kľúč, heslo ani token v kóde, testoch a histórii.** Pred vydaním hľadať aj v histórii, nielen v súboroch.
+- **Tajomstvo v databáze je zašifrované** (`netbox_user_pin.crypto`, vlastné `AAD`) **alebo iba odtlačok.** Platí aj pre to, čo je tam iba na chvíľu. Nový zašifrovaný údaj pridať do `backups._secrets`, inak neprežije zmenu kľúča.
+- **Tajomstvo nikdy nie je v `Job.params`, v audite, vo výpise úlohy ani v maile** okrem dohodnutého (prvá polovica PIN-u, nový kľúč osoby).
+- **Každá stránka má `perm`.** Čo mení, kto sa kam dostane alebo ktorý stroj je ktorý server, chce `manage_server` a potvrdenie cez `accounts.confirm`, nie iba právo na úpravu.
+- **Platia aj obmedzenia práv z NetBoxu** (právo iba na niektoré objekty), nielen áno/nie. Skúša sa to testom s obmedzeným používateľom.
+- **Čo príde od servera, je cudzí text**: meno, komentár kľúča, verzia, výpis. Skontrolovať, skrátiť, nikdy `|safe` ani skladanie HTML, a pri výbere ukázať, odkiaľ pochádza.
+- **Čo ide bez prihlásenia, má strop**: veľkosť, počet, čas. Najprv overiť kľúč, až potom rozbaľovať a ukladať.
+- **Pokusy sa počítajú a posudzujú naraz pod jedným zámkom.** Rátať s tým, že niekto otvorí veľa spojení súčasne.
+- **Agent je root a NetBoxu neverí**: akcia iba zo zoznamu, každý údaj overí znova, žiadny shell, žiadne `rm`. Do priečinka používateľa píše iba ako ten používateľ (`as_user`), súbory otvára s `O_NOFOLLOW`.
+- **Agent hovorí iba cez overené https**, bez presmerovania a bez proxy z prostredia.
+- **Vydanie = kód, ktorý pobeží ako root na všetkých serveroch.** Účet na GitHube s 2FA, do vydania iba cez main, cudzie akcie vo workflow čo najmenej.
+
 ## Pred vydaním
 
 0. **Repozitár je verejný.** Žiadne osobné údaje nikoho (mená, maily, telefóny, loginy, kľúče). V kóde, testoch, poznámkach, správach commitov ani vydaniach nesmie byť nič o organizácii majiteľa: názov, oddelenia, tvar interných čísel, ľudia, servery, adresy. Iba vymyslené údaje (`firma.sk`, `example`, `192.0.2.x`).
 1. Prejdi zmenený postup ako človek, ktorý ho vidí prvýkrát, **aj s údajmi, ktoré už v NetBoxe má** (starý login, starý kľúč, účet s rovnakým menom).
 2. Pri každej obrazovke: vidí všetko, čo sa potom nedá zmeniť? Dá sa chyba vrátiť?
-3. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.
+3. Prejdi časť Bezpečnosť vyššie.
+4. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.
