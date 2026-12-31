@@ -48,7 +48,8 @@ def _made(u):
     """Is the account from the system or a package, what the distribution says about it, and the day of its password (ops.py)."""
     base = u.get("base") if isinstance(u.get("base"), dict) else None
     allowed = u.get("console") if isinstance(u.get("console"), dict) else None
-    return {**({"console": {k: sorted(_strs(allowed.get(k), 100, 200)) for k in ("people", "restart", "log")} if any(allowed.values()) else {}} if allowed is not None else {}), **({"inner": u["inner"]} if u.get("inner") in ("", "on", "broken") else {}), **({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
+    rights = u.get("rights") if isinstance(u.get("rights"), dict) else {}
+    return {**({"rights": {**{k: sorted(_strs(rights.get(k), 100, 200)) for k in ("restart", "log")}, **{k: rights.get(k) is True for k in ("update", "reboot")}}} if any(rights.values()) else {}), **({"console": {k: sorted(_strs(allowed.get(k), 100, 200)) for k in ("people", "restart", "log")} if any(allowed.values()) else {}} if allowed is not None else {}), **({"inner": u["inner"]} if u.get("inner") in ("", "on", "broken") else {}), **({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
             **({"base": {"uid": _i(base.get("uid")), "shell": _s(base.get("shell"))}} if base else {})}
 
 

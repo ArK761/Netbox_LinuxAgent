@@ -15,6 +15,7 @@ from .models import AccountOwner, Job, Person, Server, version_of
 AGENT = (0, 9, 51)  # sends "system", "base" and "pw_day"
 FIX = (0, 9, 53)  # the first agent with sys_fix
 PROG = (0, 9, 56)  # the first agent with prog_add and prog_inner
+SUDO = (0, 9, 60)  # the first agent with sudo_set
 WHO = (0, 9, 57)  # the first agent with prog_who, the menu
 UNIT = r"^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,150}\.service\Z"  # these two are the same in the agent, which has the last word
 KEEP_UNITS = (r"^(netbox-linux-agent|ssh|sshd|ssh@.*|sshd@.*|systemd-.*|dbus.*|polkit|network|networking|NetworkManager.*|ifup@.*|getty@.*|serial-getty@.*|"
@@ -158,6 +159,28 @@ def chosen(server, post, now):
 def note(who):
     short = lambda k: ", ".join(re.sub(r"\.service$", "", x) for x in who.get(k, []))  # noqa: E731
     return "; ".join(f"{word}: {short(k)}" for k, word in (("people", t("smie dnu", "may enter")), ("restart", t("reštart", "restart")), ("log", "log")) if who.get(k))
+
+
+def why_no_rights(server, u):
+    """"" or why this account cannot get some rights of root through sudo (owner, 0.9.60)."""
+    if version_of(server.agent_version) < SUDO:
+        return t("Na práva sudo treba aktualizovať agenta.", "Rights with sudo need an update of the agent.")
+    if not AccountOwner.objects.filter(server=server, username=u["name"], service=False, person__ended=None).exclude(person=None).exists() or not u.get("code"):
+        return t("Práva sudo môže mať iba človek s kódom z mobilu.", "Only a person with a code from the phone can have rights with sudo.")
+    if u["level"] != "user":
+        return t("Tento účet už má práva roota.", "This account has rights of root already.")
+    return why_no_prog(server)
+
+
+def rights_chosen(server, post, now):
+    """({"restart", "log", "update", "reboot"}, why not) from the form; only what the page offered."""
+    known = {*units(server), *now.get("restart", []), *now.get("log", [])}
+    want = {"restart": sorted(set(post.getlist("restart"))), "log": sorted(set(post.getlist("log"))), "update": "update" in post, "reboot": "reboot" in post}
+    return want, t("Na serveri sa medzitým niečo zmenilo, vyber to znova.", "Something changed on the server meanwhile, choose it again.") if set(want["restart"] + want["log"]) - known else ""
+
+
+def rights_note(r):
+    return "; ".join(x for x in (note({k: r.get(k, []) for k in ("restart", "log")}), t("aktualizácie", "updates") if r.get("update") else "", t("reštart servera", "restart of the server") if r.get("reboot") else "") if x)
 
 
 def bad_name(server, name):

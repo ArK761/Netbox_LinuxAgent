@@ -143,7 +143,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who") and not confirmed:
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
@@ -543,7 +543,7 @@ class AccountView(AccountBase):
     """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
 
     def dispatch(self, request, *args, **kwargs):
-        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_", "prog_")):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_", "prog_", "sudo_")):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 
@@ -1069,6 +1069,34 @@ class RootPasswordShowView(PluginView):
                                                                             "sheet": rows[0][0] if printing else "", "qr": envelope.qr(rows[0][0]) if printing else ""})
         response["Referrer-Policy"] = "same-origin"  # not no-referrer: the browser then sends Origin: null and every button fails (CSRF)
         return response
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class RightsView(AccountOnServer):
+    """Some rights of root for one person through sudo, never root itself (owner, 0.9.60)."""
+
+    def page(self, request, now=None):
+        u = next((x for x in self.srv.users if x["name"] == self.user), None)
+        if u is None:
+            raise Http404
+        now = now or u.get("rights") or {}
+        return render(request, TPL + "rights.html", {"server": self.srv, "u": u, "now": now, "why": ops.why_no_rights(self.srv, u), "units": ops.choices(self.srv, now)["units"], "back": at_account(self.srv.pk, self.user)})
+
+    def get(self, request, pk):
+        return self.page(request)
+
+    def post(self, request, pk):
+        u = next((x for x in self.srv.users if x["name"] == self.user), None)
+        if u is None:
+            raise Http404
+        want, bad = ops.rights_chosen(self.srv, request.POST, u.get("rights") or {})
+        why = ops.why_no_rights(self.srv, u) or bad or accounts.confirm(request)
+        if not why:
+            why = queue(self.srv, "sudo_set", [], request, {"user": self.user, **want, "note": ops.rights_note(want) or t("žiadne", "none")}, confirmed=True)[1]
+        if why:
+            messages.error(request, why)
+            return self.page(request, want)
+        return redirect(at_account(pk, self.user))
 
 
 @method_decorator([never_cache, sensitive_post_parameters()], name="dispatch")

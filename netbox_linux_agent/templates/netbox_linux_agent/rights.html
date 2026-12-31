@@ -1,0 +1,12 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}{# What one person may do with sudo (RightsView). #}
+{% block title %}{% t "Práva sudo" "Rights with sudo" %} {{ u.name }}: {{ server.name }}{% endblock %}
+{% block content %}{% if why %}<p class="text-secondary">{{ why }}</p>{% else %}
+<form method="post" class="card" autocomplete="off">{% csrf_token %}<div class="card-body">
+<div class="mb-3"><label class="form-label" for="la-restart">{% t "Reštartovať, zapnúť a vypnúť služby" "Restart, start and stop services" %}</label><select class="form-select" id="la-restart" name="restart" multiple>{% for x in units %}<option value="{{ x.name }}"{% if x.restart %} selected{% endif %}>{{ x.short }}</option>{% endfor %}</select></div>
+<div class="mb-3"><label class="form-label" for="la-log">{% t "Pozrieť log služieb" "Read the log of services" %}</label><select class="form-select" id="la-log" name="log" multiple>{% for x in units %}<option value="{{ x.name }}"{% if x.log %} selected{% endif %}>{{ x.short }}</option>{% endfor %}</select></div>
+<label class="form-check"><input class="form-check-input" type="checkbox" name="update"{% if now.update %} checked{% endif %}><span class="form-check-label">{% t "Aktualizovať balíky" "Update the packages" %}</span></label>
+<label class="form-check"><input class="form-check-input" type="checkbox" name="reboot"{% if now.reboot %} checked{% endif %}><span class="form-check-label">{% t "Reštartovať server" "Restart the server" %}</span></label>
+<p class="text-secondary mt-3 mb-0">{% t "Na serveri napíše menu a vyberie si číslom. Pýta sa jeho PIN. Do roota sa nedostane, všetko ostatné sudo odmietne." "On the server the person types menu and chooses a number. The own PIN is asked. There is no way into root, sudo refuses everything else." %}</p></div>
+<div class="card-footer btn-list"><button class="btn btn-primary" data-ask-pin="2" data-ask="{% t 'Platí hneď, ako to agent nastaví. Uložiť?' 'It is valid as soon as the agent sets it. Save it?' %}">{% t "Uložiť" "Save" %}</button><a class="btn" href="{{ back }}" title="{% t 'Vráti ťa späť, nič sa nezmení.' 'Takes you back, nothing changes.' %}">{% t "Späť" "Back" %}</a></div></form>{% endif %}
+{% endblock %}

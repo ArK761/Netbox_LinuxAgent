@@ -1288,6 +1288,41 @@ class Accounts(Base):
         for x in ("prog_add", "prog_inner"):
             self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=[x])).status_code, 404)
 
+    def test_rights_with_sudo(self):
+        """Some rights of root for a person (owner, 0.9.60): only chosen from what the server has, only with PIN + 2FA."""
+        self.on()
+        self.client.force_login(self.admin)
+        eva = Person.objects.create(name="Eva", login="eva-lu", kind="lu")
+        user = lambda name, **k: {"name": name, "uid": 1001, "gecos": "", "home": "/home/" + name, "shell": "/bin/bash", "groups": [], "sudo": [], "level": "user", "login": True, "human": True, "password": "locked", "ssh_keys": [], "keys": [], "disabled": False, "local": True, "last_login": 0, "code": {"state": "on"}, **k}  # noqa: E731
+        services = [{"name": x, "state": "active", "sub": "running", "enabled": "enabled", "description": ""} for x in ("apache2.service", "ssh.service")]
+        Server.objects.update(testing=True, enabled=True, accounts_on=True, allow_accounts=True, agent_version="0.9.60", services=services, users=[user("eva-lu"), user("root1", level="admin"), user("prog")])
+        for n, p in (("eva-lu", eva), ("root1", eva)):
+            AccountOwner.objects.create(server=self.srv, username=n, person=p)
+        url = reverse("plugins:netbox_linux_agent:rights", args=[self.srv.pk]) + "?user="
+        good = {"restart": ["apache2.service"], "log": ["apache2.service"], "update": "on"}
+        text = self.client.get(url + "eva-lu").content.decode()
+        self.assertIn('value="apache2.service"', text)
+        self.assertNotIn('value="ssh.service"', text)
+        self.assertEqual(self.client.get(url + "nobody").status_code, 404)
+        for name, data in (("eva-lu", {"restart": ["ssh.service"]}), ("eva-lu", {"log": ["x; id"]}), ("root1", good), ("prog", good)):
+            self.confirmed(url + name, data)
+        self.assertContains(self.confirmed(url + "eva-lu", good, "Wrong PIN."), 'name="update" checked')
+        for field, value in (("testing", False), ("agent_version", "0.9.59"), ("accounts_on", False)):
+            was = getattr(Server.objects.get(), field)
+            Server.objects.update(**{field: value})
+            self.confirmed(url + "eva-lu", good)
+            Server.objects.update(**{field: was})
+        self.assertIsNone(views.queue(Server.objects.get(), "sudo_set", [], None, {"user": "eva-lu"})[0])
+        self.client.force_login(get_user_model().objects.create_user("bob"))
+        self.assertIn(self.confirmed(url + "eva-lu", good).status_code, (302, 403, 404))
+        self.client.force_login(self.admin)
+        self.assertEqual(Job.objects.count(), 0)
+        self.confirmed(url + "eva-lu", good)
+        job = Job.objects.get()
+        self.assertEqual((job.action, {k: v for k, v in job.params.items() if k != "note"}), ("sudo_set", {"user": "eva-lu", "restart": ["apache2.service"], "log": ["apache2.service"], "update": True, "reboot": False}))
+        from .services import clean_inventory
+        self.assertEqual(clean_inventory({"users": [user("eva-lu", rights={"restart": ["b"], "log": "x", "update": 1, "reboot": True, "x": 1})]})[0]["users"][0]["rights"], {"restart": ["b"], "log": [], "update": False, "reboot": True})
+
     def confirmed(self, url, data, why=""):
         with mock.patch("netbox_linux_agent.accounts.confirm", return_value=why):
             return self.client.post(url, data)

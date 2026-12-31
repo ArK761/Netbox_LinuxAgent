@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.59"
+VERSION = "0.9.60"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -54,8 +54,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -838,8 +838,8 @@ def users():
         if u.pw_name in codes:
             why = login_good(u.pw_name)
             rows[-1].update(shell=login_state()["users"][u.pw_name].get("shell") or u.pw_shell, code=dict(codes[u.pw_name], **({"state": "broken", "why": why} if why else {})))
-            rows[-1]["sudo"] = [x for x in rows[-1]["sudo"] if "--login-" not in x]  # the rules of the windows are no right
-            rows[-1]["level"] = level_of(u.pw_uid, groups, rows[-1]["sudo"])
+            own = foreign_rules(u.pw_name, rules)  # the rules of the windows are no right, those from NetBox are in "rights"
+            rows[-1].update(sudo=[r[:300] for r in own[:30]], level=level_of(u.pw_uid, groups, own), rights=rights().get(u.pw_name, {}))
     return rows
 
 
@@ -1970,6 +1970,7 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
     login_state(lambda st: st["users"].pop(name, None))
     time_save(name, None)
     menu_forget(name)
+    rights_forget(name)
     if name in inside():
         try:
             inside_set(name, False)
@@ -2121,6 +2122,8 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
            "t_bound": "Ucet %s je viazany na kalendar:", "t_till": "Teraz mate otvorene do %s, potom je 30 minut na ulozenie prace a server vas odpoji.",
            "t_end": "CAS PODLA KALENDARA SKONCIL. Ulozte si pracu, server vas odpoji o %s. Potrebujete dlhsie? Volajte spravcu%s.", "t_cut": "Cas podla kalendara skoncil, server vas odpaja.", "t_more": "Pristup je predlzeny do %s.",
+           "m_start": "zapnut sluzbu %s", "m_stop": "vypnut sluzbu %s", "m_update": "aktualizovat balicky", "m_reboot": "restartovat server", "m_sure_stop": "Sluzba %s prestane ist. Vypnut? (a = ano): ", "m_sure_update": "Aktualizacia moze trvat niekolko minut. Zacat? (a = ano): ", "m_sure_reboot": "Cely server sa restartuje a vsetkych odpoji. Restartovat? (a = ano): ",
+           "m_stopped": "HOTOVO, sluzba %s je vypnuta.", "m_updated": "HOTOVO, balicky su aktualne.", "m_update_bad": "Aktualizacia sa nepodarila. Zavolajte spravcovi.", "m_update_no": "Na tomto serveri sa teraz aktualizovat nesmie. Zavolajte spravcovi.", "m_rebooting": "Server sa restartuje.",
            "m_head": "SERVER %s\nKam chcete ist?", "m_exit": "koniec", "o_head": "VASE MOZNOSTI", "o_account": "ucet", "o_none": "Vas ucet na tomto serveri", "o_back": "spat: exit", "o_row": "Vase moznosti: napiste menu", "m_go": "konzola uctu %s", "m_restart": "restartovat sluzbu %s", "m_log": "pozriet log sluzby %s", "m_none": "Zatial tu nemate nic povolene. Zavolajte spravcovi.", "m_ask": "Napiste cislo a stlacte Enter: ",
            "m_bad": "Take cislo v ponuke nie je.", "m_in": "Ste v ucte %s. Spat do ponuky: napiste exit a stlacte Enter.", "m_back": "Ste spat v ponuke.", "m_no": "Toto uz nie je povolene. Zavolajte spravcovi.", "m_sure": "Sluzba %s sa na chvilu zastavi. Restartovat? (a = ano): ", "m_ok": "HOTOVO, sluzba %s bezi.",
            "m_failed": "Sluzba %s sa nespustila. Pozrite log alebo zavolajte spravcovi.", "m_tty": "Tento ucet ma iba ponuku. Pouzite PuTTY alebo ssh, WinSCP tu nejde.",
@@ -2149,6 +2152,8 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
            "t_bound": "The account %s is bound to a calendar:", "t_till": "It is open until %s, then you have 30 minutes to save your work and the server disconnects you.",
            "t_end": "THE TIME BY THE CALENDAR IS OVER. Save your work, the server disconnects you at %s. Do you need longer? Call the administrator%s.", "t_cut": "The time by the calendar is over, the server disconnects you.", "t_more": "The access is longer now, until %s.",
+           "m_start": "start the service %s", "m_stop": "stop the service %s", "m_update": "update the packages", "m_reboot": "restart the server", "m_sure_stop": "The service %s stops working. Stop it? (y = yes): ", "m_sure_update": "The update may take several minutes. Start it? (y = yes): ", "m_sure_reboot": "The whole server restarts and everybody is disconnected. Restart it? (y = yes): ",
+           "m_stopped": "DONE, the service %s is stopped.", "m_updated": "DONE, the packages are up to date.", "m_update_bad": "The update failed. Call the administrator.", "m_update_no": "Updates are not allowed on this server now. Call the administrator.", "m_rebooting": "The server is restarting.",
            "m_head": "SERVER %s\nWhere do you want to go?", "m_exit": "end", "o_head": "YOUR OPTIONS", "o_account": "account", "o_none": "Your account on this server", "o_back": "back: exit", "o_row": "Your options: type menu", "m_go": "console of the account %s", "m_restart": "restart the service %s", "m_log": "read the log of the service %s", "m_none": "Nothing is allowed for you here yet. Call the administrator.", "m_ask": "Type the number and press Enter: ",
            "m_bad": "There is no such number.", "m_in": "You are in the account %s. Back to the menu: type exit and press Enter.", "m_back": "You are back in the menu.", "m_no": "This is not allowed any more. Call the administrator.", "m_sure": "The service %s stops for a while. Restart it? (y = yes): ", "m_ok": "DONE, the service %s is running.",
            "m_failed": "The service %s did not start. Read the log or call the administrator.", "m_tty": "This account has only the menu. Use PuTTY or ssh, WinSCP does not work here.",
@@ -2465,7 +2470,7 @@ def login_root(params):
             raise ValueError("the group %s of %s could not be changed" % (group, name))
         if not on:
             forget_sudo(name)
-            left = [x for x in parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]) if "--login-" not in x]
+            left = foreign_rules(name, parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]))
             if left:
                 return "failed", "%s is out of the group %s, but another rule of sudo stays: %s" % (name, group, "; ".join(left)[:300])
         return "ok", "%s: %s" % (name, "may become root with sudo -i and " + ("the own PIN" if login_state().get("own_pin") else "a code from the phone") if on else "may not become root any more; what already runs as root goes on")
@@ -3247,7 +3252,7 @@ def prog_who(params, may_install, progress):
             if x not in st["users"] or not re.match(LOGIN_NAME, x):
                 raise ValueError("%s has no login with a code here, nothing done" % x)
             u = pwd.getpwnam(x)
-            if level_of(u.pw_uid, groups_of(u), [r for r in parse_sudo(run(["sudo", "-n", "-l", "-U", x], 20)[1]) if "--login-" not in r]) != "user":
+            if level_of(u.pw_uid, groups_of(u), foreign_rules(x, parse_sudo(run(["sudo", "-n", "-l", "-U", x], 20)[1]))) != "user":
                 raise ValueError("%s may become root here, the menu is not for this account, nothing done" % x)
         for x in want["restart"] + want["log"]:
             if unit_why(x):
@@ -3274,10 +3279,169 @@ def prog_who(params, may_install, progress):
 def menu_items(name):
     """[(what, account or service)] this person may do right now."""
     mine = [(k, v) for k, v in sorted(menus().items()) if name in v["people"]]
-    items = [("go", k) for k, _ in mine]
-    for what in ("restart", "log"):
-        items += [(what, x) for x in sorted({x for _, v in mine for x in v[what]})]
-    return items
+    items, own = [("go", k) for k, _ in mine], rights().get(name, {})
+    for what, key in (("restart", "restart"), ("start", ""), ("stop", ""), ("log", "log")):
+        items += [(what, x) for x in sorted({x for _, v in mine for x in v.get(key, [])} | set(own.get(key or "restart", [])))]
+    return items + [(what, "") for what in ("update", "reboot") if own.get(what)]
+
+
+# ---------------------------------------------------------------- some rights of root for a person (owner, 0.9.60)
+# Never a shell and never "everything but": exact commands of sudo, each with the PIN of the person. A log and an update go through --may, because
+# less, a question of dpkg about a file or a debconf form can start a shell of root.
+
+RIGHTS_SUDO = "/etc/sudoers.d/netbox-linux-agent-rights"
+RIGHT_UNIT = r"^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,150}\.service\Z"  # nothing sudoers would read as more than a letter
+NO_UPDATE_FILE = os.path.join(STATE_DIR, "no_update.json")
+
+
+def rights():
+    """{person: {"restart": [services], "log": [services], "update": bool, "reboot": bool}}"""
+    try:
+        data = json.loads(read(os.path.join(STATE_DIR, "rights.json"), 1 << 20) or "{}")
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def right_commands(r):
+    """What sudo lets through, exactly these words."""
+    may, res = os.path.realpath(__file__) + " --may ", []
+    path = lambda x: shutil.which(x, path=ENV["PATH"]) or "/usr/bin/" + x  # noqa: E731
+    for x in r.get("restart", []):
+        res += ["%s %s %s" % (path("systemctl"), verb, n) for verb in ("restart", "start", "stop") for n in (x[:-8], x)]
+    res += [may + "log " + x for x in r.get("log", [])]
+    if r.get("update"):
+        res += [path("apt") + " update", may + "update"]
+    if r.get("reboot"):
+        res.append(path("reboot") + ' ""')
+    return res
+
+
+def foreign_rules(name, rules):
+    """The rules of sudo without our own ones."""
+    ours, res = set(right_commands(rights().get(name, {}))), []
+    for r in rules:
+        words = " ".join(re.sub(r"^\([^)]*\)\s*(PASSWD:\s*)?", "", r).replace('\\"', '"').split())  # older sudo prints \\"\\"
+        if "--login-" not in r and not (ours and re.match(r"^\(root\)", r) and set(words.split(", ")) <= ours):
+            res.append(r)
+    return res
+
+
+def rights_write():
+    """The file of sudo is always exactly what rights.json says; a change made there by hand is gone at the next contact."""
+    here = {u.pw_name for u in pwd.getpwall() if u.pw_uid} & set(login_state()["users"])
+    rows = ["%s ALL=(root) %s" % (name, ", ".join(right_commands(r))) for name, r in sorted(rights().items()) if name in here and right_commands(r)]
+    text = "# netbox-linux-agent: rights of persons, set in NetBox\n" + "".join(x + "\n" for x in rows)
+    old = read(RIGHTS_SUDO, 1 << 20)
+    if text == old or not rows and not old:
+        return
+    test = os.path.join(STATE_DIR, "sudoers.test")
+    write_private(test, text, 0o440)
+    if run(["visudo", "-c", "-f", test])[0]:
+        raise ValueError("sudo refused the rule")
+    etc_file(RIGHTS_SUDO, text, 0o440)
+
+
+def rights_forget(name):
+    data = rights()
+    if data.pop(name, None) is not None:
+        write_private(os.path.join(STATE_DIR, "rights.json"), json.dumps(data))
+        try:
+            rights_write()
+        except (ValueError, OSError) as e:
+            log("rights: %s" % e)
+
+
+def sudo_set(params):
+    """The rights of one person, always the whole list."""
+    name, want = params.get("user"), {k: params.get(k) for k in ("restart", "log", "update", "reboot")}
+    try:
+        if not isinstance(name, str) or not re.match(LOGIN_NAME, name) or not all(isinstance(want[k], list) and len(want[k]) <= 100 and all(isinstance(x, str) for x in want[k]) for k in ("restart", "log")) \
+                or type(want["update"]) is not bool or type(want["reboot"]) is not bool:
+            raise ValueError("bad request, nothing done")
+        want.update(restart=sorted(set(want["restart"])), log=sorted(set(want["log"])))
+        if any(want.values()):
+            u = pwd.getpwnam(name)
+            if not u.pw_uid or name not in login_state()["users"] or login_good(name):
+                raise ValueError("%s has no login with a code here, nothing done" % name)
+            if level_of(u.pw_uid, groups_of(u), foreign_rules(name, parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]))) != "user":
+                raise ValueError("%s has other rights of root here, nothing done" % name)
+            if want["update"] and manager() != "apt":
+                raise ValueError("updating with sudo works only with apt, nothing done")
+            ways = root_ways().get(name, []) if want["restart"] else []
+            for x in want["restart"]:
+                if any(w.startswith(x + ": ") for w in ways):
+                    raise ValueError("%s: %s can change what this service runs as root, nothing done" % (x, name))
+            for x in want["restart"] + want["log"]:
+                why = unit_why(x) or ("" if re.match(RIGHT_UNIT, x) else "this service cannot be allowed")
+                if why:
+                    raise ValueError("%s: %s, nothing done" % (x, why))
+        old = rights()
+        path = os.path.join(STATE_DIR, "rights.json")
+        write_private(path, json.dumps(dict({k: v for k, v in old.items() if k != name}, **({name: want} if any(want.values()) else {}))))
+        try:
+            rights_write()
+        except (ValueError, OSError):
+            write_private(path, json.dumps(old))
+            raise
+        write_root_hint()
+        return "ok", "%s: %s" % (name, "; ".join(["%s: %s" % (k, ", ".join(want[k])) for k in ("restart", "log") if want[k]] + [k for k in ("update", "reboot") if want[k]]) or "no rights")
+    except (ValueError, OSError, KeyError) as e:
+        return "failed", str(e)
+
+
+def show_log(name, unit):
+    menu_note(name, "log", unit)
+    out = run(["journalctl", "-u", unit, "-n", str(MENU_LOG), "--no-pager", "-o", "short-iso", "-q"], 60)[1]
+    print("\n" + "\n".join(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", line)[:1000] for line in out.splitlines()))  # no pager: a shell can be started from it
+
+
+def person_update(name, w):
+    """All packages, nothing is asked. It writes into a file and has no terminal, so it goes on when the person is disconnected in the middle."""
+    if not yes(load_conf()["ALLOW_UPDATES"]) or read(NO_UPDATE_FILE).strip() == "true":
+        print("\n" + w["m_update_no"])
+        return 1
+    def show(text):
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        except (OSError, ValueError):  # disconnected, the update goes on and its end is written down
+            pass
+
+    for s in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)
+    show("\n")
+    code = 1
+    for cmd in (["apt-get", "update"], ["apt-get"] + APT_OPTS + ["upgrade", "--with-new-pkgs"]):
+        with tempfile.TemporaryFile() as out:
+            p, at = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV, start_new_session=True), 0
+            while True:
+                done = p.poll() is not None
+                data = os.pread(out.fileno(), 1 << 20, at)
+                at += len(data)
+                show(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", data.decode("utf-8", "replace")))
+                if done and not data:
+                    break
+                time.sleep(0 if data else 0.3)
+            code = p.returncode
+    menu_note(name, "update" if code == 0 else "update_failed", "")
+    show("\n" + w["m_updated" if code == 0 else "m_update_bad"] + "\n")
+    return code
+
+
+def login_may(words):
+    """sudo AGENT --may …: a log or an update for the person who called sudo. The rule of sudo has let through only her own ones, here it is judged again."""
+    for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(s, signal.SIG_IGN)
+    name, st = os.environ.get("SUDO_USER", ""), login_state()
+    w, r = WORDS.get(st.get("lang"), WORDS["sk"]), rights().get(name, {}) if name in st["users"] else {}
+    if len(words) == 2 and words[0] == "log" and words[1] in r.get("log", []) and not unit_why(words[1]):
+        show_log(name, words[1])
+        return 0
+    if words == ["update"] and r.get("update"):
+        return person_update(name, w)
+    print(w["m_no"])
+    return 1
 
 
 def menu_note(name, what, target, minutes=0):
@@ -3289,7 +3453,8 @@ def menu_note(name, what, target, minutes=0):
 def menu_event(text):
     try:
         d = json.loads(text)
-        kind = {"go": "console", "end": "console_end", "restart": "menu_restart", "restart_failed": "menu_restart_failed", "log": "menu_log"}[d["what"]]
+        kind = {"go": "console", "end": "console_end", "restart": "menu_restart", "restart_failed": "menu_restart_failed", "log": "menu_log",
+                **{x: "menu_" + x for x in ("start", "start_failed", "stop", "stop_failed", "update", "update_failed", "reboot")}}[d["what"]]
         return {"kind": kind, "user": str(d["user"]), "target": str(d["target"]), "text": "%d min" % d["min"] if kind == "console_end" else ""}
     except (ValueError, KeyError, TypeError):
         return None
@@ -3327,7 +3492,7 @@ def login_menu():
         items = menu_items(name)
         print("\n" + w["m_head"] % st.get("cover", "") + "\n")
         for i, (what, x) in enumerate(items, 1):
-            print("  %2d  %s" % (i, w["m_" + what] % re.sub(r"\.service$", "", x)))
+            print("  %2d  %s" % (i, w["m_" + what].replace("%s", re.sub(r"\.service$", "", x))))
         if not items:
             print("  " + w["m_none"])
         print("   0  %s\n" % w["m_exit"])
@@ -3341,7 +3506,7 @@ def login_menu():
             print("\n" + w["m_bad"])
             continue
         what, x = items[int(typed) - 1]
-        if (what, x) not in menu_items(name) or (console_why(x) if what == "go" else unit_why(x)):  # taken away while the menu was open
+        if (what, x) not in menu_items(name) or (console_why(x) if what == "go" else x and unit_why(x)):  # taken away while the menu was open
             print("\n" + w["m_no"])
             continue
         short = re.sub(r"\.service$", "", x)
@@ -3351,16 +3516,24 @@ def login_menu():
             console(name, x)
             print("\n" + w["m_back"])
         elif what == "log":
-            menu_note(name, "log", x)
-            out = run(["journalctl", "-u", x, "-n", str(MENU_LOG), "--no-pager", "-o", "short-iso", "-q"], 60)[1]
-            print("\n" + "\n".join(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", line)[:1000] for line in out.splitlines()))  # no pager: a shell can be started from it
-        elif input("\n" + w["m_sure"] % short).strip().lower() in ("a", "ano", "y", "yes"):
-            good = run(["systemctl", "restart", "--", x], 180)[0] == 0
-            if good:
+            show_log(name, x)
+        elif what != "start" and input("\n" + w["m_sure" if what == "restart" else "m_sure_" + what].replace("%s", short)).strip().lower() not in ("a", "ano", "y", "yes"):
+            continue
+        elif what == "update":
+            person_update(name, w)
+            for s in (signal.SIGHUP, signal.SIGTERM):
+                signal.signal(s, lambda *a: sys.exit(1))
+        elif what == "reboot":
+            menu_note(name, "reboot", "")
+            print("\n" + w["m_rebooting"])
+            run(["systemctl", "reboot"], 60)
+        else:
+            good = run(["systemctl", what, "--", x], 180)[0] == 0
+            if good and what != "stop":
                 time.sleep(2)
                 good = run(["systemctl", "is-failed", "--quiet", x])[0] != 0
-            menu_note(name, "restart" if good else "restart_failed", x)
-            print("\n" + w["m_ok" if good else "m_failed"] % short)
+            menu_note(name, what if good else what + "_failed", x)
+            print("\n" + w[("m_stopped" if what == "stop" else "m_ok") if good else "m_failed"] % short)
 
 
 def root_runs():
@@ -3418,7 +3591,7 @@ def root_ways():
         return "\n".join(x[:190] for x in sorted(set(bad))[:10])
 
     people = login_state()["users"]
-    for u in [x for x in pwd.getpwall() if x.pw_uid and x.pw_name not in people and not x.pw_shell.endswith(("nologin", "false", "/sync"))][:50]:
+    for u in [x for x in pwd.getpwall() if x.pw_uid and not (x.pw_name in people and ADMIN_GROUPS & set(groups_of(x))) and not x.pw_shell.endswith(("nologin", "false", "/sync"))][:50]:
         try:
             ok, text = as_user(u, mine)
         except OSError:
@@ -3535,6 +3708,8 @@ def sudo_event(text):
     user, refused, target, cmd = p
     if not refused and target == "root" and cmd.strip() in [os.path.realpath(__file__) + x for x in (" --login-window", " --login-newpin", " --login-door", " --login-menu")]:
         return None  # our own window, the person did nothing
+    if not refused and target == "root" and cmd.startswith(os.path.realpath(__file__) + " --may "):
+        return None  # written by itself, see menu_note
     ev = {"user": user, "target": target}
     words = cmd.split(None, 3)
     shell = words[0].rsplit("/", 1)[-1] in SHELLS if words else False
@@ -4437,6 +4612,8 @@ class Agent:
                     if job["action"] == "prog_add" and result[0] == "ok" and isinstance(params.get("who"), dict):  # one job: the account and who may enter
                         status, text = prog_who(dict(params["who"], user=params["user"]), yes(self.conf["ALLOW_UPDATES"]), progress)
                         result = status, result[1] + "\n" + text
+                elif job["action"] == "sudo_set":
+                    result = sudo_set(params)
                 elif job["action"] == "prog_who":
                     result = prog_who(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "user_check":
@@ -4542,6 +4719,12 @@ class Agent:
         root_says_again()
         if isinstance(ans.get("ops"), list):  # not from an older NetBox
             self.save(OPS_FILE, [x for x in ans["ops"][:200] if isinstance(x, str) and re.match(LOGIN_NAME, x)])
+        if isinstance(ans.get("no_update"), bool):
+            self.save(NO_UPDATE_FILE, ans["no_update"])
+        try:
+            rights_write()
+        except (ValueError, OSError) as e:
+            log("rights: %s" % e)
         write_root_hint()
         if isinstance(ans.get("notice"), str):  # not from an older NetBox
             write_notice(ans["notice"])
@@ -4725,17 +4908,29 @@ def options_text(w):
     people = login_state()["users"]
     names = sorted(x for x in names if isinstance(x, str) and re.match(LOGIN_NAME, x) and x in here and here[x].pw_uid and x not in people and not here[x].pw_shell.endswith(("nologin", "false", "/sync")))
 
+    sure = lambda what, x, cmd: "printf '%%s' '%s'; read -r _nla; case \"$_nla\" in a|ano|y|yes) %s ;; esac" % (w["m_sure" if what == "restart" else "m_sure_" + what].replace("%s", x), cmd)  # noqa: E731
+
+    def mine(r):
+        """The rows of a person with some rights."""
+        res = [(w["m_" + verb] % x[:-8], "sudo systemctl %s %s" % (verb, x[:-8])) for x in r.get("restart", []) for verb in ("restart", "start", "stop")]
+        res = [(a, b, b if " start " in b else sure(b.split()[2], b.split()[3], b)) for a, b in res]
+        res += [(w["m_log"] % x[:-8], "", "sudo %s --may log %s" % (os.path.realpath(__file__), x)) for x in r.get("log", [])]
+        if r.get("update"):
+            res.append((w["m_update"], "", sure("update", "", "sudo %s --may update" % os.path.realpath(__file__))))
+        return res + ([(w["m_reboot"], "sudo reboot", sure("reboot", "", "sudo reboot"))] if r.get("reboot") else [])
+
     def branch(rows):
         text = "printf '\\n%%s\\n\\n' '%s'\n" % w["o_head"]
-        for i, (what, cmd) in enumerate(rows, 1):
+        for i, (what, cmd, *_) in enumerate(rows, 1):
             text += "printf '  %%2s  %%-34s %%s\\n' %d '%s' '%s'\n" % (i, what, cmd)
         text += "printf '  %%2s  %%s\\n\\n%%s' 0 '%s' '%s'\nread -r _nla\ncase \"$_nla\" in\n" % (w["m_exit"], w["m_ask"])
-        return text + "".join("%d) %s ;;\n" % (i, cmd) for i, (_, cmd) in enumerate(rows, 1)) + "0|'') ;;\n*) printf '%%s\\n' '%s' ;;\nesac\nunset _nla\n" % w["m_bad"]
+        return text + "".join("%d) %s ;;\n" % (i, cmd) for i, (*_, cmd) in enumerate(rows, 1)) + "0|'') ;;\n*) printf '%%s\\n' '%s' ;;\nesac\nunset _nla\n" % w["m_bad"]
     account = w["o_account"] + " "
     return ("case $- in *i*) command -v menu >/dev/null 2>&1 || menu() {\n"
             "if [ \"$(id -u)\" = 0 ]; then\n" + branch([(account + x, "su - " + x) for x in names]) +
             "else case \" $(id -nG) \" in *\" sudo \"*|*\" wheel \"*)\n" + branch([("root", "sudo -i")] + [(account + x, "sudo -iu " + x) for x in names]) +
-            ";;\n*) printf '\\n%%s: %%s\\n%%s\\n\\n' '%s' \"$(id -un)\" '%s' ;;\nesac; fi\n} ;; esac\n" % (w["o_none"], w["o_back"]))
+            ";;\n*) case \"$(id -un)\" in\n" + "".join("'%s')\n%s;;\n" % (x, branch(mine(r))) for x, r in sorted(rights().items()) if x in people and x in here and any(r.values())) +
+            "*) printf '\\n%%s: %%s\\n%%s\\n\\n' '%s' \"$(id -un)\" '%s' ;;\nesac ;;\nesac; fi\n} ;; esac\n" % (w["o_none"], w["o_back"]))
 
 
 def write_root_hint():
@@ -4825,6 +5020,7 @@ def main():
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     ap.add_argument("--login-window", action="store_true", help=argparse.SUPPRESS)  # the first login of a person (sshd)
     ap.add_argument("--login-newpin", action="store_true", help=argparse.SUPPRESS)  # the own PIN of a person
+    ap.add_argument("--may", nargs="+", help=argparse.SUPPRESS)  # rights of a person (sudo)
     ap.add_argument("--login-menu", action="store_true", help=argparse.SUPPRESS)  # instead of a shell (sshd)
     ap.add_argument("--login-door", action="store_true", help=argparse.SUPPRESS)  # no PIN of today (sshd)
     for x in ("gate", "known", "coded", "ask", "own", "bad", "good"):  # called by PAM
@@ -4844,6 +5040,8 @@ def main():
             raise SystemExit(own_door())
         except (EOFError, KeyboardInterrupt):
             raise SystemExit(1)
+    if a.may:
+        raise SystemExit(login_may(a.may))
     if a.login_menu:
         try:
             raise SystemExit(login_menu())

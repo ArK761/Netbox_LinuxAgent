@@ -52,6 +52,12 @@ def plugin_version(context):
 
 
 @register.filter
+def rights(r):
+    from ..ops import rights_note
+    return rights_note(r)
+
+
+@register.filter
 def ago(when):
     if not when:
         return _t("nikdy", "never")
@@ -170,7 +176,7 @@ def action(value):
             "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
             "root_password": _t("Nové heslo roota", "New password of root"),
             "sys_fix": _t("Opraviť systémový účet", "Repair an account of the system"),
-            "prog_add": _t("Vytvoriť účet programu", "Make an account of a program"), "prog_inner": _t("Prihlásenie na účet iba zvnútra", "Login to the account only from inside"), "prog_who": _t("Kto smie do účtu programu", "Who may enter an account of a program"),
+            "sudo_set": _t("Práva sudo", "Rights with sudo"), "prog_add": _t("Vytvoriť účet programu", "Make an account of a program"), "prog_inner": _t("Prihlásenie na účet iba zvnútra", "Login to the account only from inside"), "prog_who": _t("Kto smie do účtu programu", "Who may enter an account of a program"),
             "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zmazať účet", "Delete an account"),
             "backup_list": _t("Zobraziť obsah zálohy účtu", "Show the contents of the backup of an account"), "backup_open": _t("Rozbaliť zálohu účtu", "Decrypt the backup of an account"), "backup_restore": _t("Obnoviť účet zo zálohy", "Restore an account from the backup"),
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
@@ -254,6 +260,10 @@ def event(e):
         "ev_console": _t("Vošiel/a cez ponuku do účtu", "Entered an account from the menu"), "ev_console_end": _t("Odišiel/a z účtu do ponuky", "Left the account to the menu"),
         "ev_menu_restart": _t("Reštartoval/a službu cez ponuku", "Restarted a service from the menu"), "ev_menu_restart_failed": _t("Reštart služby cez ponuku sa nepodaril", "Restart of a service from the menu failed"),
         "ev_menu_log": _t("Pozrel/a log služby cez ponuku", "Read the log of a service from the menu"),
+        "ev_menu_start": _t("Zapol/a službu cez ponuku", "Started a service from the menu"), "ev_menu_start_failed": _t("Zapnutie služby cez ponuku sa nepodarilo", "Start of a service from the menu failed"),
+        "ev_menu_stop": _t("Vypol/a službu cez ponuku", "Stopped a service from the menu"), "ev_menu_stop_failed": _t("Vypnutie služby cez ponuku sa nepodarilo", "Stop of a service from the menu failed"),
+        "ev_menu_update": _t("Aktualizoval/a balíky cez ponuku", "Updated the packages from the menu"), "ev_menu_update_failed": _t("Aktualizácia cez ponuku sa nepodarila", "Update from the menu failed"),
+        "ev_menu_reboot": _t("Reštartoval/a server cez ponuku", "Restarted the server from the menu"),
         "ev_service_start": _t("Služba spustená", "Service started"), "ev_service_stop": _t("Služba zastavená", "Service stopped"),
         "ev_service_restart": _t("Služba reštartovaná", "Service restarted"), "ev_service_failed": _t("Služba spadla", "Service failed"),
         "ev_file": _t("Zmenený súbor", "File changed"), "ev_file_new": _t("Nový súbor", "New file"), "ev_file_gone": _t("Súbor zmizol", "File gone"),

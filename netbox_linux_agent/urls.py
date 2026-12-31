@@ -20,6 +20,7 @@ urlpatterns = [
     path("servers/<int:pk>/envelope/show/", views.RootPasswordShowView.as_view(), name="root_password_show"),
     path("servers/<int:pk>/ops/", views.OpsView.as_view(), name="ops"),
     path("servers/<int:pk>/ops/add/", views.ProgramAddView.as_view(), name="program_add"),
+    path("servers/<int:pk>/access/sudo/", views.RightsView.as_view(), name="rights"),
     path("servers/<int:pk>/ops/who/", views.ProgramWhoView.as_view(), name="program_who"),
     path("servers/<int:pk>/", views.ServerView.as_view(), name="server"),
     path("servers/<int:pk>/edit/", views.ServerEditView.as_view(), name="server_edit"),

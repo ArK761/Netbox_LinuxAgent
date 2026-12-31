@@ -10,7 +10,7 @@ from .models import AccountOwner, AuditEvent, CompanyAccount, KeyOwner, Person
 from .services import _dicts, _i, _s, clean_ip
 
 KINDS = ("login", "logout", "login_failed", "switch", "switch_failed", "sudo", "sudo_failed", "service_start", "service_stop", "service_restart",
-         "service_failed", "file", "file_new", "file_gone", "console", "console_end", "menu_restart", "menu_restart_failed", "menu_log")
+         "service_failed", "file", "file_new", "file_gone", "console", "console_end", "menu_restart", "menu_restart_failed", "menu_log", "menu_start", "menu_start_failed", "menu_stop", "menu_stop_failed", "menu_update", "menu_update_failed", "menu_reboot")
 NOBODY = ("nemá tu účet", "has no account here")
 MAX_BAD = 200  # rows of refused logins of one server in a day, then all addresses together
 

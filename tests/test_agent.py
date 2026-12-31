@@ -1791,6 +1791,97 @@ class Options(unittest.TestCase):
             put.assert_called()
 
 
+class Rights(unittest.TestCase):
+    """Some rights of root through sudo (owner, 0.9.60): exact commands, nothing that opens a shell, never for root or an administrator."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir, self.level = d.name, "user"
+        self.full = {"restart": ["app.service"], "log": ["app.service"], "update": True, "reboot": True}
+        for name, value in {"STATE_DIR": d.name, "RIGHTS_SUDO": os.path.join(d.name, "rule")}.items():
+            self.put(name, value)
+        self.put("login_state", lambda *a: {"users": {"eva": {}}})
+        self.put("login_good", lambda x: "")
+        self.put("level_of", lambda *a: self.level)
+        self.put("groups_of", lambda u: [])
+        self.put("unit_why", lambda x: "" if x in ("app.service", "b:c.service") else "no")
+        self.put("root_ways", lambda: {"eva": ["mine.service: /home/eva/x"]})
+        self.put("write_root_hint", lambda: None)
+        self.put("manager", lambda: "apt")
+        self.put("run", lambda cmd, *a, **k: (0, "", ""))
+        for p in (mock.patch.object(nla.pwd, "getpwall", return_value=[mock.Mock(pw_name="eva", pw_uid=1001)]), mock.patch.object(nla.pwd, "getpwnam", return_value=mock.Mock(pw_name="eva", pw_uid=1001))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def put(self, name, value):
+        p = mock.patch.object(nla, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def set(self, **k):
+        return nla.sudo_set(dict({"user": "eva", "restart": [], "log": [], "update": False, "reboot": False}, **k))[0]
+
+    def test_exact_commands(self):
+        self.assertEqual(self.set(**self.full), "ok")
+        rule = nla.read(nla.RIGHTS_SUDO).splitlines()
+        self.assertEqual(len(rule), 2)
+        self.assertTrue(rule[1].startswith("eva ALL=(root) /"))
+        for bad in ("NOPASSWD", "*", "journalctl", "apt-get", "upgrade", "edit", "ALL,", "(ALL)"):
+            self.assertNotIn(bad, rule[1])
+        self.assertTrue(rule[1].endswith('reboot ""'))  # without this any word after reboot would do
+        self.assertEqual(self.set(), "ok")
+        self.assertNotIn("eva", nla.read(nla.RIGHTS_SUDO))
+
+    def test_refused(self):
+        for bad in ({"user": "root"}, {"user": "eva\nx"}, {"user": None}, {"restart": ["ssh.service"]}, {"restart": ["app.service, ALL"]}, {"restart": ["b:c.service"]}, {"restart": ["mine.service"]}, {"restart": "app.service"}, {"log": [1]}, {"update": 1}, {"reboot": "x"}):
+            self.assertEqual(self.set(**dict({"update": True}, **bad)), "failed", bad)
+        self.level = "admin"
+        self.assertEqual(self.set(**self.full), "failed")
+        self.assertEqual(self.set(), "ok")  # taking away always works
+        self.assertEqual((nla.rights(), os.path.exists(nla.RIGHTS_SUDO)), ({}, False))
+
+    def test_a_change_by_hand_goes_away(self):
+        self.set(**self.full)
+        good = nla.read(nla.RIGHTS_SUDO)
+        with open(nla.RIGHTS_SUDO, "a") as f:
+            f.write("eva ALL=(ALL) NOPASSWD: ALL\n")
+        nla.rights_write()
+        self.assertEqual(nla.read(nla.RIGHTS_SUDO), good)
+        nla.rights_forget("eva")
+        self.assertNotIn("eva", nla.read(nla.RIGHTS_SUDO))
+
+    def test_foreign_rules(self):
+        self.set(**self.full)
+        ours = "(root) " + ", ".join(nla.right_commands(self.full))
+        for text in (ours, ours.replace('"', '\\"'), "(root) NOPASSWD: /x --login-menu"):
+            self.assertEqual(nla.foreign_rules("eva", [text]), [])
+        for text in (ours + ", /bin/sh", "(ALL) ALL", ours.replace("(root)", "(root) NOPASSWD:"), ours.replace("(root)", "(ALL)")):
+            self.assertEqual(nla.foreign_rules("eva", [text]), [text])
+        self.assertEqual(nla.foreign_rules("bob", [ours]), [ours])
+
+    def test_may(self):
+        self.set(log=["app.service"], update=True)
+        self.put("show_log", lambda n, u: self.did.append(u))
+        self.put("person_update", lambda n, w: self.did.append("update"))
+        self.put("LOGIN_SUDO", "")
+        with mock.patch.object(nla.signal, "signal"):
+            for user, words, did in (("eva", ["log", "app.service"], ["app.service"]), ("eva", ["update"], ["update"]), ("eva", ["log", "ssh.service"], []), ("eva", ["log", "app.service", "x"], []), ("eva", ["reboot"], []), ("bob", ["update"], []), ("", ["update"], [])):
+                self.did = []
+                with mock.patch.dict(os.environ, {"SUDO_USER": user}), mock.patch("builtins.print"):
+                    nla.login_may(words)
+                self.assertEqual(self.did, did, (user, words))
+
+    def test_menu(self):
+        self.set(**self.full)
+        with mock.patch.object(nla, "OPS_FILE", os.path.join(self.dir, "ops.json")):
+            text = nla.options_text(nla.WORDS["en"])
+        script = lambda who: "id() { case $1 in -u) echo 1001;; -nG) echo x;; *) echo %s;; esac; }\nsudo() { echo \"RUN sudo $*\"; }\n%s\nmenu" % (who, text)  # noqa: E731
+        for who, typed, run in (("eva", "1\ny\n", "RUN sudo systemctl restart app"), ("eva", "1\nn\n", ""), ("eva", "2\n", "RUN sudo systemctl start app"), ("eva", "3\ny\n", "RUN sudo systemctl stop app"), ("eva", "6\ny\n", "RUN sudo reboot"), ("eva", "6\n\n", ""), ("bob", "1\ny\n", "")):
+            out = subprocess.run(["sh", "-i", "-c", script(who)], input=typed.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode()
+            self.assertEqual((out.count("RUN"), run in out), (1 if run else 0, True), (who, typed, out))
+
+
 class PlainFrame(unittest.TestCase):
     def test_every_console_can_show_it(self):
         """Before the code: no colours, only ASCII, no wider than a window of 80 characters (owner, 0.9.58)."""
@@ -1814,7 +1905,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.59", "51d34978ebb619f54467695a4067b7c69388b445b5aa96f7a97052bc689e9279"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.60", "40a1887cdb1e3d6c94044be45fa94f42d88f387b22db6a262a405a88ae6aa4c7"))
 
 
 class RequirementsFile(unittest.TestCase):

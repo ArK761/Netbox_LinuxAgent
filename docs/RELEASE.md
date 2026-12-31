@@ -1,7 +1,7 @@
-# 0.9.59
+# 0.9.60
 
-- **Príkaz `menu`:** po prihlásení na server napíšeš `menu`, uvidíš, kam smieš, a číslom si vyberieš
-- Každý vidí iba to, na čo má na tom serveri právo: správca `-la` root a prevádzkové účty, bežný účet iba seba. PIN sa pýta rovnako ako doteraz
-- Príkaz je napísaný v tabuľke, ktorá sa ukáže po prihlásení (server → Upraviť → Hláška)
-- V zozname sú účty označené v NetBoxe kladivkom
-- **Treba aktualizovať agenta**
+- **Práva sudo pre človeka:** server → Prístup → pri človeku **Práva sudo**. Zaškrtneš, čo smie: reštart, zapnutie a vypnutie vybraných služieb, log služieb, aktualizácie, reštart servera. PIN + 2FA
+- Do roota sa nedostane, všetko ostatné sudo odmietne. Pýta sa jeho vlastný PIN a v audite je jeho meno
+- Príkaz `menu` na serveri mu jeho práva ukáže a číslom ich spustí. Kto má iba ponuku, vidí ich v nej
+- NEAKTUALIZOVAŤ platí aj preňho
+- Zatiaľ iba na testovacích serveroch. **Treba aktualizovať agenta**
