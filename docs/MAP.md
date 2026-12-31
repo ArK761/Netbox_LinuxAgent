@@ -100,6 +100,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 - **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prihlásenie = kľúč + kód z mobilu + PIN, `sudo -i` = iba PIN. Z toho istého miesta si to server pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy.
 - **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, **Poslať návod na PPK**, **Nový kľúč** (0.9.42), Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Ochrana a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; čo už bolo nastavené, ostáva a dá sa zrušiť. **Služby a root**: Pridať kľúč, **Chrániť pred vypnutím** (do 0.9.38 „Kritický“, v kóde `critical`) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
 - **Patrí pod** (0.9.39): pod menom človeka je Firma / Úsek / Oddelenie zo skupín kontaktov NetBoxu, všetky úrovne (`companies.under`). Nič sa neukladá: kto sa presunie v kontaktoch, presunie sa aj tu. Kto v kontaktoch nie je, má to napísané, nič sa neháda.
+- **Každý odoslaný mail je v audite** (majiteľ, 0.9.43): „Odišiel mail“, predmet, komu a kto to spustil. Text mailu, kód ani kľúč tam nikdy nie sú. Zapisuje to `mailer.send` samo, nový mail musí poslať `server=` alebo `person=`. Neodoslaný je „Mail neodišiel“ aj s dôvodom. Malý audit servera (`audit_of`) ukáže aj to, čo nepatrí jednému serveru, ale človeku, ktorý tam má účet: maily, nový kľúč, Reset PIN.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
 - **Päť zlých pokusov pri `sudo`** (PIN, aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
 - **Zablokovaný sa na kód vôbec nepýta** (0.9.31): kľúč otvorí iba okno (`blocked_text`, `time_hold`, ten istý stav `held` ako kalendár) s dôvodom, za koľko minút sa odblokuje a že má požiadať správcu. Otvorí ho `time_tick` sám alebo hneď `login_unblock`. Kým okno nie je nastavené, odmietne ho už PAM („gate“ vráti 1).
@@ -144,6 +145,14 @@ Súbory sú dva, kľúč je jeden: `login.ppk` (PuTTY, WinSCP) a `id_ed25519_log
 - **Áno → Poslať návod na PPK** (`persons.send_guide`, bez PIN-u, lebo v maile nie je nič tajné a nič sa nemení). Mail má hotový príkaz s menom jeho súboru (`ppk_commands`), spúšťa sa na počítači človeka, nikdy nie na serveri. Je v ňom aj opačný smer.
 - **Nie → Nový kľúč** (PIN správcu, `PersonView.replace_key`): `persons.replace_key` → `login_on` s novým kľúčom → `key_remove` všetkých starých kľúčov človeka (aj pozastavených; cudzí kľúč na účte ostane) → až nakoniec mail s oboma súbormi. Všetko alebo nič, na všetkých serveroch s týmto loginom. Súkromný kľúč sa do databázy vôbec neuloží. **Aktivačný kód, kód z mobilu, PIN aj overenie mailu ostávajú.** Agent zabudne zapamätané adresy (`seen`) a sudo, takže si kód aj PIN vypýta znova. Otvorené spojenia neodpája. Ak starý kľúč funguje aj na inom účte (firemný), NetBox to napíše a nechá ho tak.
 - Kto má vlastný kľúč (`own_key`), tlačidlá nemá, NetBox jeho kľúč nevyrobil.
+
+## Rýchlosť stránok
+
+Jazyk a formát času sa pri zobrazení stránky zisťujú raz (`i18n.chosen`, pamätá sa v požiadavke GET). Predtým bol na každé slovo dotaz do databázy a audit sa načítaval aj 10 sekúnd (0.9.43).
+
+## Čo sa stane po kliknutí (majiteľ, 0.9.43)
+
+Každé tlačidlo, prepínač aj šípka pri prejdení myšou ukáže okienko s vetou, čo sa po kliknutí stane. Text je v `title` pri tlačidle, inak sa zoberie otázka z `data-ask` bez posledného „Pokračovať?“. Kreslí to jeden skript v `base.html` (`#la-tip`), funguje aj z klávesnice. **Nové tlačidlo bez vysvetlenia neprejde testom** (`Tips`). Text hovorí, čo sa stane, nie ako sa tlačidlo volá.
 
 ## Maily človeku podľa akcie
 
@@ -192,6 +201,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
 - Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
 - WinSCP a prenos súborov okno neukážu, PIN zo včera (aj žiadny, po Reset PIN) tam ide ďalej, nič sa neodmieta. Keď sa do minúty po prihlásení okno neotvorí (`late`), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
+- **Odznak PIN pri účte** ukazuje, čo vie NetBox (`logins.with_pin`), nie výpis zo servera, ten býva starší (0.9.43). Zelený PIN = zvolený, „PIN zrušený, nový si zvolí pri prihlásení“ = po Reset PIN alebo Reset konta, „PIN ešte nie je zvolený“ = nikdy ho nemal.
 - **Server vždy povie, prečo sa pýta** (majiteľ, 0.9.41): po Reset PIN „správca zrušil váš PIN“ nad otázkou na kód, po Reset 2FA a Reset konta „správca resetoval vaše prihlásenie“ v okne (`again`). Kto nečítal mail, musí to vedieť odtiaľ.
 - „bez prihlásenia dní: 30“ a viac pri účte (`access.IDLE`), nič sa samo nevypína.
 

@@ -1,10 +1,10 @@
 {% extends 'netbox_linux_agent/base.html' %}
 {% load linux_agent %}
 {% block title %}{% t "Prístupy" "Access" %}{% endblock %}
-{% block control-buttons %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:person_texts' %}"><i class="mdi mdi-email-edit-outline"></i> {% t "Texty mailov" "Mail texts" %}</a>{% endblock %}
+{% block control-buttons %}<a class="btn" href="{% url 'plugins:netbox_linux_agent:person_texts' %}" title="{% t 'Zmeníš text mailov, ktoré dostáva nový človek.' 'Change the text of the mails for a new person.' %}"><i class="mdi mdi-email-edit-outline"></i> {% t "Texty mailov" "Mail texts" %}</a>{% endblock %}
 {% block content %}
 {% if problem %}<div class="alert alert-warning">{{ problem }}</div>{% endif %}
-<form class="mb-3 d-flex gap-3" method="get"><input class="form-control w-auto" type="search" name="q" value="{{ q }}" placeholder="{% t 'Meno, login, mail, server' 'Name, login, mail, server' %}" aria-label="{% t 'Hľadať' 'Search' %}"><button class="btn btn-primary">{% t "Hľadať" "Search" %}</button></form>
+<form class="mb-3 d-flex gap-3" method="get"><input class="form-control w-auto" type="search" name="q" value="{{ q }}" placeholder="{% t 'Meno, login, mail, server' 'Name, login, mail, server' %}" aria-label="{% t 'Hľadať' 'Search' %}"><button class="btn btn-primary" title="{% t 'Vyhľadá podľa toho, čo si zadal/a.' 'Searches for what you entered.' %}">{% t "Hľadať" "Search" %}</button></form>
 <p class="text-secondary">{% t "Nového človeka pridáš priamo pri serveri, na záložke Prístup." "A new person is added at the server, tab Access." %}</p>
 <div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Meno" "Name" %}</th><th>Login</th><th>{% t "Kam má prístup" "Where" %}</th><th>Mail</th><th>{% t "Telefón" "Phone" %}</th><th>{% t "Stav" "State" %}</th></tr></thead><tbody>
 {% for p in rows %}<tr><td><a href="{{ p.get_absolute_url }}"><strong>{{ p.name }}</strong></a>{% for w in p.warnings %}<br><small class="text-orange">{{ w }}</small>{% endfor %}</td><td>{{ p.login }}</td><td>{% for s, u, root in p.places %}<a href="{% url 'plugins:netbox_linux_agent:access' s.pk %}">{{ s.name }}</a>{% if u != p.login %} <small class="text-secondary">{{ u }}</small>{% endif %}{% if root %} <span class="badge text-bg-orange">root</span>{% endif %}<br>{% empty %}<span class="text-secondary">—</span>{% endfor %}</td><td>{{ p.email }}</td><td class="text-nowrap">{{ p.phone }}</td><td>{{ p|person_state }}</td></tr>

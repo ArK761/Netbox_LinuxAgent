@@ -106,7 +106,7 @@ def told(person, server):
             f"HOW OFTEN\n- login: {login}\n{sudo}- every day you choose a new PIN at the first login\n\n"
             f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- WinSCP: every day log in with PuTTY or ssh first and choose the PIN, only then start WinSCP. It asks the same: the code from the phone, then the PIN. A new PIN cannot be chosen in it.\n"
             f"- Five wrong tries = wait 15 minutes.\n- A forgotten PIN: call the administrator, who cancels it and you choose a new one.\n\n"
-            f"If it was not you who set the PIN, call the administrator at once: {contact}\n"))
+            f"If it was not you who set the PIN, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{person.login}: {e}", ok=False)
 
@@ -131,7 +131,7 @@ def no_window(person, server, phone=False):
             f"Tento mail príde najviac raz za deň.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nyou logged in with WinSCP or another program for the transfer of files to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
             f"WHAT TO DO\n1. Log in to the same server with PuTTY or the command ssh -l {login} IP.\n2. {do_en}\n3. Only then start WinSCP. The code from the phone and the PIN work in it.\n\n"
-            f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"))
+            f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{login}: {e}", ok=False)
 
@@ -156,7 +156,8 @@ def reset(person):
             f"Ak ste o to nežiadali, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nthe administrator cancelled your PIN of the account {person.login}. The key and the code from the phone STAY, do nothing with them.\n\n"
             f"WHAT TO DO\n1. Wait a minute and log in as always.\n2. The server asks only for the 6 digits from the phone.\n3. Right after that you choose a new PIN, 6 digits. Keep it only in your head.\n\n"
-            f"If you did not ask for it, call the administrator at once: {contact}\n"))
+            f"If you did not ask for it, call the administrator at once: {contact}\n"), person=person)
     except mailer.MailError as e:
+        audit.log("mail_failed", None, None, f"Reset PIN, {person.login}: {e}", ok=False, person=person)
         return str(e)
     return ""

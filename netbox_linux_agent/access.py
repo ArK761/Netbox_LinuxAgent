@@ -46,7 +46,7 @@ def rows(server, users=None):
         u = users.get(a.username)
         if u is None or not u["uid"]:
             continue
-        code, p = u.get("code") or {}, a.person
+        code, p = logins.with_pin(u.get("code") or {}, a.person), a.person
         waits = code.get("state") in ("setup", "open")
         idle = int((now - u["last_login"]) // 86400) if u.get("last_login") else 0
         res.append({"under": under.get(p.pk), "idle": idle if idle >= IDLE else 0, "time": times.status(a), "again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),

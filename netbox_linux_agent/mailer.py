@@ -6,6 +6,7 @@ from email.utils import formataddr, make_msgid
 
 from django.views.decorators.debug import sensitive_variables
 
+from . import audit
 from .i18n import t
 from .models import Settings
 
@@ -75,8 +76,18 @@ def problem():
 
 
 @sensitive_variables()
-def send(to, subject, body, attachments=()):
-    """attachments = [(file name, text)]. Raises MailError with a text for the administrator."""
+def send(to, subject, body, attachments=(), server=None, person=None):
+    """attachments = [(file name, text)]. Raises MailError with a text for the administrator. What went out is in the audit (owner, 0.9.43): to whom
+    and the subject, never the text. server, person = whose audit it belongs to."""
+    from netbox.context import current_request
+
+    deliver(to, subject, body, attachments)
+    request = current_request.get()
+    audit.log("mail_sent", server, request if request is not None and request.user.is_authenticated else None, f"{' '.join(subject.split())} → {to}", person=person)
+
+
+@sensitive_variables()
+def deliver(to, subject, body, attachments=()):
     if why := problem():
         raise MailError(why)
     from netbox_user_pin import crypto, mail

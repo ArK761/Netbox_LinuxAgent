@@ -186,7 +186,7 @@ def code_state(code):
                    "setup": ("orange", _t("čaká na telefonát", "waits for the call")), "broken": ("red", _t("ochrana nesedí", "protection is not right"))}[code["state"]]
     badge = format_html('<span class="badge text-bg-{}" title="{}">{}</span>', color, code.get("why", ""), text)
     if code["state"] == "ready" and "own" in code:
-        badge += format_html(" {}", _badge("green", "PIN") if code["own"] else _badge("orange", _t("PIN ešte nie je zvolený", "no PIN chosen yet")))
+        badge += format_html(" {}", _badge("green", "PIN") if code["own"] else _badge("orange", _t("PIN zrušený, nový si zvolí pri prihlásení", "PIN cancelled, a new one is chosen at the login") if code.get("own_gone") else _t("PIN ešte nie je zvolený", "no PIN chosen yet")))
     return badge + format_html(' <span class="badge text-bg-red">{}</span>', _t("blokovaný, 5 zlých pokusov", "blocked, 5 wrong tries")) if code.get("blocked") else badge
 
 
@@ -211,6 +211,7 @@ def event(e):
         "person_add": _t("Pridaná osoba", "Person added"), "person_edit": _t("Upravená osoba", "Person edited"), "person_mail": _t("Zmenený mail osoby", "Mail of a person changed"),
         "person_pin": _t("Odoslaná prvá polovica aktivačného kódu a nový kľúč", "First half of the activation code sent, new key made"), "person_key": _t("Odoslaný kľúč", "Key sent"),
         "key_new": _t("Nový kľúč osobe, starý končí", "New key for a person, the old one ends"), "key_guide": _t("Odoslaný návod na súbor .ppk", "Guide for the .ppk file sent"),
+        "mail_sent": _t("Odišiel mail", "Mail sent"), "mail_failed": _t("Mail neodišiel", "Mail was not sent"),
         "key_forgotten": _t("Aktivačný kód a kľúč zahodené, posledný účet je zmazaný", "Activation code and key forgotten, the last account is deleted"),
         "rekey": _t("Tajomstvá prešifrované novým kľúčom", "Secrets encrypted with the new key"),
         "login_hours": _t("Zmenené, ako dlho platí kód", "Changed how long a code is valid"),

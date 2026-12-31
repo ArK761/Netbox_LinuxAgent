@@ -2,7 +2,7 @@
 {% load linux_agent %}
 {% block head %}{{ block.super }}{% if active %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block title %}{{ job.action|action }} #{{ job.pk }}{% endblock %}
-{% block control-buttons %}<a class="btn" href="{{ job.server.get_absolute_url }}">{{ job.server.name }}</a>{% if active and perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:job_cancel' job.pk %}">{% csrf_token %}<button class="btn">{% t "Zrušiť úlohu" "Cancel job" %}</button></form>{% endif %}{% endblock %}
+{% block control-buttons %}<a class="btn" href="{{ job.server.get_absolute_url }}" title="{% t 'Otvorí server tejto úlohy.' 'Opens the server of this job.' %}">{{ job.server.name }}</a>{% if active and perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:job_cancel' job.pk %}">{% csrf_token %}<button class="btn" title="{% t 'Úloha, ktorá ešte len čaká, sa nespustí. Čo už agent robí, sa zrušiť nedá.' 'A job that still waits does not start. What the agent already does cannot be cancelled.' %}">{% t "Zrušiť úlohu" "Cancel job" %}</button></form>{% endif %}{% endblock %}
 {% block content %}
 <p>{{ job.status|status }} {% t "Zadal" "Requested by" %} {{ job.user|default:"—" }}, {{ job.created|dts }}{% if job.finished %} · {% t "dokončené" "finished" %} {{ job.finished|dts }}{% endif %}</p>
 {% if job.params %}<p>{{ job.detail }}</p>{% endif %}

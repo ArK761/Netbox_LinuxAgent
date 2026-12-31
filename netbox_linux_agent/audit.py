@@ -2,7 +2,8 @@
 from .models import AuditEvent
 
 
-def log(code, server=None, request=None, detail="", ok=None):
+def log(code, server=None, request=None, detail="", ok=None, person=None):
+    """person = whom it is about; without a server it is then also in the small audit of every server where she has an account."""
     user = request.user if request is not None and request.user.is_authenticated else None
     ip = None
     if request is not None:
@@ -11,7 +12,7 @@ def log(code, server=None, request=None, detail="", ok=None):
         ip = get_client_ip(request)
     AuditEvent.objects.create(
         code=code, server=server if server is not None and server.pk else None, server_name=server.name if server is not None else "",
-        user=user, username=user.username if user else "", ip=str(ip) if ip else None, detail=str(detail)[:1000], ok=ok)
+        user=user, username=user.username if user else "", ip=str(ip) if ip else None, detail=str(detail)[:1000], ok=ok, person=person, person_login=person.login if person else "")
 
 
 def log_changes(server, old, new):

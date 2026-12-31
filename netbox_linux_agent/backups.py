@@ -157,7 +157,7 @@ def tell(job, rec):
     logins.tell_owner(job, rec.person, {u.email.lower() for u in people})
     for u in people:
         try:
-            mailer.send(u.email, f"Linux Agent: {server}, {what}", "\n".join(lines) + "\n")
+            mailer.send(u.email, f"Linux Agent: {server}, {what}", "\n".join(lines) + "\n", server=job.server)
         except mailer.MailError as e:
             audit.log("code_mail_failed", job.server, detail=f"{name}: {e}", ok=False)
             break

@@ -1,8 +1,8 @@
 {% load linux_agent %}
 {% if page.paginator.num_pages > 1 %}
 <div class="card-footer d-flex gap-2 align-items-center">
-  {% if page.has_previous %}<a class="btn btn-sm" href="?{{ page.qs }}page={{ page.previous_page_number }}">‹</a>{% endif %}
+  {% if page.has_previous %}<a class="btn btn-sm" href="?{{ page.qs }}page={{ page.previous_page_number }}" title="{% t 'Predošlá strana.' 'The previous page.' %}">‹</a>{% endif %}
   {{ page.number }} / {{ page.paginator.num_pages }} ({{ page.paginator.count }})
-  {% if page.has_next %}<a class="btn btn-sm" href="?{{ page.qs }}page={{ page.next_page_number }}">›</a>{% endif %}
+  {% if page.has_next %}<a class="btn btn-sm" href="?{{ page.qs }}page={{ page.next_page_number }}" title="{% t 'Ďalšia strana.' 'The next page.' %}">›</a>{% endif %}
 </div>
 {% endif %}

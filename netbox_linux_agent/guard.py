@@ -54,7 +54,7 @@ def tell(server, state, here):
                       t("Nikto nebol odpojený. Pozri Audit servera v NetBoxe a zisti, kto to bol.", "Nobody was disconnected. See the Audit of the server in NetBox and find out who it was."), ""))
     for u in mail_people():
         try:
-            mailer.send(u.email, f"Linux Agent: {title}", text)
+            mailer.send(u.email, f"Linux Agent: {title}", text, server=server)
         except mailer.MailError as e:
             audit.log("code_mail_failed", server, detail=str(e), ok=False)
             break

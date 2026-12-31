@@ -78,9 +78,14 @@ def state(server, username):
     return next((u.get("code") or {} for u in server.users if u["name"] == username), {})
 
 
+def with_pin(code, person):
+    """The state with the PIN as NetBox knows it, at once; the list from the server is up to some minutes old (owner, 0.9.43)."""
+    return {**code, "own": bool(person.own_pin), "own_gone": bool(person.own_pin_at and not person.own_pin)} if "own" in code else code
+
+
 def places(person):
     """[(account, its state on the server)] of the accounts the person logs in to."""
-    return [(a, state(a.server, a.username)) for a in person.accounts.select_related("server").order_by("server__name", "username")]
+    return [(a, with_pin(state(a.server, a.username), person)) for a in person.accounts.select_related("server").order_by("server__name", "username")]
 
 
 def restartable(person):
@@ -159,7 +164,7 @@ def tell_owner(job, person=None, told=()):
     try:
         mailer.send(person.email, t(f"Prístup na server: {sk}", f"Access to a server: {en}"), t(
             f"Dobrý deň, {person.name},\n\n{sk}{at}.\n{end_sk}{more}Ak o tom neviete, volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\n{en}{at}.\n{end_en}{more}If you do not know about it, call the administrator: {contact}\n"))
+            f"Hello {person.name},\n\n{en}{at}.\n{end_en}{more}If you do not know about it, call the administrator: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{name}: {e}", ok=False)
 
@@ -188,7 +193,7 @@ def tell(server, username, code, person_too=False, why=""):
             f"Hello {owner.person.name},\n\nthe code from the phone for the account {username} was just set up on the server with the cover name {server.cover}.\nIf it was not you, call the administrator at once: {st.admin_contact or '—'}\n")))
     for to, subject, body in mails:
         try:
-            mailer.send(to, subject, body)
+            mailer.send(to, subject, body, server=server, person=owner.person if owner and to == owner.person.email else None)
         except mailer.MailError as e:
             audit.log("code_mail_failed", server, detail=f"{username}: {e}", ok=False)
             break

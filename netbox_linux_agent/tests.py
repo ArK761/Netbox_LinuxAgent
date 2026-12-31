@@ -18,7 +18,9 @@ from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.http import HttpResponse
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from ipam.models import IPAddress
@@ -30,6 +32,8 @@ from . import accounts, agent_file, backups, companies, envelope, logins, mailer
 from .models import AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Person, RootPassword, Server, Settings, hash_key, Source
 from .services import clean_inventory
 from .version import __version__, bundled_agent
+
+SEND = mailer.send  # the real one, most tests replace it
 
 API = "/api/plugins/linux-agent/agent/"
 INV = {
@@ -1178,6 +1182,24 @@ class Accounts(Base):
         self.assertFalse(Source.objects.exists())
 
 
+class Tips(TestCase):
+    def test_every_button_says_what_it_does(self):
+        """The mouse over a button shows what happens after the click (owner, 0.9.43): title, or the question of data-ask. A new button needs it too."""
+        from pathlib import Path
+
+        tag = re.compile(r'<(button|a)\b((?:"(?:\{%.*?%\}|\{\{.*?\}\}|[^"])*"|\{%.*?%\}|\{\{.*?\}\}|[^>"])*)>', re.S)
+        n, bad = 0, []
+        for f in sorted((Path(__file__).parent / "templates/netbox_linux_agent").glob("*.html")):
+            for kind, inside in tag.findall(f.read_text()):
+                if kind == "a" and "btn" not in inside:
+                    continue
+                n += 1
+                if 'title="' not in inside and 'data-ask="' not in inside:
+                    bad.append((f.name, inside[:90]))
+        self.assertEqual(bad, [])
+        self.assertGreater(n, 150)
+
+
 class Persons(Base):
     """With a mocked gate and mail server, on the server of Accounts with eva and her key."""
     on, whose = Accounts.on, staticmethod(Accounts.whose)
@@ -1188,7 +1210,7 @@ class Persons(Base):
         self.sent = []
         Settings.objects.update(people_from="both")
         self.enterContext(mock.patch("netbox_linux_agent.mailer.problem", return_value=""))
-        self.enterContext(mock.patch("netbox_linux_agent.mailer.send", side_effect=lambda *a: self.sent.append(a)))
+        self.enterContext(mock.patch("netbox_linux_agent.mailer.send", side_effect=lambda *a, **k: self.sent.append(a)))
         self.contact = Contact.objects.create(name="Jozko Novak", email="Jozko@firma.sk", phone="+421 900 111 222")
         self.client.force_login(self.admin)
 
@@ -2374,6 +2396,15 @@ class Persons(Base):
         self.assertIn("first set up the code from the phone", self.sent.pop()[1])
         Server.objects.filter(pk=self.srv.pk).update(users=[user, {**user, "name": "eva2"}])
         Person.objects.filter(pk=p.pk).update(own_pin_at=p.own_pin_at)
+        # the list from the server is old and says nothing about the PIN: NetBox knows better
+        for x in Server.objects.all():
+            Server.objects.filter(pk=x.pk).update(users=[{**user, "code": {**user["code"], "own": False}}])
+        for url in (self.url("access", self.srv.pk), p.get_absolute_url()):
+            self.assertNotContains(self.client.get(url), "no PIN chosen yet")
+        Person.objects.filter(pk=p.pk).update(own_pin="")
+        for url in (self.url("access", self.srv.pk), p.get_absolute_url()):
+            self.assertContains(self.client.get(url), "PIN cancelled, a new one is chosen at the login")
+        Person.objects.filter(pk=p.pk).update(own_pin=p.own_pin)
         # Reset PIN: only with the PIN of the administrator, the key stays, the servers forget it
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="own_reset"')
         with mock.patch("netbox_linux_agent.accounts.confirm", return_value="wrong"):
@@ -2541,6 +2572,34 @@ class Persons(Base):
             self.do(p, do)
             self.assertNotContains(self.client.get(access), f'value="{do}"')
         self.assertEqual((self.sent, Job.objects.count()), ([], 0))
+
+    def test_mails_in_audit(self):
+        """Every mail that went out: to whom and what about, never the text; in the small audit of the servers of the person."""
+        p, other = self.person(), Server.objects.create(name="web2", key_hash=hash_key("o" * 43), status="approved")
+        AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        persons.send_pin(p)
+        with mock.patch("netbox_linux_agent.mailer.deliver") as out, mock.patch("netbox_linux_agent.mailer.send", SEND):
+            mailer.send(p.email, "Guide\nfor you", "SECRET-TEXT", [("a.ppk", "SECRET-FILE")], person=p)
+            mailer.send("boss@example.com", "only web2", "x", server=other)
+        self.assertEqual(out.call_count, 2)
+        rows = list(AuditEvent.objects.filter(code="mail_sent").order_by("pk"))
+        self.assertEqual([(e.detail, e.person, e.server) for e in rows], [(f"Guide for you → {p.email}", p, None), ("only web2 → boss@example.com", None, other)])
+        with CaptureQueriesContext(connection) as asked:  # the language is asked once, not for every word
+            self.client.get(self.url("audit"))
+        self.assertLess(len(asked), 60)
+        with mock.patch("netbox_linux_agent.mailer.deliver"), mock.patch("netbox_linux_agent.mailer.send", SEND):
+            self.do(p, "key_guide")
+        row = AuditEvent.objects.filter(code="mail_sent").order_by("pk").last()
+        self.assertEqual((row.username, "Guide: how to make the .ppk file" in row.detail, row.person), (get_user_model().objects.get(pk=row.user_id).username, True, p))  # who clicked
+        with mock.patch("netbox_linux_agent.mailer.send", side_effect=mailer.MailError("no TLS")):
+            self.do(p, "key_guide")
+        self.assertTrue(AuditEvent.objects.filter(code="mail_failed", person=p, ok=False, detail__contains="no TLS").exists())
+        here, there = (self.client.get(self.url("server_tab", s.pk, "audit")) for s in (self.srv, other))
+        self.assertContains(here, "Guide for you")
+        self.assertNotContains(here, "only web2")
+        self.assertNotContains(here, "SECRET")
+        self.assertContains(there, "only web2")
+        self.assertNotContains(there, "Guide for you")
 
     def test_cover_name(self):
         for word, why in (("WEB", "give away"), ("ja vor", "One word"), ("DĂB", "One word")):

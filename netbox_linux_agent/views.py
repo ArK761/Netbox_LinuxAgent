@@ -187,7 +187,7 @@ class ServerView(PluginView):
             ctx.update(access.everybody(srv))
         elif tab == "audit":  # the small audit, only this server (owner); the big one is AuditView
             ctx["only"] = request.GET.get("only", "")
-            ctx["page"] = page_of(request, audit_filter(AuditEvent.objects.filter(server=srv).select_related("person"), q, ctx["only"]))
+            ctx["page"] = page_of(request, audit_filter(audit_of(srv).select_related("person"), q, ctx["only"]))
         elif tab == "jobs":
             ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
         return render(request, TPL + f"server_{tab}.html", ctx)
@@ -434,6 +434,12 @@ class LiveView(PluginView):
                 "color": {"ok": "success", "failed": "danger", "cancelled": "secondary"}.get(job.status, "info"), "gone": job.status in ("ok", "cancelled") and not (look and job.status == "ok"),
                 "text": lines[-1][:300] if lines and job.status in ("running", "failed") else "", "link": t("Pozrieť výsledok", "See the result") if end else t("Podrobnosti", "Details"),
                 "url": reverse("plugins:netbox_linux_agent:job", args=[job.pk]) if request.user.has_perm("netbox_linux_agent.view_job") else ""}
+
+
+def audit_of(server):
+    """The small audit: what happened on this server, and what concerns no single server but a person with an account here (her mails, key, PIN)."""
+    people = AccountOwner.objects.filter(server=server, service=False).values("person")
+    return AuditEvent.objects.filter(Q(server=server) | Q(server=None, server_name="", person__in=people))
 
 
 def audit_filter(rows, q, only):
@@ -1093,11 +1099,13 @@ class AccessView(AccountBase):
                     persons.forget_key(person)
                     persons.send_pin(person)
                     persons.send_key(person)
-                audit.log("person_pin", None, request, person.login)
-                audit.log("person_key", None, request, f"{person.login} {person.fp}")
+                audit.log("person_pin", None, request, person.login, person=person)
+                audit.log("person_key", None, request, f"{person.login} {person.fp}", person=person)
             else:
                 persons.one_pin(person, "server" if person.key_servers else "again")
         except (ValueError, mailer.MailError) as e:
+            if isinstance(e, mailer.MailError):  # after the rollback, so it stays
+                audit.log("mail_failed", None, request, f"{person.login}: {e}", ok=False, person=person)
             return str(e)
         return queue(server, "user_add", [], request, {"user": person.login, "name": person.name, "person": person.pk, "sudo": root, "key": "", "login": logins.params(server, person)})[1]
 
@@ -1115,6 +1123,7 @@ class AccessView(AccountBase):
                 try:
                     persons.one_pin(p, "2fa", [srv.cover] if srv.cover else [])
                 except (ValueError, mailer.MailError) as e:
+                    audit.log("mail_failed", srv, request, f"Reset 2FA, {p.login}: {e}", ok=False, person=p)
                     return t(f"Starý kód končí, ale mail s novým aktivačným kódom neodišiel: {e}", f"The old code ends, but the mail with the new activation code was not sent: {e}")
                 messages.success(request, t("Starý kód prestane platiť do minúty a človeku ide mail s novým aktivačným kódom. Potom daj Zavolať mu.",
                                             "The old code ends within a minute and a mail with a new activation code goes out. Then choose Call."))
@@ -1317,7 +1326,7 @@ class PersonAddView(AccountBase):
         with transaction.atomic():
             persons.release(form.instance.user, form.instance.contact)
             p = form.save()
-        audit.log("person_add", None, request, p.login)
+        audit.log("person_add", None, request, p.login, person=p)
         tell(request, t(f"Nová osoba: {p}", f"New person: {p}"))
         if back := next_page(request):
             path, _, query = back.partition("?")
@@ -1405,7 +1414,7 @@ class PersonView(AccountBase):
                 audit.log("critical_refused", None, request, f"reset PIN {p.login}", ok=False)
                 messages.error(request, why)
             else:
-                audit.log("own_pin_reset", None, request, p.login)
+                audit.log("own_pin_reset", None, request, p.login, person=p)
                 messages.success(request, t("PIN do minúty prestane platiť. Nový si človek zvolí pri najbližšom prihlásení, kľúč aj kód z mobilu ostávajú.",
                                             "The PIN ends within a minute. The person chooses a new one at the next login, the key and the code from the phone stay."))
                 if why := ownpin.reset(p):
@@ -1432,28 +1441,28 @@ class PersonView(AccountBase):
             try:
                 if do == "new_pin" and p.pub_key:
                     persons.send_pin(p, keep=True)
-                    audit.log("person_new_pin", None, request, p.login)
+                    audit.log("person_new_pin", None, request, p.login, person=p)
                     messages.success(request, t("Prvá polovica nového aktivačného kódu je odoslaná. Kľúč ostáva ten istý.", "The first half of the new activation code was sent. The key stays the same."))
                 elif do == "send_pin":
                     persons.send_pin(p)
-                    audit.log("person_pin", None, request, p.login)
+                    audit.log("person_pin", None, request, p.login, person=p)
                     messages.success(request, t("Prvá polovica aktivačného kódu je odoslaná. Vznikol nový kľúč.", "The first half of the activation code was sent. A new key was made."))
                 elif do == "send_key":
                     persons.send_key(p)
-                    audit.log("person_key", None, request, f"{p.login} {p.fp}")
+                    audit.log("person_key", None, request, f"{p.login} {p.fp}", person=p)
                     messages.success(request, t("Kľúč je odoslaný.", "The key was sent."))
                 elif do == "call":
                     before = p.verified
                     second, why = persons.check_first_half(p, request.POST.get("half", ""))
-                    audit.log("person_call", None, request, p.login, ok=bool(second))
+                    audit.log("person_call", None, request, p.login, ok=bool(second), person=p)
                     if second:
                         if not before:
-                            audit.log("person_verified", None, request, p.login)
+                            audit.log("person_verified", None, request, p.login, person=p)
                     else:
                         messages.error(request, why)
                 elif do == "reopen" and p.ended:
                     persons.reopen(p)
-                    audit.log("person_reopen", None, request, p.login)
+                    audit.log("person_reopen", None, request, p.login, person=p)
             except ValueError as e:  # reopen
                 messages.error(request, str(e))
                 return redirect(p.get_absolute_url() + self.at(request))
@@ -1499,9 +1508,11 @@ class PersonView(AccountBase):
                         why = why or queue(a.server, "key_remove", [], request, {"user": a.username, "fp": fp}, line=True)[1]
                     if why:
                         raise ValueError(f"{a.server.name}: {why}")
-                audit.log("person_pin", None, request, p.login)
-                audit.log("person_key", None, request, f"{p.login} {p.fp}")
+                audit.log("person_pin", None, request, p.login, person=p)
+                audit.log("person_key", None, request, f"{p.login} {p.fp}", person=p)
         except (ValueError, mailer.MailError) as e:
+            if isinstance(e, mailer.MailError):  # after the rollback, so it stays
+                audit.log("mail_failed", None, request, f"{p.login}: {e}", ok=False, person=p)
             return str(e)
         return ""
 
@@ -1512,9 +1523,8 @@ class PersonView(AccountBase):
         try:
             persons.send_guide(p)
         except mailer.MailError as e:
-            audit.log("key_guide", None, request, p.login, ok=False)
+            audit.log("mail_failed", None, request, f"{p.login}: {e}", ok=False, person=p)
             return str(e)
-        audit.log("key_guide", None, request, p.login)
         return ""
 
     @sensitive_variables("files")
@@ -1541,8 +1551,10 @@ class PersonView(AccountBase):
                     if why:
                         raise ValueError(f"{a.server.name}: {why}")
                 persons.send_new_key(p, files, sorted({a.server.cover for a in where if a.server.cover}))
-                audit.log("key_new", None, request, f"{p.login} {p.fp}")
+                audit.log("key_new", None, request, f"{p.login} {p.fp}", person=p)
         except (ValueError, mailer.MailError) as e:
+            if isinstance(e, mailer.MailError):  # after the rollback, so it stays
+                audit.log("mail_failed", None, request, f"{p.login}: {e}", ok=False, person=p)
             return str(e)
         if left:
             messages.warning(request, t("Starý kľúč ostal ešte tu, odober ho ručne: ", "The old key is still here, remove it by hand: ") + ", ".join(dict.fromkeys(left)))
@@ -1578,7 +1590,7 @@ class PersonView(AccountBase):
         places = persons.key_places(p)
         with transaction.atomic():
             persons.end(Person.objects.select_for_update().get(pk=p.pk))
-        audit.log("person_end", None, request, p.login)
+        audit.log("person_end", None, request, p.login, person=p)
         done, able = 0, {(s.pk, u["name"], fp) for fp in {x[2] for x in places} for s, u in accounts.targets("key_pause", fp=fp)}
         left = []
         for srv, name, fp in places:
@@ -1612,7 +1624,7 @@ class PersonFormView(AccountBase):
             if form.is_valid() and what == "key":
                 try:
                     persons.set_own_key(p, form.cleaned_data["key"])
-                    audit.log("person_own_key", None, request, f"{p.login} {p.fp}")
+                    audit.log("person_own_key", None, request, f"{p.login} {p.fp}", person=p)
                 except ValueError as e:
                     form.add_error("key", str(e))
             if not form.is_valid():
@@ -1631,7 +1643,7 @@ class PersonFormView(AccountBase):
                 audit.log("person_edit", None, request, f"{p.login}: " + ", ".join(f"{name} -> {p.name}" if x == "name" else f"{login} -> {p.login}" if x == "login" else x for x in form.changed_data))
             elif what == "mail":
                 old = persons.change_mail(p, form.cleaned_data["email"])
-                audit.log("person_mail", None, request, p.login)
+                audit.log("person_mail", None, request, p.login, person=p)
         if old:
             tell(request, t(f"Zmenený mail osoby: {p}. Ak ste o zmenu nežiadali, ihneď volajte správcu: {Settings.load().admin_contact}",
                             f"Mail of a person changed: {p}. If you did not ask for it, call the administrator at once: {Settings.load().admin_contact}"), [old])
@@ -2068,6 +2080,7 @@ class MailView(AccountBase):
             except ValidationError:
                 messages.error(request, t("Zadaj správnu mailovú adresu.", "Enter a right mail address."))
             except mailer.MailError as e:
+                audit.log("mail_failed", None, request, f"{to}: {e}", ok=False)
                 messages.error(request, str(e))
         else:
             raise Http404

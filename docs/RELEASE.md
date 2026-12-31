@@ -1,6 +1,8 @@
-# 0.9.42
+# 0.9.43
 
-- **Poslať návod na PPK:** človek má kľúč na Linuxe a chýba mu súbor pre PuTTY a WinSCP. Príde mu mail s hotovým príkazom, stačí ho vložiť do terminálu na svojom počítači. Kľúč v maile nie je
-- **Nový kľúč:** človek stratil oba súbory. Starý kľúč prestane platiť, mailom odíde nový. Kód z mobilu aj PIN ostanú
-- Obe tlačidlá sú pri účte človeka (Prístup, šípka) aj na jeho stránke
-- **Agenta treba aktualizovať** na 0.9.42, aby si po výmene kľúča vypýtal kód aj PIN hneď
+- **Prejdi myšou na tlačidlo** a ukáže sa, čo sa po kliknutí stane. Platí pre každé tlačidlo, prepínač aj šípku v plugine
+- **Maily sú v audite:** každý odoslaný mail s predmetom a adresou, aj v malom audite servera. Text mailu, kódy ani kľúče tam nie sú. Keď mail neodíde, je tam aj dôvod
+- V malom audite servera je aj nový kľúč a Reset PIN ľudí, ktorí tam majú účet
+- **Odznak PIN pri účte** ukazuje pravdu hneď po zvolení PIN-u. Po Resete PIN píše „PIN zrušený, nový si zvolí pri prihlásení“
+- Stránky Audit a Úlohy sa načítajú oveľa rýchlejšie
+- Agenta netreba aktualizovať

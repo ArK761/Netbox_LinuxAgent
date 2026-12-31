@@ -286,7 +286,7 @@ Do not send the activation code to anybody. If you do not know about it, call th
 
 def send_reset(person, covers):
     mailer.send(person.email, t(f"Reset konta, účet {person.login} (1/3): staré údaje neplatia, čo zmazať", f"Reset of the account {person.login} (1/3): the old data are not valid, what to delete"),
-                fill(reset_text(person.login, covers), person))
+                fill(reset_text(person.login, covers), person), person=person)
 
 
 def key_file(login):
@@ -349,7 +349,7 @@ def send_pin(person, keep=False, kind="", covers=()):
     first, second = ("".join(secrets.choice(ALPHABET) for _ in range(HALF)) for _ in range(2))
     pub, ppk, openssh = ("", "", "") if keep else keyfiles.new_key(person.key_name)
     subject, text = pin_mail(kind or ("again" if keep else "new"), person.login, covers)
-    mailer.send(person.email, subject, fill(text, person, pin=first))
+    mailer.send(person.email, subject, fill(text, person, pin=first), person=person)
     person.pin_digest, person.pin_second = crypto.keyed_digest(first, _purpose(person)), crypto.encrypt(second, AAD)
     person.pin_sent, person.pin_tries, person.pin_told = timezone.now(), 0, None
     if keep:
@@ -386,7 +386,7 @@ def send_key(person, reset=False):
     if "{prikaz}" not in text:  # an own text from before 0.9.15
         text = text.rstrip() + t("\n\nLinux a Mac, spustite raz:\n\n{prikaz}\n\nPotom stačí: ssh -l {login} IP\n", "\n\nLinux and Mac, run once:\n\n{prikaz}\n\nThen this is enough: ssh -l {login} IP\n")
     mailer.send(person.email, t(f"Reset konta, účet {person.login} (3/3): nový kľúč", f"Reset of the account {person.login} (3/3): the new key") if reset else
-                t(f"Nový prístup na server, účet {person.login} (2/2): váš kľúč a postup", f"New access to a server, account {person.login} (2/2): your key and the steps"), fill(text, person, file=", ".join(name for name, _ in files)), files)
+                t(f"Nový prístup na server, účet {person.login} (2/2): váš kľúč a postup", f"New access to a server, account {person.login} (2/2): your key and the steps"), fill(text, person, file=", ".join(name for name, _ in files)), files, person=person)
     person.key_sent = timezone.now()
     person.save(update_fields=["key_sent"])
 
@@ -444,7 +444,7 @@ THE OTHER WAY ROUND, you have {login}.ppk and miss the file for Linux? Save the 
 
 You log in as before, the code from the phone and the PIN stay. Do not send the key to anybody.
 If you did not ask for this guide, do nothing and call the administrator: {{kontakt}}
-"""), person))
+"""), person), person=person)
 
 
 @sensitive_variables("ppk", "openssh")
@@ -501,7 +501,7 @@ WinSCP: Edit > Advanced > SSH > Authentication, choose the file at "Private key 
 
 Keep both files, it is the same key in two forms. Then delete this mail, also from the trash.
 If you did not ask for a new key, call the administrator at once: {{kontakt}}
-"""), person, file=", ".join(name for name, _ in files)), files)
+"""), person, file=", ".join(name for name, _ in files)), files, person=person)
 
 
 @sensitive_variables("half", "second")
@@ -600,6 +600,7 @@ def tell_admins(request, subject, body, extra=()):
         for address in sorted(to | set(extra)):
             mailer.send(address, subject, body)
     except MailError as e:
+        audit.log("mail_failed", None, request, f"{subject}: {e}", ok=False)
         return str(e)
     return ""
 

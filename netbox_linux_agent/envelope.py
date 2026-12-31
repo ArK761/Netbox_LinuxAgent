@@ -50,8 +50,9 @@ def tell(rec, subject, body):
     """An information for the chosen people of one server. Returns the problem or ""."""
     try:
         for u in people(rec):
-            mailer.send(u.email, subject, body)
+            mailer.send(u.email, subject, body, server=rec.server)
     except MailError as e:
+        audit.log("envelope_mail_failed", rec.server, detail=str(e)[:300], ok=False)
         return str(e)
     return ""
 

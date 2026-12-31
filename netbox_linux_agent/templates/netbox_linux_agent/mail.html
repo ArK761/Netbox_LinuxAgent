@@ -2,10 +2,10 @@
 {% load linux_agent form_helpers %}
 {% block title %}Mail{% endblock %}
 {% block content %}<div class="row"><div class="col-12 col-lg-7"><form method="post" class="card" autocomplete="off">{% csrf_token %}<h2 class="card-header">{% t "Nastavenie mailu" "Mail settings" %}</h2><div class="card-body">{% render_form form %}</div>
-<div class="card-footer"><button class="btn btn-primary" name="do" value="save">{% t "Uložiť" "Save" %}</button></div></form></div>
+<div class="card-footer"><button class="btn btn-primary" name="do" value="save" title="{% t 'Uloží mailový server a komu chodia maily.' 'Saves the mail server and who gets the mails.' %}">{% t "Uložiť" "Save" %}</button></div></form></div>
 <div class="col-12 col-lg-5"><div class="card"><h2 class="card-header">{% t "Stav" "Status" %}</h2><div class="card-body">
 <p>{% if problem %}<span class="badge text-bg-red">{% t "nefunguje" "not working" %}</span> {{ problem }}{% elif now.own %}<span class="badge text-bg-green">{% t "vlastné nastavenie" "own settings" %}</span>{% else %}<span class="badge text-bg-blue">{% t "používa sa UserPIN" "UserPIN is used" %}</span>{% endif %}</p>
 {% if now %}<p class="mb-0">{{ now.mail_server }}:{{ now.mail_port }}<br>{{ now.mail_name }} &lt;{{ now.mail_from }}&gt;</p>{% endif %}
-{% if pin and not now.own %}<form method="post" class="mt-3">{% csrf_token %}<button class="btn" name="do" value="take">{% t "Prevziať nastavenie z UserPIN" "Take the settings from UserPIN" %}</button></form>{% endif %}</div></div>
+{% if pin and not now.own %}<form method="post" class="mt-3">{% csrf_token %}<button class="btn" name="do" value="take" title="{% t 'Skopíruje mailový server z pluginu UserPIN aj s heslom.' 'Copies the mail server of the plugin UserPIN with its password.' %}">{% t "Prevziať nastavenie z UserPIN" "Take the settings from UserPIN" %}</button></form>{% endif %}</div></div>
 <form method="post" class="card">{% csrf_token %}<h2 class="card-header">{% t "Skúšobný mail" "Test mail" %}</h2><div class="card-body"><input class="form-control" type="email" name="to" required value="{{ to }}" placeholder="meno@firma.sk" aria-label="{% t 'Komu' 'To' %}"></div>
-<div class="card-footer"><button class="btn" name="do" value="test"{% if problem %} disabled{% endif %}>{% t "Poslať" "Send" %}</button></div></form></div></div>{% endblock %}
+<div class="card-footer"><button class="btn" name="do" value="test"{% if problem %} disabled{% endif %} title="{% t 'Na túto adresu odíde skúšobný mail.' 'A test mail goes to this address.' %}">{% t "Poslať" "Send" %}</button></div></form></div></div>{% endblock %}
