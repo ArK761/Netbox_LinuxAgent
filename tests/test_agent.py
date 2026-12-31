@@ -1755,6 +1755,42 @@ class Menu(unittest.TestCase):
                 self.assertIn(x, block)
 
 
+class Options(unittest.TestCase):
+    """The command "menu" (owner, 0.9.59): only what this account may do, and names that cannot become a command."""
+
+    def test_who_sees_what(self):
+        users = {"root": (0, "/bin/bash"), "prog": (1005, "/bin/bash"), "eva-la": (1001, "/bin/bash"), "www-data": (33, "/usr/sbin/nologin")}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "OPS_FILE", os.path.join(d, "ops.json")), mock.patch.object(nla, "login_state", return_value={"users": {"eva-la": {}}}), \
+                mock.patch.object(nla.pwd, "getpwall", return_value=[mock.Mock(pw_name=k, pw_uid=u, pw_shell=x) for k, (u, x) in users.items()]):
+            for bad in ("", "x", "{}", "[1, null]"):
+                pathlib.Path(nla.OPS_FILE).write_text(bad)
+                self.assertNotIn("prog", nla.options_text(nla.WORDS["en"]))
+            pathlib.Path(nla.OPS_FILE).write_text(json.dumps(["prog", "root", "eva-la", "www-data", "gone", "x;id", "$(id)", "prog\n"]))
+            text = nla.options_text(nla.WORDS["en"])
+        for bad in ("eva-la", "www-data", "gone", "x;id", "$(id)", "iu root", "su - root"):
+            self.assertNotIn(bad, text)
+
+        def menu(uid, groups, typed):
+            script = "id() { case $1 in -u) echo %d;; -nG) echo '%s';; *) echo me;; esac; }\nsudo() { echo \"RUN sudo $*\"; }\nsu() { echo \"RUN su $*\"; }\n%s\nmenu" % (uid, groups, text)
+            return subprocess.run(["sh", "-i", "-c", script], input=typed.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode()
+        for uid, groups, typed, run in ((1001, "x sudo", "1\n", "RUN sudo -i\n"), (1001, "x sudo", "2\n", "RUN sudo -iu prog\n"), (0, "root", "1\n", "RUN su - prog\n"), (1001, "x wheel", "2; id\n", ""), (1001, "x sudo", "0\n", ""), (1001, "x sudo", "", "")):
+            out = menu(uid, groups, typed)
+            self.assertEqual((out.count("RUN"), run in out, "YOUR OPTIONS" in out), (1 if run else 0, True, True), (groups, typed))
+        out = menu(1002, "x sudoers", "1\n")
+        self.assertNotIn("sudo", out)
+        self.assertIn("me", out)
+        self.assertEqual(subprocess.run(["sh", "-c", text], stdout=subprocess.PIPE).stdout, b"")  # scp and sftp see nothing
+
+    def test_in_the_frame(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "NOTICE_FILE", os.path.join(d, "motd")), mock.patch.object(nla.os, "replace") as put, mock.patch.object(nla.os, "chmod"), mock.patch("builtins.open", mock.mock_open(read_data="")) as f:
+            for cover, text, there in (("LIPA", "A\nb", True), ("LIPA", "\n".join("abc" for _ in range(30)), True), ("", "A\nb", False)):
+                f().write.reset_mock()
+                with mock.patch.object(nla, "login_state", return_value={"cover": cover, "lang": "sk", "users": {}}):
+                    nla.write_notice(text)
+                self.assertEqual("napiste menu" in f().write.call_args[0][0], there)
+            put.assert_called()
+
+
 class PlainFrame(unittest.TestCase):
     def test_every_console_can_show_it(self):
         """Before the code: no colours, only ASCII, no wider than a window of 80 characters (owner, 0.9.58)."""
@@ -1778,7 +1814,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.58", "080177decc6b29f49a67d7cbdc61f4422936d6f53dfd4155add3e7932ffcd318"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.59", "51d34978ebb619f54467695a4067b7c69388b445b5aa96f7a97052bc689e9279"))
 
 
 class RequirementsFile(unittest.TestCase):

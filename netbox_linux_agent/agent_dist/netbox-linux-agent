@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.58"
+VERSION = "0.9.59"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -2121,7 +2121,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
            "t_bound": "Ucet %s je viazany na kalendar:", "t_till": "Teraz mate otvorene do %s, potom je 30 minut na ulozenie prace a server vas odpoji.",
            "t_end": "CAS PODLA KALENDARA SKONCIL. Ulozte si pracu, server vas odpoji o %s. Potrebujete dlhsie? Volajte spravcu%s.", "t_cut": "Cas podla kalendara skoncil, server vas odpaja.", "t_more": "Pristup je predlzeny do %s.",
-           "m_head": "SERVER %s\nKam chcete ist?", "m_exit": "koniec", "m_go": "konzola uctu %s", "m_restart": "restartovat sluzbu %s", "m_log": "pozriet log sluzby %s", "m_none": "Zatial tu nemate nic povolene. Zavolajte spravcovi.", "m_ask": "Napiste cislo a stlacte Enter: ",
+           "m_head": "SERVER %s\nKam chcete ist?", "m_exit": "koniec", "o_head": "VASE MOZNOSTI", "o_account": "ucet", "o_none": "Vas ucet na tomto serveri", "o_back": "spat: exit", "o_row": "Vase moznosti: napiste menu", "m_go": "konzola uctu %s", "m_restart": "restartovat sluzbu %s", "m_log": "pozriet log sluzby %s", "m_none": "Zatial tu nemate nic povolene. Zavolajte spravcovi.", "m_ask": "Napiste cislo a stlacte Enter: ",
            "m_bad": "Take cislo v ponuke nie je.", "m_in": "Ste v ucte %s. Spat do ponuky: napiste exit a stlacte Enter.", "m_back": "Ste spat v ponuke.", "m_no": "Toto uz nie je povolene. Zavolajte spravcovi.", "m_sure": "Sluzba %s sa na chvilu zastavi. Restartovat? (a = ano): ", "m_ok": "HOTOVO, sluzba %s bezi.",
            "m_failed": "Sluzba %s sa nespustila. Pozrite log alebo zavolajte spravcovi.", "m_tty": "Tento ucet ma iba ponuku. Pouzite PuTTY alebo ssh, WinSCP tu nejde.",
            "days": ("pondelok", "utorok", "streda", "stvrtok", "piatok", "sobota", "nedela")},
@@ -2149,7 +2149,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
            "t_bound": "The account %s is bound to a calendar:", "t_till": "It is open until %s, then you have 30 minutes to save your work and the server disconnects you.",
            "t_end": "THE TIME BY THE CALENDAR IS OVER. Save your work, the server disconnects you at %s. Do you need longer? Call the administrator%s.", "t_cut": "The time by the calendar is over, the server disconnects you.", "t_more": "The access is longer now, until %s.",
-           "m_head": "SERVER %s\nWhere do you want to go?", "m_exit": "end", "m_go": "console of the account %s", "m_restart": "restart the service %s", "m_log": "read the log of the service %s", "m_none": "Nothing is allowed for you here yet. Call the administrator.", "m_ask": "Type the number and press Enter: ",
+           "m_head": "SERVER %s\nWhere do you want to go?", "m_exit": "end", "o_head": "YOUR OPTIONS", "o_account": "account", "o_none": "Your account on this server", "o_back": "back: exit", "o_row": "Your options: type menu", "m_go": "console of the account %s", "m_restart": "restart the service %s", "m_log": "read the log of the service %s", "m_none": "Nothing is allowed for you here yet. Call the administrator.", "m_ask": "Type the number and press Enter: ",
            "m_bad": "There is no such number.", "m_in": "You are in the account %s. Back to the menu: type exit and press Enter.", "m_back": "You are back in the menu.", "m_no": "This is not allowed any more. Call the administrator.", "m_sure": "The service %s stops for a while. Restart it? (y = yes): ", "m_ok": "DONE, the service %s is running.",
            "m_failed": "The service %s did not start. Read the log or call the administrator.", "m_tty": "This account has only the menu. Use PuTTY or ssh, WinSCP does not work here.",
            "days": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}}
@@ -3322,7 +3322,7 @@ def login_menu():
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(w["m_tty"], file=sys.stderr)
         return 1
-    print(read(NOTICE_FILE))  # sshd does not show it before a command of its own
+    print("\n".join(x for x in read(NOTICE_FILE).split("\n") if w["o_row"] not in x))  # sshd does not show it before a command of its own; the menu is just here
     while True:
         items = menu_items(name)
         print("\n" + w["m_head"] % st.get("cover", "") + "\n")
@@ -4540,6 +4540,8 @@ class Agent:
             self.send_inventory()
             self.fresh, self.codes, self.nobody = False, codes, NOBODY.state
         root_says_again()
+        if isinstance(ans.get("ops"), list):  # not from an older NetBox
+            self.save(OPS_FILE, [x for x in ans["ops"][:200] if isinstance(x, str) and re.match(LOGIN_NAME, x)])
         write_root_hint()
         if isinstance(ans.get("notice"), str):  # not from an older NetBox
             write_notice(ans["notice"])
@@ -4687,7 +4689,9 @@ NOTICE_FILE = "/etc/motd.d/netbox-linux-agent"
 def write_notice(text):
     """The notice people see after they log in (pam_motd reads /etc/motd.d). Only this one file of the agent; "" = empty file, nothing is shown.
     /etc/motd, the text of the distribution and sshd are never touched."""
-    path = NOTICE_FILE
+    path, st = NOTICE_FILE, login_state()
+    if text.strip() and st.get("cover"):
+        text = "\n".join(text.strip("\r\n").split("\n")[:18]) + "\n\n" + WORDS.get(st.get("lang"), WORDS["sk"])["o_row"]
     text = notice_frame(text)
     try:
         with open(path, encoding="utf-8") as f:
@@ -4707,6 +4711,33 @@ def write_notice(text):
         log("the notice was not written: %s" % e)
 
 
+OPS_FILE = os.path.join(STATE_DIR, "ops.json")  # the operational accounts, from NetBox
+
+
+def options_text(w):
+    """The command "menu" of a login shell (owner, 0.9.59): what this account may do here, chosen by a number. Only a list, it gives no right: it starts
+    the ordinary sudo of the person, with the PIN. Names come from NetBox and are checked again."""
+    try:
+        names = json.loads(read(OPS_FILE) or "[]")
+    except ValueError:
+        names = []
+    here = {u.pw_name: u for u in pwd.getpwall()}
+    people = login_state()["users"]
+    names = sorted(x for x in names if isinstance(x, str) and re.match(LOGIN_NAME, x) and x in here and here[x].pw_uid and x not in people and not here[x].pw_shell.endswith(("nologin", "false", "/sync")))
+
+    def branch(rows):
+        text = "printf '\\n%%s\\n\\n' '%s'\n" % w["o_head"]
+        for i, (what, cmd) in enumerate(rows, 1):
+            text += "printf '  %%2s  %%-34s %%s\\n' %d '%s' '%s'\n" % (i, what, cmd)
+        text += "printf '  %%2s  %%s\\n\\n%%s' 0 '%s' '%s'\nread -r _nla\ncase \"$_nla\" in\n" % (w["m_exit"], w["m_ask"])
+        return text + "".join("%d) %s ;;\n" % (i, cmd) for i, (_, cmd) in enumerate(rows, 1)) + "0|'') ;;\n*) printf '%%s\\n' '%s' ;;\nesac\nunset _nla\n" % w["m_bad"]
+    account = w["o_account"] + " "
+    return ("case $- in *i*) command -v menu >/dev/null 2>&1 || menu() {\n"
+            "if [ \"$(id -u)\" = 0 ]; then\n" + branch([(account + x, "su - " + x) for x in names]) +
+            "else case \" $(id -nG) \" in *\" sudo \"*|*\" wheel \"*)\n" + branch([("root", "sudo -i")] + [(account + x, "sudo -iu " + x) for x in names]) +
+            ";;\n*) printf '\\n%%s: %%s\\n%%s\\n\\n' '%s' \"$(id -un)\" '%s' ;;\nesac; fi\n} ;; esac\n" % (w["o_none"], w["o_back"]))
+
+
 def write_root_hint():
     """After the login: how to become root, only for the persons who may ("su root" wants the password from the envelope). One small file for sh."""
     path, st, now = "/etc/profile.d/netbox-linux-agent.sh", login_state(), time.time()
@@ -4724,6 +4755,7 @@ def write_root_hint():
         if window and name in st["users"]:
             rows = [words["t_bound"] % name, cal["rule"], words["t_till"] % time_until(window, cal, words)]
             text += "case $- in *i*) case \"$(id -un 2>/dev/null)\" in %s) printf '%%s\\n\\n' %s\n;; esac ;; esac\n" % (shlex.quote(name), shlex.quote("\n".join("  " + x for x in rows)))
+    text += options_text(words)
     with TIME_LOCK:
         if read(path) != text:
             try:

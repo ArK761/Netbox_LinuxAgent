@@ -628,6 +628,9 @@ class NoUpdate(Base):
         def notice():
             return self.agent("checkin/", {"version": __version__})["notice"]
 
+        self.assertEqual(self.agent("checkin/", {"version": __version__})["ops"], [])
+        Server.objects.filter(pk=self.srv.pk).update(frozen={"prog": {}, "app": {}})
+        self.assertEqual(self.agent("checkin/", {"version": __version__})["ops"], ["app", "prog"])  # for the command "menu"
         self.assertEqual(notice(), "")  # off everywhere until it is switched on at the server
         self.client.force_login(self.admin)
         edit = reverse("plugins:netbox_linux_agent:server_edit", args=[self.srv.pk])

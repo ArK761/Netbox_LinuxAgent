@@ -188,6 +188,7 @@ class CheckinView(AgentView):
             "inventory": age is None or age >= st.inventory_minutes,
             "watch": events.watch(srv),
             "notice": st.notice(srv),
+            "ops": sorted(srv.frozen),  # for the command "menu" on the server
             "guard": True,  # the report about a changed file is saved
             "nobody": srv.testing and srv.accounts_on,  # the message for who has no account there; for now only test servers (owner)
             "own_pin": ownpin.on(srv), "pins": ownpin.exchange(srv, data.get("pins")),
