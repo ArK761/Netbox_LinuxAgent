@@ -1,7 +1,5 @@
-# 0.9.45
+# 0.9.46
 
-- **WinSCP bez dnešného PIN-u nepustí.** Po Resete PIN sa cez WinSCP dalo prihlásiť iba kľúčom a kódom z mobilu, včerajší PIN tiež stačil. Teraz si treba najprv zvoliť nový PIN cez PuTTY alebo ssh, potom WinSCP ide
-- To isté platí pre scp, príkazy a tunely
-- Zapamätaný počítač platí iba do nového PIN-u, cez noc už neprejde
-- Mail o Resete PIN hovorí, že prvé prihlásenie nesmie ísť cez WinSCP
+- **Mail „NIE cez WinSCP: najprv si zvoľte nový PIN“ príde vždy**, aj keď človek vo WinSCP zadá zlý alebo už použitý kód z mobilu. Doteraz prišiel iba po správnom kóde
+- Po Resete PIN server píše, že zlý bol kód z mobilu, nie „PIN alebo kód“
 - **Agenta treba aktualizovať**

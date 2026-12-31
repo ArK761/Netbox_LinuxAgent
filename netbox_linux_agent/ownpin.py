@@ -126,10 +126,10 @@ def no_window(person, server, phone=False):
         do_sk, do_en = "Server vás sám vyzve, zvolíte si nový PIN, 6 číslic.", "The server asks you itself, you choose a new PIN, 6 digits."
     try:
         mailer.send(person.email, subject, t(
-            f"Dobrý deň, {person.name},\n\nskúsili ste sa prihlásiť cez WinSCP alebo iný program na prenos súborov na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
+            f"Dobrý deň, {person.name},\n\nváš účet {login} sa pokúsil prihlásiť na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
             f"ČO TREBA SPRAVIŤ\n1. Prihláste sa na ten istý server cez PuTTY alebo príkazom ssh -l {login} IP.\n2. {do_sk}\n3. Až potom spustite WinSCP. Kód z mobilu aj PIN v ňom fungujú.\n\n"
             f"Tento mail príde najviac raz za deň.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\nyou tried to log in with WinSCP or another program for the transfer of files to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
+            f"Hello {person.name},\n\nyour account {login} tried to log in to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
             f"WHAT TO DO\n1. Log in to the same server with PuTTY or the command ssh -l {login} IP.\n2. {do_en}\n3. Only then start WinSCP. The code from the phone and the PIN work in it.\n\n"
             f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:

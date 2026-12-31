@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.45"
+VERSION = "0.9.46"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -2395,6 +2395,8 @@ def login_check(what):
                 return 0
             if login_coded(name, u):
                 return 0
+            if own_stale(u) and not u.get("late"):  # WinSCP that ends at the code gets its mail too (owner, 0.9.46); sshd waits two minutes, a window meanwhile = no mail
+                login_state(lambda st: st["users"][name].update(late=int(now) + 70))
             if u.get("own") and own_stale(u):
                 print(words["own_today"])
             if login_known(name, u, st):
@@ -2404,7 +2406,7 @@ def login_check(what):
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
-            print(words["own_wrong" if own else "wrong"])
+            print(words["own_wrong" if own and u.get("own") else "wrong"])
         return 0
     if what == "known":
         return 0 if not blocked and login_known(name, u, st) else 1

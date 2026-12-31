@@ -588,6 +588,22 @@ class OwnPin(unittest.TestCase):
         self.assertEqual(text.count("DisableForwarding yes"), 2)
         self.assertNotIn(nla.NEWPIN_GROUP, nla.login_sshd_text())
 
+    def test_mail_also_after_a_wrong_code(self):
+        """The door comes only behind the right code. Who ends before it with WinSCP must get the mail too (owner, 0.9.46)."""
+        now = int(time.time())
+        nla.write_private(nla.OWN_FILE, json.dumps({"since": now - 100, "every": 60}))
+        nla.login_state(lambda st: st.update(own_pin=True, login_hours=12, users={"none": {"ready": 1, "own": None, "own_at": 5, "last": now}, "adam": {"ready": 1, "own": self.own("739164", now)}}))
+        with mock.patch.object(nla, "own_sync", return_value={}), mock.patch.object(nla, "my_sshd", return_value=[]), mock.patch("builtins.print") as said:
+            for name in ("none", "adam"):
+                with mock.patch.dict(os.environ, {"PAM_USER": name, "PAM_SERVICE": "sshd", "PAM_RHOST": "192.0.2.7"}):
+                    self.assertEqual(nla.login_check("gate"), 0)
+        self.assertNotIn("PIN alebo", " ".join(x[0][0] for x in said.call_args_list[:3]))  # there is no PIN, so only the code was wrong
+        users = nla.login_state()["users"]
+        self.assertNotIn("late", users["adam"])
+        self.assertEqual(nla.Agent.own_late(), {})  # the person may be just typing the code in PuTTY
+        with mock.patch.object(nla.time, "time", return_value=now + 135):
+            self.assertEqual(list(nla.Agent.own_late()), ["none"])
+
     def test_new_pin_ends_the_memory(self):
         now = int(time.time())
         st = {"own_pin": True, "login_hours": 12}
@@ -1467,7 +1483,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.45", "7c353987a0ce9ca60c72ff6cd3b255199c00deee5e223fab74a2f37bbb2d5d2d"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.46", "d392e043d6174e0685484dd697b2354cdd8141f36eba8f77537f8d6edc064734"))
 
 
 class RequirementsFile(unittest.TestCase):

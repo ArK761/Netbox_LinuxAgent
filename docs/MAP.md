@@ -169,7 +169,7 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | Poslať návod na PPK | jeden mail s príkazom, bez kľúča | `persons.send_guide` |
 | Nový kľúč | jeden mail s oboma súbormi: starý neplatí, čo zmazať, kód a PIN ostávajú | `persons.send_new_key` |
 | PIN zvolený prvýkrát alebo po Reset PIN | „PIN je nastavený“: kde a ako často sa zadáva. Pri dennej zmene nič | `ownpin.told` |
-| prvý raz cez WinSCP: starý alebo žiadny PIN, alebo nenastavená 2FA | „NIE cez WinSCP: najprv…“, najviac raz za deň | `ownpin.no_window` |
+| pokus cez WinSCP bez dnešného PIN-u alebo s nenastavenou 2FA | „NIE cez WinSCP: najprv…“. **Príde vždy**, aj po zlom kóde z mobilu (majiteľ, 0.9.46): po správnom kóde do minúty, po zlom asi po 2 až 3 minútach. Najviac raz za deň, po každom Reset PIN znova | `ownpin.no_window`, `late` v agentovi |
 | Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
 | Nový aktivačný kód (nestihol to) | jeden mail s aktivačným kódom, kľúč ostáva | `send_pin` „again“ |
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
@@ -207,7 +207,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
   - Zapamätané miesto platí iba s PIN-om, s ktorým vzniklo (`login_known`), cez polnoc teda neprejde. Miesto, kde si človek nový PIN zvolil, sa zapamätá hneď, WinSCP odtiaľ ide bez otázok.
   - Dôvod vidno nad otázkou na kód. Pri zapamätanom mieste sa WinSCP nič nepýta a iba skončí, dôvod je v maile.
   - NetBox nejde: PIN zo včera platí ďalej aj pre WinSCP. Zrušený nie.
-- Keď sa cez WinSCP niekto pokúsi bez dnešného PIN-u (`late`), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
+- Keď sa cez WinSCP niekto pokúsi bez dnešného PIN-u (`late`), aj so zlým kódom z mobilu (0.9.46: vtedy asi po 2 minútach, dovtedy server nevie, či niekto iba nepíše kód v PuTTY), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
 - **Odznak PIN pri účte** ukazuje, čo vie NetBox (`logins.with_pin`), nie výpis zo servera, ten býva starší (0.9.43). Zelený PIN = zvolený, „PIN zrušený, nový si zvolí pri prihlásení“ = po Reset PIN alebo Reset konta, „PIN ešte nie je zvolený“ = nikdy ho nemal.
 - **Server vždy povie, prečo sa pýta** (majiteľ, 0.9.41): po Reset PIN „správca zrušil váš PIN“ nad otázkou na kód, po Reset 2FA a Reset konta „správca resetoval vaše prihlásenie“ v okne (`again`). Kto nečítal mail, musí to vedieť odtiaľ.
 - „bez prihlásenia dní: 30“ a viac pri účte (`access.IDLE`), nič sa samo nevypína.
