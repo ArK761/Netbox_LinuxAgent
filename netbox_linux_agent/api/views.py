@@ -292,7 +292,7 @@ class JobView(AgentView):
                 person = Person.objects.filter(pk=job.params.get("person")).first()
                 if person:
                     AccountOwner.objects.update_or_create(server=self.server, username=job.params["user"], defaults={"person": person, "service": False})
-            if job.action in ("prog_add", "prog_inner"):
+            if job.action in ("prog_add", "prog_inner", "prog_who"):
                 ops.prog_done(job)
             if job.action == "user_delete" or job.action.startswith("backup_"):
                 backups.finished(job, data.get("base"))

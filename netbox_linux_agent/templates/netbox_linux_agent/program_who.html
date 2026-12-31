@@ -1,0 +1,9 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent %}{# Who may enter an operational account (ProgramWhoView). #}
+{% block title %}{% t "Kto smie do účtu" "Who may enter the account" %} {{ name }}: {{ server.name }}{% endblock %}
+{% block content %}{% if why %}<p class="text-secondary">{{ why }}</p>{% else %}
+<form method="post" class="card" autocomplete="off">{% csrf_token %}<div class="card-body">
+{% if u.ways %}<div class="mb-3">{% include "netbox_linux_agent/_ways.html" %}</div>{% endif %}
+{% include "netbox_linux_agent/_program_who.html" %}</div>
+<div class="card-footer btn-list">{% if people or u.console %}<button class="btn btn-primary" data-ask-pin="2" data-ask="{% t 'Platí hneď, ako to agent nastaví. Koho odoberieš, toho agent odpojí. Uložiť?' 'It is valid as soon as the agent sets it. Whoever you take out is disconnected. Save it?' %}">{% t "Uložiť" "Save" %}</button>{% endif %}<a class="btn" href="{{ back }}" title="{% t 'Vráti ťa späť, nič sa nezmení.' 'Takes you back, nothing changes.' %}">{% t "Späť" "Back" %}</a></div></form>{% endif %}
+{% endblock %}

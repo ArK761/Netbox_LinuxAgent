@@ -1,0 +1,1 @@
+{% load linux_agent %}{% if u.ways %}<div class="text-red"><strong><i class="mdi mdi-alert"></i> {% t "Cez tento účet sa dá dostať k rootovi" "This account is a way to root" %}:</strong> {% t "root spúšťa súbor, ktorý účet môže zmeniť" "root runs a file the account can change" %}{% for x in u.ways %}<br>{{ x }}{% endfor %}</div>{% endif %}

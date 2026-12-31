@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.56" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.57" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
 ```
 Príkaz zapíše do `/opt/netbox/local_requirements.txt` aj tento riadok (ostatné nechá tak), aby plugin ostal po aktualizácii NetBoxu:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.56
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.57
 ```
 
 ## 2. Agent (každý Linux server)
@@ -54,7 +54,7 @@ PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy 
 
 **Linux Agent → Dôležité účty** (iba správca): prevádzkové účty, účty firiem a účty, o ktoré sa niekto stará, s kontaktom na správcu. Kto zodpovedá, určíš na serveri v záložke Prístup: vyberieš oddelenie z kontaktov NetBoxu, ukážu sa všetci jeho ľudia a označíš, kto je **Hlavný** (poruchy) a kto **Rieši a pridáva**. Nový účet programu vytvoríš v záložke Prevádzkové účty (kladivko) → **Pridať účet**; prihlásenie iba zvnútra zakáže SSH zvonka.
 
-**Prevádzkové účty** (záložka servera s kladivkom): účet programu, bez ktorého program nejde, označíš v záložke Prístup tlačidlom **Prevádzkový**. V NetBoxe sa už nedá zablokovať, zmazať ani mu zmeniť kľúč, späť ho vráti iba **Odomknúť** s PIN-om a 2FA. Keď ho niekto zmení priamo na serveri, uvidíš čo. Na tej istej záložke sa ukáže systémový účet, na ktorom niečo nesedí (heslo, shell, SSH kľúč, práva, číslo účtu): **Opraviť** (zatiaľ iba testovacie servery) alebo **Ignorovať**.
+**Prevádzkové účty** (záložka servera s kladivkom): účet programu, bez ktorého program nejde, označíš v záložke Prístup tlačidlom **Prevádzkový**. V NetBoxe sa už nedá zablokovať, zmazať ani mu zmeniť kľúč, späť ho vráti iba **Odomknúť** s PIN-om a 2FA. Keď ho niekto zmení priamo na serveri, uvidíš čo. Na tej istej záložke sa ukáže systémový účet, na ktorom niečo nesedí (heslo, shell, SSH kľúč, práva, číslo účtu): **Opraviť** (zatiaľ iba testovacie servery) alebo **Ignorovať**. **Pridať účet** vytvorí nový účet programu a **Kto smie dnu** (oboje zatiaľ iba testovacie servery) určí, ktorí ľudia sa doň dostanú: po prihlásení uvidia iba ponuku s konzolou účtu a s reštartom alebo logom služieb, ktoré im vyberieš.
 
 ## Firmy
 

@@ -1,10 +1,11 @@
-# 0.9.56
+# 0.9.57
 
-- **Nový účet programu priamo z NetBoxu:** server → záložka s kladivkom → **Pridať účet**. Potvrdíš PIN-om a kódom z mobilu, účet vytvorí agent
-- Účet nemá heslo, kľúč ani práva správcu a hneď je zamrazený ako prevádzkový
-- **Prihlásenie iba zvnútra:** cez SSH, WinSCP ani SFTP sa naň zvonka nikto neprihlási, ani keby mu niekto na serveri ručne pridal kľúč alebo heslo
-- Prepínač **Iba zvnútra / Povoliť zvonka** aj pre prevádzkový účet, ktorý už na serveri máš. NetBox najprv ukáže jeho kľúče a posledné prihlásenie
-- Keď to niekto na serveri zruší, NetBox to ukáže červeným
-- Zatiaľ iba na testovacích serveroch. Kto do účtu smie a čo smie cez sudo, príde v ďalšom kroku
-- Oprava: keď sa agent reštartoval uprostred úlohy, v chybe bol výpis zo staršej úlohy
+- **Kto smie do účtu programu:** server → záložka s kladivkom → pri účte **Kto smie dnu**. Zaškrtneš ľudí a potvrdíš PIN-om a kódom z mobilu. To isté je aj rovno na stránke **Pridať účet**
+- **Ponuka namiesto konzoly:** vybraný človek sa prihlási ako doteraz (kľúč, kód z mobilu, PIN) a vyberie si, do ktorého účtu chce ísť. Napíše `exit` a je späť v ponuke
+- **Reštart a log služby:** vyberieš, ktoré služby smie reštartovať a ktorých smie vidieť log. Agenta, SSH, sieť a systémové služby vybrať nejde
+- Koho odoberieš, toho agent hneď odpojí. Root, účet správcu ani účet iného človeka sa v ponuke nikdy neukáže
+- **Pozor:** kto raz dostane ponuku, má na tom serveri iba ju. Vlastnú konzolu ani WinSCP už nemá, ani keď ho odoberieš
+- NetBox červeným ukáže, keď sa cez účet dá dostať k rootovi: root spúšťa súbor, ktorý ten účet smie zmeniť
+- V audite je kto, do ktorého účtu a na ako dlho vošiel, čo reštartoval a ktorý log videl
+- Zatiaľ iba na testovacích serveroch a iba pre účty `-lu`
 - **Treba aktualizovať agenta**

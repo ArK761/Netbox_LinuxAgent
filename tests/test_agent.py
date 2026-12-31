@@ -4,6 +4,7 @@ import subprocess
 import base64
 import hashlib
 import importlib.machinery
+import io
 import importlib.util
 import json
 import os
@@ -614,7 +615,7 @@ class OwnPin(unittest.TestCase):
             return True
         users = {"none": {"ready": 1, "own": None}, "old": {"ready": 1, "own": self.own("739164", now - 200)}, "adam": {"ready": 1, "own": self.own("739164", now)}, "new": {"ready": 0}}
         nla.login_state(lambda st: st.update(own_pin=True, users=users))
-        with mock.patch.object(nla, "in_group", side_effect=in_group), mock.patch.object(nla, "members", side_effect=lambda g: set(groups[g])), mock.patch.object(nla, "own_sync") as sync, \
+        with mock.patch.object(nla, "in_group", side_effect=in_group), mock.patch.object(nla, "members", side_effect=lambda g: set(groups.get(g, ()))), mock.patch.object(nla, "own_sync") as sync, \
                 mock.patch("builtins.print") as said, mock.patch.object(nla, "own_window", return_value=0) as window, mock.patch.object(nla.sys, "stdin") as i, mock.patch.object(nla.sys, "stdout") as o:
             nla.own_gate()
             self.assertEqual(groups[nla.NEWPIN_GROUP], {"none", "old", "gone"})
@@ -638,8 +639,8 @@ class OwnPin(unittest.TestCase):
             nla.own_gate()
             self.assertEqual(groups[nla.NEWPIN_GROUP], {"gone"})
         text = nla.login_sshd_text(True)
-        self.assertEqual(re.findall("Match Group (.*)", text), [nla.SETUP_GROUP, nla.NEWPIN_GROUP, nla.LOGIN_GROUP])  # sshd takes the first value
-        self.assertEqual(text.count("DisableForwarding yes"), 2)
+        self.assertEqual(re.findall("Match Group (.*)", text), [nla.SETUP_GROUP, nla.NEWPIN_GROUP, nla.MENU_GROUP, nla.LOGIN_GROUP])  # sshd takes the first value
+        self.assertEqual(text.count("DisableForwarding yes"), 3)
         self.assertNotIn(nla.NEWPIN_GROUP, nla.login_sshd_text())
 
     def test_mail_also_after_a_wrong_code(self):
@@ -1651,13 +1652,122 @@ class ProgramAccounts(unittest.TestCase):
             nla.login_user({"user": "prog"})
 
 
+class Menu(unittest.TestCase):
+    """Who has only the menu: the rights are asked again at every step and only what is in the list can be chosen."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.groups, self.shells, self.level, self.done = {nla.LOGIN_GROUP: {"eva-lu", "jan-lu"}, nla.MENU_GROUP: set()}, {}, {}, []
+        ids = {"root": 0, "eva-lu": 1001, "jan-lu": 1002, "prog": 1005, "other": 1006}
+
+        def nam(name):
+            return mock.Mock(pw_name=name, pw_uid=ids[name], pw_shell=self.shells.get(name, "/bin/bash"))
+
+        def run(cmd, timeout=0):
+            if cmd[0] == "usermod":
+                self.shells[cmd[3]] = cmd[2]
+            if cmd[1:2] == ["is-failed"]:
+                return 1, ""
+            return 0, "Id=%s\nNames=%s\nLoadState=loaded" % (cmd[-1], "alias.service ssh.service" if cmd[-1] == "alias.service" else cmd[-1]) if cmd[:2] == ["systemctl", "show"] else ""
+
+        def group(user, name, on):
+            (self.groups[name].add if on else self.groups[name].discard)(user)
+            return True
+        real = nla.read
+        for name, value in (("STATE_DIR", self.dir), ("run", run), ("in_group", group), ("members", lambda g: self.groups.get(g, set())), ("groups_of", lambda u: []), ("login_good", lambda u: ""),
+                            ("have", lambda x: False), ("login_server", lambda *a, **k: None), ("disconnect", lambda name: self.done.append(name)),
+                            ("level_of", lambda uid, groups, rules: self.level.get(uid, "user")),
+                            ("read", lambda p, *a: "".join("%s:!:1::::::\n" % x for x in ids if x != "domain") if p == "/etc/shadow" else real(p, *a))):
+            self.enterContext(mock.patch.object(nla, name, value))
+        self.enterContext(mock.patch.object(nla.pwd, "getpwnam", nam))
+        nla.login_state(lambda st: st.update(cover="LIPA", login_hours=0, root_hours=4, users={"eva-lu": {"shell": "/bin/bash"}, "jan-lu": {"shell": "/bin/bash"}}))
+
+    def who(self, user="prog", **kw):
+        return nla.prog_who({"user": user, "people": [], "restart": [], "log": [], **kw}, False, None)
+
+    def test_who(self):
+        self.assertEqual(self.who(people=["eva-lu"], restart=["web.service"], log=["web.service"])[0], "ok")
+        self.assertEqual((self.shells["eva-lu"], nla.login_state()["users"]["eva-lu"]["shell"], self.groups[nla.MENU_GROUP], self.done), ("/bin/sh", "/bin/sh", {"eva-lu"}, ["eva-lu"]))
+        self.assertEqual(nla.menu_items("eva-lu"), [("go", "prog"), ("restart", "web.service"), ("log", "web.service")])
+        self.assertEqual(nla.menu_items("jan-lu"), [])
+        self.assertEqual(self.who(people=["jan-lu"])[0], "ok")  # always the whole list
+        self.assertEqual((nla.menu_items("eva-lu"), self.done), ([], ["eva-lu", "jan-lu", "eva-lu"]))
+        self.assertIn("eva-lu", self.groups[nla.MENU_GROUP])  # taken out = nothing, never a shell again
+        self.who("other", people=["jan-lu", "eva-lu"])
+        nla.menu_forget("jan-lu")
+        self.assertEqual([v["people"] for v in nla.menus().values()], [[], ["eva-lu"]])
+        self.who("other")
+        self.assertNotIn("other", nla.menus())
+
+    def test_refused(self):
+        for bad in ({"people": ["root"]}, {"people": ["prog"]}, {"people": ["nobody-here"]}, {"people": "eva-lu"}, {"people": [1]}, {"people": None}, {"log": ["ssh.service"]}, {"restart": ["netbox-linux-agent.service"]},
+                    {"restart": ["alias.service"]}, {"restart": ["--now.service"]}, {"restart": ["a b.service"]}, {"restart": ["web.service\n"]}, {"restart": ["multi-user.target"]}):
+            self.assertEqual(self.who(**bad)[0], "failed", bad)
+        for user in ("root", "eva-lu", None, "nobody-here"):
+            self.assertEqual(self.who(user, people=["jan-lu"])[0], "failed", user)
+        for uid in (1005, 1001):  # the account of the program, then the person, has rights
+            for level in ("admin", "root_group", "limited"):
+                self.level = {uid: level}
+                self.assertEqual(self.who(people=["eva-lu"])[0], "failed", (uid, level))
+        self.level = {}
+        self.shells["prog"] = "/usr/sbin/nologin"
+        self.assertEqual(self.who(people=["eva-lu"])[0], "failed")
+        self.assertEqual((nla.menus(), self.groups[nla.MENU_GROUP]), ({}, set()))
+
+    def test_window(self):
+        """Chosen, then taken away while the menu is open; no terminal; not a person of the menu."""
+        self.who(people=["eva-lu"], restart=["web.service"])
+        out, notes = io.StringIO(), []
+        tty = mock.Mock(isatty=lambda: True)
+
+        def window(*typed, user="eva-lu", stdin=tty):
+            typed = list(typed)
+
+            def ask(text):
+                x = typed.pop(0)
+                return x() if callable(x) else x
+            screen = mock.Mock(wraps=out, isatty=lambda: stdin is tty)
+            with mock.patch.dict(os.environ, SUDO_USER=user), mock.patch.object(nla.signal, "signal"), mock.patch.object(nla.signal, "alarm"), mock.patch.object(nla.sys, "stdin", stdin), \
+                    mock.patch.object(nla.sys, "stdout", screen), mock.patch.object(nla.sys, "stderr", out), mock.patch("builtins.input", ask), mock.patch.object(nla, "console", lambda a, b: notes.append((a, b))), \
+                    mock.patch.object(nla, "menu_note", lambda *a: notes.append(a)), mock.patch.object(nla.time, "sleep"):
+                return nla.login_menu()
+        self.assertEqual(window("9", "1; sh", "", "-1", "\u0661", "1", "2", "n", "2", "a", "0"), 0)
+        self.assertEqual(notes, [("eva-lu", "prog"), ("eva-lu", "restart", "web.service")])
+        self.assertEqual(window(lambda: self.who() and "1", "0"), 0)
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(window(user="jan-lu"), 1)
+        self.assertEqual(window(user="root"), 1)
+        self.assertEqual(window(stdin=mock.Mock(isatty=lambda: False)), 1)
+
+    def test_events(self):
+        row = {"SYSLOG_IDENTIFIER": nla.MENU_TAG, "_UID": "0", "__REALTIME_TIMESTAMP": "1000000", "MESSAGE": '{"user": "eva-lu", "what": "end", "target": "prog", "min": 3}'}
+        self.assertEqual([(e["kind"], e["user"], e["target"], e["text"]) for e in nla.parse_events([row])], [("console_end", "eva-lu", "prog", "3 min")])
+        for bad in ({"_UID": "1001"}, {"MESSAGE": "x"}, {"MESSAGE": "[]"}, {"MESSAGE": '{"what": "x"}'}):  # logger -t of anybody
+            self.assertEqual(nla.parse_events([{**row, **bad}]), [])
+
+    def test_sshd(self):
+        for own in (False, True):
+            text = nla.login_sshd_text(own)
+            order = [text.index("Match Group %s\n" % g) for g in (nla.SETUP_GROUP, *([nla.NEWPIN_GROUP] if own else []), nla.MENU_GROUP, nla.LOGIN_GROUP)]
+            self.assertEqual(order, sorted(order))  # the first one counts
+            block = text[text.index("Match Group %s\n" % nla.MENU_GROUP):text.index("Match Group %s\n" % nla.LOGIN_GROUP)]
+            for x in ("--login-menu", "DisableForwarding yes", "PermitUserRC no", "AuthenticationMethods publickey,keyboard-interactive"):
+                self.assertIn(x, block)
+
+
 class SameAsPlugin(unittest.TestCase):
+    def test_services_nobody_may_touch(self):
+        text = (ROOT / "ops.py").read_text()
+        found = {}
+        exec(re.search(r"^UNIT = .*?(?=^FREE)", text, re.S | re.M).group(0), found)
+        self.assertEqual((found["UNIT"], found["KEEP_UNITS"]), (nla.UNIT, nla.KEEP_UNITS))
+
     def test_actions_and_version(self):
         models = (ROOT / "models.py").read_text()
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.56", "6d9ed1a75cf9dc0055c33a3c005191ed303e90578190c7aaa40a5e233de17d03"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.57", "14d304ca9e109e4f7e14ad2f822c920b8821e864e096ebf34aca18bf1bf8455c"))
 
 
 class RequirementsFile(unittest.TestCase):

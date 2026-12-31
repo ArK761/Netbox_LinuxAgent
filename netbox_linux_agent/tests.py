@@ -977,8 +977,8 @@ class Accounts(Base):
         self.srv.refresh_from_db()
         for action in Job.ACCOUNT_ACTIONS:  # also what was not on the page
             if action not in ("backup_list", "backup_open", "backup_delete"):
-                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva", "fp": "SHA256:abc"}, confirmed=action != "prog_inner")[1], action)
-                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva"}, confirmed=action != "prog_inner", ended=action != "key_pause")[1], action)
+                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva", "fp": "SHA256:abc"}, confirmed=action not in ("prog_inner", "prog_who"))[1], action)
+                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva"}, confirmed=action not in ("prog_inner", "prog_who"), ended=action != "key_pause")[1], action)
         for action in ("user_lock", "key_pause", "key_remove", "key_add"):
             self.client.post(url(action), {"target": self.target, "key": KEY, "person": self.whose().pk, "pin": "1", "otp": "2"})
         self.assertEqual(Job.objects.count(), 0)
@@ -1104,6 +1104,114 @@ class Accounts(Base):
         self.assertNotIn('value="fix"', page())  # the number is never changed
         self.assertIn("would lose its files", page())
         self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=["sys_fix"])).status_code, 404)
+
+    def test_program_menu(self):
+        """Who may enter an account of a program (owner, 0.9.57): only -lu persons with a code, PIN + 2FA, a frozen account; every foreign change is seen."""
+        self.on()
+        self.client.force_login(self.admin)
+        lu, la = Person.objects.create(name="Eva Low", login="eva-lu", email="eva@x.y", kind="lu"), Person.objects.create(name="Eva High", login="eva-la", email="eva@x.y", kind="la")
+        base = {"uid": 1010, "level": "user", "human": True, "login": True, "shell": "/bin/bash", "home": "/x", "password": "locked", "keys": [], "local": True, "disabled": False, "system": False}
+        code = {"state": "ready", "since": 1}
+        console = {}
+        extra = {}
+
+        def send(menu=True):
+            users = [{**base, "name": "prog", "console": console}, {**base, "name": "eva-lu", "uid": 1011, "code": {**code, **({"menu": True} if menu else {})}}, {**base, "name": "eva-la", "uid": 1012, "code": code, "level": "admin"},
+                     {**base, "name": "bob-lu", "uid": 1013}]
+            return self.agent("inventory/", {**INV, "users": [*self.users, *users], "services": [{"name": x + ".service", "state": "running", "info": ""} for x in ("apache2", "ssh", "netbox-linux-agent", "dbus")], **extra})
+
+        def done(status="ok"):
+            Job.objects.filter(status="queued").update(status="sent")
+            return self.agent(f"job/{Job.objects.latest('pk').pk}/", {"status": status, "output": "prog: x"})
+        Server.objects.update(testing=True, agent_version="0.9.57")
+        send(False)
+        for p in (lu, la):
+            AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        ops, who, add = (reverse("plugins:netbox_linux_agent:" + x, args=[self.srv.pk]) for x in ("ops", "program_who", "program_add"))
+        page = lambda url=ops: self.client.get(url).content.decode()  # noqa: E731
+        self.assertEqual(self.client.get(who + "?user=prog").status_code, 404)  # not frozen
+        self.assertEqual(self.confirmed(who + "?user=prog", {"people": ["eva-lu"]}).status_code, 404)
+        srv = Server.objects.get()
+        srv.frozen = {"prog": {"by": "x", "at": 1, "state": {}}}
+        srv.save()
+        send(False)
+        for url in (who + "?user=prog", add):
+            text = page(url)
+            self.assertIn("Eva Low", text)
+            self.assertIn('value="apache2.service"', text)
+            for bad in ("Eva High", "bob-lu", 'value="ssh.service"', 'value="netbox-linux-agent.service"', 'value="dbus.service"'):
+                self.assertNotIn(bad, text)
+        for bad in ({"people": ["eva-la"]}, {"people": ["bob-lu"]}, {"people": ["prog"]}, {"people": ["root"]}, {"people": ["eva-lu"], "restart": ["ssh.service"]}, {"people": ["eva-lu"], "log": ["x; id"]}, {"restart": ["apache2.service"]}):
+            self.confirmed(who + "?user=prog", bad)
+            self.confirmed(add, {"name": "prog2", "inner": "on", **bad})
+        good = {"people": ["eva-lu"], "restart": ["apache2.service"], "log": ["apache2.service"]}
+        r = self.confirmed(who + "?user=prog", good, "Wrong PIN.")
+        self.assertContains(r, 'value="eva-lu" checked')  # nothing is chosen again
+        self.assertEqual(Job.objects.count(), 0)
+        self.assertIsNone(views.queue(srv, "prog_who", [], None, {"user": "prog", **good})[0])  # never without PIN + 2FA
+        Server.objects.update(agent_version="0.9.56")
+        self.assertIn("needs an update of the agent", page(who + "?user=prog"))
+        self.confirmed(who + "?user=prog", good)
+        self.assertNotIn("Eva Low", page(add))
+        Server.objects.update(agent_version="0.9.57", testing=False)
+        self.confirmed(who + "?user=prog", good)
+        self.assertEqual(Job.objects.count(), 0)
+        Server.objects.update(testing=True)
+        bob = get_user_model().objects.create_user("bob")
+        self.client.force_login(bob)
+        self.assertIn(self.confirmed(who + "?user=prog", good).status_code, (302, 403, 404))
+        self.assertIn(self.client.get(who + "?user=prog").status_code, (302, 403, 404))
+        self.assertEqual(Job.objects.count(), 0)
+        self.client.force_login(self.admin)
+        self.confirmed(who + "?user=prog", good)
+        job = Job.objects.get()
+        self.assertEqual((job.action, {k: job.params[k] for k in ("user", *good)}), ("prog_who", {"user": "prog", **good}))
+        console = good
+        Job.objects.update(status="sent")
+        send()
+        done()
+        red = "changed it on the server"
+        self.assertNotIn(red, page())
+        self.assertIn("<strong>eva-lu</strong>", page())
+        self.assertIn("only the menu", self.client.get(reverse("plugins:netbox_linux_agent:access", args=[self.srv.pk])).content.decode())
+        self.assertFalse(AuditEvent.objects.filter(code="seen_ops_changed").exists())
+        send(False)
+        self.assertIn("ordinary console on the server instead of the menu", page())
+        console = {**good, "people": ["bob-lu", "eva-lu"]}
+        send()
+        self.assertIn("who may enter it from the menu", page())
+        self.assertEqual(AuditEvent.objects.filter(code="seen_ops_changed").count(), 1)
+        console = good
+        extra = {"root_ways": {"prog": ["cron: /opt/<b>x"], "": ["x"], "eva-lu": "x"}}
+        send()
+        self.assertIn("cron: /opt/&lt;b&gt;x", page())
+        self.assertIn("way to root", page(who + "?user=prog"))
+        # with a new account in one job
+        self.confirmed(add, {"name": "prog2", "inner": "on", **good})
+        self.assertEqual(Job.objects.latest("pk").params["who"], good)
+        done("failed")
+        # nobody any more
+        self.confirmed(who + "?user=prog", {})
+        self.assertEqual(Job.objects.latest("pk").params["people"], [])
+        console = {}
+        send()
+        done()
+        self.assertNotIn(red, page())
+        # what a person did in the menu is hers
+        now = int(timezone.now().timestamp())
+        self.agent("events/", {"events": [{"kind": "console", "user": "eva-lu", "target": "prog", "text": "", "t": now, "n": 1}, {"kind": "menu_restart_failed", "user": "eva-lu", "target": "apache2.service", "text": "", "t": now, "n": 1}]})
+        self.assertEqual({(e.code, e.person, e.target, e.ok) for e in AuditEvent.objects.filter(code__in=("ev_console", "ev_menu_restart_failed"))}, {("ev_console", lu, "prog", None), ("ev_menu_restart_failed", lu, "apache2.service", False)})
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:audit")), "Entered an account from the menu")
+
+    def test_deleted_person_leaves_the_menu(self):
+        from . import ops
+
+        prog = {"name": "prog", "uid": 1010, "level": "user", "human": True, "shell": "", "home": "", "keys": [], "console": {"people": ["a-lu"], "restart": [], "log": []}}
+        srv = Server.objects.get(pk=self.srv.pk)
+        srv.users = [prog, {**prog, "name": "a-lu", "uid": 1011}]
+        srv.frozen = {"prog": {"state": ops.state(prog)}}
+        row = ops.seen(srv, [{**prog, "console": {}}])["frozen"]["prog"]
+        self.assertEqual(ops.changes(row, {**prog, "console": {}}), [])
 
     def test_program_accounts(self):
         """An account of a program made from NetBox and closed from outside (owner, 0.9.56): PIN + 2FA, only test servers, frozen at once."""

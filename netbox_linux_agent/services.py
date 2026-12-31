@@ -41,13 +41,14 @@ def _code(value):
     """Login with a code from the phone (logins.py)."""
     if not isinstance(value, dict) or value.get("state") not in ("setup", "open", "ready", "broken"):
         return {}
-    return {"code": {"state": value["state"], "since": _i(value.get("since")), "blocked": value.get("blocked") is True, "why": _s(value.get("why")), **({"own": value["own"]} if type(value.get("own")) is bool else {}), "cal": _s(value.get("cal"), 32)}}
+    return {"code": {"state": value["state"], "since": _i(value.get("since")), "blocked": value.get("blocked") is True, "why": _s(value.get("why")), **({"own": value["own"]} if type(value.get("own")) is bool else {}), "cal": _s(value.get("cal"), 32), **({"menu": True} if value.get("menu") is True else {})}}
 
 
 def _made(u):
     """Is the account from the system or a package, what the distribution says about it, and the day of its password (ops.py)."""
     base = u.get("base") if isinstance(u.get("base"), dict) else None
-    return {**({"inner": u["inner"]} if u.get("inner") in ("", "on", "broken") else {}), **({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
+    allowed = u.get("console") if isinstance(u.get("console"), dict) else None
+    return {**({"console": {k: sorted(_strs(allowed.get(k), 100, 200)) for k in ("people", "restart", "log")} if any(allowed.values()) else {}} if allowed is not None else {}), **({"inner": u["inner"]} if u.get("inner") in ("", "on", "broken") else {}), **({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
             **({"base": {"uid": _i(base.get("uid")), "shell": _s(base.get("shell"))}} if base else {})}
 
 
@@ -57,6 +58,7 @@ LEVELS = ("root", "admin", "root_group", "limited", "user")
 def clean_inventory(data):
     """(fields of Server, [fields of Package])"""
     raw = data.get("system") if isinstance(data.get("system"), dict) else {}
+    ways = data.get("root_ways") if isinstance(data.get("root_ways"), dict) else {}  # what root runs and this account can change
     system = {k: _s(raw.get(k)) for k in ("hostname", "os", "os_id", "os_version", "kernel", "arch", "manager", "root_ssh", "root_says", "nobody", "kernel_missing")}
     system.update({k: _i(raw.get(k)) for k in ("cpus", "mem_total", "mem_available", "uptime")})
     system["ips"] = _strs(raw.get("ips"), 50, 100)
@@ -77,7 +79,7 @@ def clean_inventory(data):
             "level": u.get("level") if u.get("level") in LEVELS else "user",
             **({"keys": [{**{x: _s(k.get(x), 100) for x in ("type", "fp", "comment")}, "bits": _i(k.get("bits")), **({"paused": bool(k["paused"])} if "paused" in k else {}), **({"options": True} if k.get("options") is True else {})} for k in _dicts(u.get("keys"), 200)],
                 "disabled": bool(u.get("disabled")), "local": bool(u.get("local"))} if "keys" in u else {}),
-            "login": bool(u.get("login")), "human": bool(u.get("human")), **_code(u.get("code")), **_made(u),
+            "login": bool(u.get("login")), "human": bool(u.get("human")), **_code(u.get("code")), **_made(u), **({"ways": _strs(ways[u["name"]], 10, 300)} if isinstance(u.get("name"), str) and ways.get(u["name"]) else {}),
         } for u in _dicts(data.get("users"), 1000)],
         "services": [{k: _s(x.get(k)) for k in ("name", "state", "info")} for x in _dicts(data.get("services"), 1000)],
         "ports": [{k: _s(x.get(k), 100) for k in ("proto", "addr", "port", "process")} for x in _dicts(data.get("ports"), 1000)],

@@ -15,6 +15,11 @@ from .models import AccountOwner, Job, Person, Server, version_of
 AGENT = (0, 9, 51)  # sends "system", "base" and "pw_day"
 FIX = (0, 9, 53)  # the first agent with sys_fix
 PROG = (0, 9, 56)  # the first agent with prog_add and prog_inner
+WHO = (0, 9, 57)  # the first agent with prog_who, the menu
+UNIT = r"^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,150}\.service\Z"  # these two are the same in the agent, which has the last word
+KEEP_UNITS = (r"^(netbox-linux-agent|ssh|sshd|ssh@.*|sshd@.*|systemd-.*|dbus.*|polkit|network|networking|NetworkManager.*|ifup@.*|getty@.*|serial-getty@.*|"
+              r"user@.*|user-runtime-dir@.*|cron|crond|rsyslog|auditd|ufw|firewalld|nftables|iptables|apparmor|emergency|rescue|sssd|nscd|snapd.*|init|"
+              r"reboot|poweroff|halt|kexec.*|console-.*|cloud-.*|multipathd|lvm2.*|udisks2|unattended-upgrades|apt-.*|dnf-.*|packagekit)\.service\Z")
 FREE = ("backup_list", "backup_open", "backup_delete")  # they touch only the backup of an account that is gone
 
 
@@ -22,7 +27,7 @@ def state(u):
     """What must stay as it is."""
     return {"uid": u["uid"], "shell": u.get("shell", ""), "home": u.get("home", ""), "level": u["level"], "password": u.get("password", ""), "disabled": bool(u.get("disabled")),
             "groups": sorted(u.get("groups", [])), "sudo": sorted(u.get("sudo", [])), "keys": {k["fp"]: bool(k.get("paused")) for k in u.get("keys", [])},
-            **({"pw_day": u["pw_day"]} if "pw_day" in u else {})}
+            **({"pw_day": u["pw_day"]} if "pw_day" in u else {}), **({"console": u["console"]} if "console" in u else {})}
 
 
 def changes(row, u):
@@ -38,6 +43,8 @@ def changes(row, u):
         if k in was and was[k] != now[k]:
             a, b = ((", ".join(map(str, x)) if isinstance(x, list) else str(x)) or "—" for x in (was[k], now[k]))
             res.append(f"{word}: {a} → {b}")
+    if "console" in was and "console" in now and was["console"] != now["console"]:
+        res.append(t("zmenilo sa, kto doň smie cez ponuku", "it changed who may enter it from the menu"))
     if "level" in was and was["level"] != now["level"]:
         res.append(t("zmenili sa práva", "the rights changed"))
     if "disabled" in was and was["disabled"] != now["disabled"]:
@@ -111,6 +118,48 @@ def why_no_prog(server):
     return ""
 
 
+def why_no_who(server):
+    if version_of(server.agent_version) < WHO:
+        return t("Na výber ľudí treba aktualizovať agenta.", "Choosing the people needs an update of the agent.")
+    return why_no_prog(server)
+
+
+def may_enter(server):
+    """[{login, person, menu}]: ordinary accounts (-lu) of persons with a code on this server."""
+    owners = {o.username: o.person for o in AccountOwner.objects.filter(server=server, service=False, person__kind="lu", person__ended=None).select_related("person")}
+    return [{"login": u["name"], "person": owners[u["name"]], "menu": u["code"].get("menu", False)} for u in sorted(server.users, key=lambda u: u["name"])
+            if u["name"] in owners and u.get("code") and u["level"] == "user" and not u.get("disabled")]
+
+
+def units(server):
+    """The services the server has sent, without those nobody may touch from the menu."""
+    return [x["name"] for x in server.services if re.match(UNIT, x["name"]) and not re.match(KEEP_UNITS, x["name"])]
+
+
+def choices(server, now):
+    """For the page: everything that can be chosen, now = what is on."""
+    on = {k: now.get(k, []) for k in ("people", "restart", "log")}
+    names = sorted({*units(server), *on["restart"], *on["log"]})
+    return {"people": [{**p, "on": p["login"] in on["people"]} for p in may_enter(server)],
+            "units": [{"name": x, "short": x[:-8], "restart": x in on["restart"], "log": x in on["log"]} for x in names]}
+
+
+def chosen(server, post, now):
+    """({"people", "restart", "log"}, why not) from the form; only what the page offered."""
+    known = {*units(server), *now.get("restart", []), *now.get("log", [])}
+    who = {"people": sorted(set(post.getlist("people"))), "restart": sorted(set(post.getlist("restart"))), "log": sorted(set(post.getlist("log")))}
+    if set(who["people"]) - {p["login"] for p in may_enter(server)} or set(who["restart"] + who["log"]) - known:
+        return who, t("Na serveri sa medzitým niečo zmenilo, vyber to znova.", "Something changed on the server meanwhile, choose it again.")
+    if not who["people"] and (who["restart"] or who["log"]):
+        return who, t("Vyber aj človeka, služby bez neho nemá kto použiť.", "Choose a person too, nobody could use the services.")
+    return who, ""
+
+
+def note(who):
+    short = lambda k: ", ".join(re.sub(r"\.service$", "", x) for x in who.get(k, []))  # noqa: E731
+    return "; ".join(f"{word}: {short(k)}" for k, word in (("people", t("smie dnu", "may enter")), ("restart", t("reštart", "restart")), ("log", "log")) if who.get(k))
+
+
 def bad_name(server, name):
     """"" or why a new account of a program cannot have this name."""
     if not re.fullmatch(r"[a-z][a-z0-9_.-]{1,31}", name):
@@ -140,7 +189,12 @@ def prog_done(job):
         else:
             if name not in now.frozen:
                 return
-            row, inner = now.frozen[name], job.params["on"] if job.status == "ok" else bool(u and u.get("inner"))
+            row = now.frozen[name]
+            if job.action == "prog_who":  # what it really did, also when it ended in the middle
+                if u and "console" in u:
+                    Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {**row, "state": {**(row.get("state") or {}), "console": u["console"]}}})
+                return
+            inner = job.params["on"] if job.status == "ok" else bool(u and u.get("inner"))
         Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {**row, "inner": inner}})
 
 
@@ -183,7 +237,12 @@ def checked(server):
 def rows(server):
     """The frozen accounts of the tab."""
     users = {u["name"]: u for u in server.users}
-    return [{"name": name, **row, "u": users.get(name), "changes": changes(row, users.get(name))} for name, row in sorted(server.frozen.items())]
+    res = [{"name": name, **row, "u": users.get(name), "changes": changes(row, users.get(name))} for name, row in sorted(server.frozen.items())]
+    for r in res:
+        for x in ((r["u"] or {}).get("console") or {}).get("people", []):
+            if x in users and not (users[x].get("code") or {}).get("menu"):
+                r["changes"].append(t(f"{x} má na serveri normálnu konzolu namiesto ponuky", f"{x} has an ordinary console on the server instead of the menu"))
+    return res
 
 
 def bad(server):
@@ -253,6 +312,11 @@ def seen(before, users):
         u = new.get(name)
         if u is not None:  # what the agent did not send before (or the account was frozen by the update of the plugin) starts to count now
             row = {**row, "state": {**state(u), **(row.get("state") or {})}}
+            if console := row["state"].get("console"):  # a deleted account of a person is gone from the menu too
+                console = {**console, "people": [x for x in console["people"] if x in new]}
+                row["state"]["console"] = console if any(console.values()) else {}
+            if "console" in u and before.jobs.filter(action="prog_who", params__user=name, status__in=Job.ACTIVE).exists():
+                row["state"]["console"] = u["console"]
             if u.get("inner") == "on" and not before.jobs.filter(action="prog_inner", status__in=Job.ACTIVE).exists():
                 row["inner"] = True  # only the agent closes it
             if (now := changes(row, u)) and now != (changes(row, old[name]) if name in old else None):

@@ -141,9 +141,9 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Server má zapnuté NEAKTUALIZOVAŤ: ", "DO NOT UPDATE is on: ") + now.no_update_reason
         if action in Job.TEST_ACTIONS and not now.testing:
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
-        if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action == "prog_inner"):
+        if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner") and not confirmed:
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
@@ -447,7 +447,7 @@ def audit_filter(rows, q, only):
     elif only == "servers":
         rows = rows.filter(Q(code__startswith="seen_") | Q(code__startswith="ev_"))
     elif only == "logins":
-        rows = rows.filter(Q(code__in=("ev_login", "ev_logout", "ev_login_failed", "ev_switch", "ev_switch_failed")) | Q(code__startswith="seen_code_"))
+        rows = rows.filter(Q(code__in=("ev_login", "ev_logout", "ev_login_failed", "ev_switch", "ev_switch_failed", "ev_console", "ev_console_end")) | Q(code__startswith="seen_code_"))
     elif only == "failed":
         rows = rows.filter(Q(ok=False) | Q(code="seen_code_blocked"))
     return rows
@@ -797,7 +797,7 @@ class OpsView(AccountBase):
 
     def get(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
-        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "checked": ops.checked(srv), "no_fix": ops.why_no_fix(srv), "no_prog": ops.why_no_prog(srv), "old": ops.old_agent(srv)})
+        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "checked": ops.checked(srv), "no_fix": ops.why_no_fix(srv), "no_prog": ops.why_no_prog(srv), "no_who": ops.why_no_who(srv), "old": ops.old_agent(srv)})
 
     @staticmethod
     def rows(srv):
@@ -840,8 +840,8 @@ class OpsView(AccountBase):
 class ProgramAddView(AccountBase):
     """A new account of a program (owner, 0.9.56): no password, no key, no rights, frozen from the start; only from inside unless chosen otherwise."""
 
-    def page(self, request, srv, name="", about="", inner=True):
-        return render(request, TPL + "program_add.html", {"server": srv, "name": name, "about": about, "inner": inner, "why": ops.why_no_prog(srv),
+    def page(self, request, srv, name="", about="", inner=True, chosen=None):
+        return render(request, TPL + "program_add.html", {"server": srv, "name": name, "about": about, "inner": inner, "why": ops.why_no_prog(srv), "no_who": ops.why_no_who(srv), **ops.choices(srv, chosen or {}),
                                                           "back": reverse("plugins:netbox_linux_agent:ops", args=[srv.pk])})
 
     def get(self, request, pk):
@@ -850,13 +850,43 @@ class ProgramAddView(AccountBase):
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
         name, about, inner = request.POST.get("name", "").strip().lower(), " ".join(request.POST.get("about", "").split())[:60], "inner" in request.POST
-        why = ops.why_no_prog(srv) or ops.bad_name(srv, name) or accounts.confirm(request)
+        who, bad = ({}, "") if ops.why_no_who(srv) else ops.chosen(srv, request.POST, {})
+        why = ops.why_no_prog(srv) or ops.bad_name(srv, name) or bad or accounts.confirm(request)
         if not why:
-            why = queue(srv, "prog_add", [], request, {"user": name, "name": about, "inner": inner, "note": t("iba zvnútra", "only from inside") if inner else t("aj zvonka", "also from outside")}, confirmed=True)[1]
+            note = "; ".join(x for x in (t("iba zvnútra", "only from inside") if inner else t("aj zvonka", "also from outside"), ops.note(who)) if x)
+            why = queue(srv, "prog_add", [], request, {"user": name, "name": about, "inner": inner, "note": note, **({"who": who} if any(who.values()) else {})}, confirmed=True)[1]
         if why:
             messages.error(request, why)
-            return self.page(request, srv, name, about, inner)
+            return self.page(request, srv, name, about, inner, who)
         return redirect("plugins:netbox_linux_agent:ops", pk=pk)
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class ProgramWhoView(AccountBase):
+    """Who may enter an operational account from the menu and what else those people may do (owner, 0.9.57)."""
+
+    def page(self, request, srv, name, chosen=None):
+        u = next((x for x in srv.users if x["name"] == name), None)
+        if u is None or name not in srv.frozen:
+            raise Http404
+        return render(request, TPL + "program_who.html", {"server": srv, "name": name, "u": u, "why": ops.why_no_who(srv), **ops.choices(srv, chosen or u.get("console") or {}), "back": at_account(srv.pk, name)})
+
+    def get(self, request, pk):
+        return self.page(request, get_object_or_404(Server, pk=pk, status="approved"), request.GET.get("user", ""))
+
+    def post(self, request, pk):
+        srv, name = get_object_or_404(Server, pk=pk, status="approved"), request.GET.get("user", "")
+        u = next((x for x in srv.users if x["name"] == name), None)
+        if u is None or name not in srv.frozen:
+            raise Http404
+        who, bad = ops.chosen(srv, request.POST, u.get("console") or {})
+        why = ops.why_no_who(srv) or bad or accounts.confirm(request)
+        if not why:
+            why = queue(srv, "prog_who", [], request, {"user": name, **who, "note": ops.note(who) or t("nikto", "nobody")}, confirmed=True)[1]
+        if why:
+            messages.error(request, why)
+            return self.page(request, srv, name, who)
+        return redirect(at_account(pk, name))
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
