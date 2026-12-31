@@ -130,7 +130,7 @@ PRVÉ PRIHLÁSENIE (cez PuTTY alebo ssh, nie cez WinSCP)
 4. Server vás odpojí a prihlásite sa ešte raz.
 
 KAŽDÉ ĎALŠIE PRIHLÁSENIE
-Kľúč, váš vlastný PIN a 6 číslic z mobilu. PIN si zvolíte pri prvom prihlásení a každý deň nový, 6 číslic. Majte ho iba v hlave, nikam ho nepíšte. Aktivačný kód už netreba.
+Kľúč, 6 číslic z mobilu a potom váš vlastný PIN. PIN si zvolíte pri prvom prihlásení a každý deň nový, 6 číslic. Majte ho iba v hlave, nikam ho nepíšte. Aktivačný kód už netreba.
 
 Kľúč nikomu nedávajte. Keď ho stratíte, ihneď volajte správcu. Po uložení súboru tento mail zmažte aj z koša.
 
@@ -162,7 +162,7 @@ THE FIRST LOGIN (with PuTTY or ssh, not WinSCP)
 4. The server disconnects you and you log in once more.
 
 EVERY OTHER LOGIN
-The key, your own PIN and 6 digits from the phone. You choose the PIN at the first login and a new one every day, 6 digits. Keep it only in your head, never write it down. The activation code is not needed any more.
+The key, 6 digits from the phone and then your own PIN. You choose the PIN at the first login and a new one every day, 6 digits. Keep it only in your head, never write it down. The activation code is not needed any more.
 
 Do not give the key to anybody. If you lose it, call the administrator at once. After saving the file delete this mail, also from the trash.
 
@@ -258,7 +258,7 @@ Aktivačný kód má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povi
 4. Server si raz vypýta celý aktivačný kód, 16 znakov.
 5. Ukáže QR kód. Naskenujte ho v mobile a napíšte 6 číslic z nového riadku.
 6. Ak ešte nemáte vlastný PIN, zvolíte si ho: 6 číslic, iba do hlavy, každý deň nový.
-7. Server vás odpojí. Prihláste sa ešte raz: PIN a hneď za ním nové číslo z mobilu. Aktivačný kód už netreba, tento mail zmažte aj z koša.
+7. Server vás odpojí. Prihláste sa ešte raz: najprv nové číslo z mobilu, potom sa server opýta na PIN. Aktivačný kód už netreba, tento mail zmažte aj z koša.
 
 Aktivačný kód nikomu neposielajte. Ak o tom neviete, ihneď volajte správcu: {{kontakt}}
 """, f"""Hello {{meno}},
@@ -278,7 +278,7 @@ WHAT TO DO
 4. The server asks once for the whole activation code, 16 characters.
 5. It shows a QR code. Scan it with the phone and type the 6 digits of the new row.
 6. If you have no own PIN yet, you choose it: 6 digits, only in your head, a new one every day.
-7. The server disconnects you. Log in once more: the PIN and right after it a new number from the phone. The activation code is not needed any more, delete this mail, also from the trash.
+7. The server disconnects you. Log in once more: first a new number from the phone, then the server asks for the PIN. The activation code is not needed any more, delete this mail, also from the trash.
 
 Do not send the activation code to anybody. If you do not know about it, call the administrator at once: {{kontakt}}
 """)

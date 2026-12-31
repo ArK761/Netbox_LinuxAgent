@@ -2330,6 +2330,7 @@ class Persons(Base):
         for s in (self.srv, other):
             AccountOwner.objects.create(server=s, username=p.login, person=p)
         one, two, now = "a" * 32 + "$" + "1" * 64, "b" * 32 + "$" + "2" * 64, int(timezone.now().timestamp())
+        self.enterContext(mock.patch("netbox_linux_agent.ownpin._later", side_effect=lambda f, *a: f(*a)))
         ask = lambda have, new=None, key=None: self.agent("pins/", {"have": have, "new": new or {}}, key)  # noqa: E731
         self.assertEqual(ask({p.login: 0})["pins"], {})
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), "no PIN chosen yet")
@@ -2341,6 +2342,10 @@ class Persons(Base):
         # a clock that goes ahead does not win for ever
         self.assertLessEqual(ask({p.login: 0}, {p.login: {"hash": one, "at": now + 99999}})["pins"][p.login]["at"], int(timezone.now().timestamp()))
         p.refresh_from_db()
+        self.assertEqual((len(self.sent), self.sent[-1][0]), (1, p.email))  # the first one: where and how often (owner, 0.9.40)
+        for word in ("sudo -i: once in 4 h", "login: once in 12 h", "first the code from the phone", "every day"):
+            self.assertIn(word, self.sent[-1][2])
+        self.assertNotIn(one[:32], self.sent[-1][2])
         self.assertNotIn(one, p.own_pin)
         self.assertEqual(crypto.decrypt(p.own_pin, persons.AAD), one)
         self.assertEqual(ask({p.login: 0}, key=other_key)["pins"][p.login]["hash"], one)  # the other server gets it
@@ -2353,6 +2358,9 @@ class Persons(Base):
         self.assertLessEqual(r["pins"]["since"], now)
         for text in [str(e.detail) for e in AuditEvent.objects.all()] + [str(j.params) for j in Job.objects.all()]:
             self.assertNotIn("1" * 64, text)
+        ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})  # the change of every day sends nothing
+        self.assertEqual(len(self.sent), 1)
+        p.refresh_from_db()
         # Reset PIN: only with the PIN of the administrator, the key stays, the servers forget it
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="own_reset"')
         with mock.patch("netbox_linux_agent.accounts.confirm", return_value="wrong"):

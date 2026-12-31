@@ -468,7 +468,7 @@ class OwnPin(unittest.TestCase):
         self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12, "sshd"), text)
         self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12), nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 12))  # and back
         rows = [x for x in text.split(nla.PAM_BEGIN)[1].split(nla.PAM_END)[0].splitlines() if x]
-        self.assertEqual([x.split("--login-")[1] if "--login-" in x else re.search(r"pam_(\w+)\.so", x)[1] for x in rows], ["succeed_if", "gate", "known", "google_authenticator", "bad", "deny", "own", "good", "permit"])
+        self.assertEqual([x.split("--login-")[1] if "--login-" in x else re.search(r"pam_(\w+)\.so", x)[1] for x in rows], ["succeed_if", "gate", "known", "coded", "google_authenticator", "bad", "deny", "ask", "own", "good", "permit"])
         self.assertIn("success=%d " % (len(rows) - 1), rows[0])  # everybody else jumps exactly over the block
         self.assertIn("notingroup nb-ssh", rows[0])
         self.assertIn("pam_deny.so", rows[4])  # a wrong code falls here, a right one jumps over it
@@ -636,8 +636,10 @@ class OwnPin(unittest.TestCase):
                          if "pam_exec" not in rows[1].split("--")[0] else [("pam_exec.so" if "pam_exec" in x else re.search(r"pam_\w+\.so", x)[0]) for x in rows])
         self.assertIn("success=%d " % (len(rows) - 1), rows[0])
         self.assertIn("--login-good", rows[2 + 1 + int(re.search(r"success=(\d)", rows[2])[1])])
-        self.assertIn("--login-own", rows[3 + 1 + int(re.search(r"success=(\d)", rows[3])[1])])
-        self.assertTrue(rows[6].startswith("auth requisite"))
+        for i, to in ((3, "--login-ask"), (4, "--login-ask"), (7, "--login-good")):
+            self.assertIn(to, rows[i + 1 + int(re.search(r"success=(\d)", rows[i])[1])])
+        self.assertTrue(rows[8].startswith("auth requisite"))
+        self.assertNotIn("forward_pass", text)  # the code and the PIN are two questions
         self.assertNotIn("grace_period", text)
         sudo = nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 0, "sudo")
         self.assertNotIn("google", sudo)
@@ -1561,7 +1563,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.39", "5a1000e7cbf6de7cf176d2506555af82087c991eb2323bbd0af5c06b2e453946"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.40", "db0b076a0c185ee1e86d742b3e11acdf47813cf60be8baf2e7622739d0020998"))
 
 
 class RequirementsFile(unittest.TestCase):

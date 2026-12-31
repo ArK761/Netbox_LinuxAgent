@@ -3,9 +3,10 @@ server, every day a new one; sudo -i asks for it and so does the login, together
 carries the slow hash from the server where it was chosen to the other ones with an account of the same person. 6 digits can be guessed from
 the hash, so it is encrypted here (backups._secrets) and never in a job, in the audit or in a mail."""
 import re
+import threading
 import time
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from . import audit, mailer, persons
@@ -40,6 +41,8 @@ def exchange(server, data):
             if isinstance(sent, dict) and HASH.fullmatch(str(sent.get("hash"))) and _number(sent.get("at")) > p.own_pin_at:
                 p = _save(p.pk, sent["hash"], sent["at"])
                 audit.log("seen_own_pin", server, detail=a.username)
+                if p.own_first:
+                    _later(told, p, server)
             if p.own_pin_at and (p.own_pin_at != mine or sent):
                 pins[a.username] = {"hash": crypto.decrypt(p.own_pin, persons.AAD) if p.own_pin else "", "at": p.own_pin_at}
         except crypto.DecryptionError:  # the key of UserPIN is gone: the servers keep what they have
@@ -53,10 +56,48 @@ def _save(pk, digest, at):
 
     with transaction.atomic():
         p = Person.objects.select_for_update().get(pk=pk)
+        p.own_first = not p.own_pin
         if at > p.own_pin_at:  # a clock of a server that goes ahead must not win for ever
             p.own_pin, p.own_pin_at = crypto.encrypt(digest, persons.AAD), max(min(at, int(time.time())), p.own_pin_at + 1)
             p.save(update_fields=["own_pin", "own_pin_at"])
     return p
+
+
+def _later(f, *args):
+    """The person waits at the server for the answer, the mail server may be slow."""
+    def run():
+        try:
+            f(*args)
+        finally:
+            connection.close()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def told(person, server):
+    """The first PIN, also after "Reset PIN": where it is typed and how often (owner, 0.9.40). Not at the change of every day. Never the PIN itself."""
+    def often(hours):
+        return (t(f"raz za {hours} h z toho istého počítača", f"once in {hours} h from the same computer"), t(f"raz za {hours} h", f"once in {hours} h")) if hours else (t("zakaždým", "every time"),) * 2
+
+    root, contact = person.kind != "lu", Settings.load().admin_contact or "—"
+    sk_root, en_root = ("2. Pri príkaze sudo -i: iba PIN.\n", "2. At the command sudo -i: only the PIN.\n") if root else ("", "")
+    login, sudo = often(server.login_hours)[0], f"- sudo -i: {often(server.root_hours)[1]}\n" if root else ""
+    try:
+        mailer.send(person.email, t(f"PIN je nastavený, účet {person.login}: kde a ako často ho zadávate", f"The PIN is set, account {person.login}: where and how often you type it"), t(
+            f"Dobrý deň, {person.name},\n\nk účtu {person.login} máte nastavený vlastný PIN, 6 číslic. Nepozná ho nikto, ani správca, preto v tomto maile nie je.\n\n"
+            f"KDE HO ZADÁVATE\n1. Pri prihlásení na server: najprv kód z mobilu, potom sa server opýta na PIN.\n{sk_root}Nikde inde. Nikomu ho nehovorte ani neposielajte, ani správcovi.\n\n"
+            f"AKO ČASTO\n- prihlásenie: {login}\n{sudo}- každý deň si pri prvom prihlásení zvolíte nový PIN\n\n"
+            f"DOBRÉ VEDIEŤ\n- Jeden PIN platí pre tento účet na všetkých serveroch, ktoré PIN pýtajú. Zmeníte ho raz.\n- Nový PIN sa volí iba cez PuTTY alebo ssh, vo WinSCP nie.\n"
+            f"- Päť zlých pokusov = 15 minút počkať.\n- Zabudnutý PIN: zavolajte správcu, zruší ho a zvolíte si nový.\n\n"
+            f"Ak ste si PIN nenastavili vy, ihneď volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\nyour own PIN of the account {person.login} is set, 6 digits. Nobody knows it, not even the administrator, so it is not in this mail.\n\n"
+            f"WHERE YOU TYPE IT\n1. At the login to a server: first the code from the phone, then the server asks for the PIN.\n{en_root}Nowhere else. Do not tell or send it to anybody, not even to the administrator.\n\n"
+            f"HOW OFTEN\n- login: {login}\n{sudo}- every day you choose a new PIN at the first login\n\n"
+            f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- A new PIN is chosen only in PuTTY or ssh, not in WinSCP.\n"
+            f"- Five wrong tries = wait 15 minutes.\n- A forgotten PIN: call the administrator, who cancels it and you choose a new one.\n\n"
+            f"If it was not you who set the PIN, call the administrator at once: {contact}\n"))
+    except mailer.MailError as e:
+        audit.log("code_mail_failed", server, detail=f"{person.login}: {e}", ok=False)
 
 
 def forget(person):

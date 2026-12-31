@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.39"
+VERSION = "0.9.40"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1922,11 +1922,11 @@ WORDS = {  # what the person reads in the window, without diacritics
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
                    "  1. ten isty prikaz alebo PuTTY\n  2. %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  Aktivacny kod bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
-            "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "vas PIN a hned za nim NOVYCH 6 cislic z riadku %s",
-           "own_ask": "PIN a hned za nim kod z mobilu (12 cislic spolu) - %s: ", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
-           "own_only": "Vlastny PIN este nemate. Napiste iba 6 cislic z mobilu, PIN si zvolite hned potom.", "own_none": "Este nemate vlastny PIN. Odhlaste sa a prihlaste znova, server si ho vypyta.",
+            "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "NOVYCH 6 cislic z riadku %s, potom sa server opyta na vas PIN",
+           "own_ask": "Kod z mobilu je spravny.\nTeraz VAS PIN, 6 cislic (pri pisani ho nevidno). Napiste ho sem:", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
+           "own_none": "Este nemate vlastny PIN. Odhlaste sa a prihlaste znova, server si ho vypyta.",
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
-           "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni spolu s kodom z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\n",
+           "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni po kode z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\n",
            "own_was": "Vas doterajsi PIN: ", "own_new": "Novy PIN (pri pisani ho nevidno): ", "own_again": "Este raz ten isty: ", "own_diff": "Nie su rovnake, skuste to znova.", "own_done": "HOTOVO, PIN plati.",
            "own_why": {"six": "Treba presne 6 cislic.", "easy": "Prilis jednoduchy (111111, 123456, 121212, 123123). Zvolte iny.", "used": "Tento PIN ste uz mali. Zvolte iny.", "near": "Prilis podobny poslednemu, zmente aspon dve cislice."},
            "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych pokusov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "patkrat zly PIN alebo kod", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
@@ -1944,11 +1944,11 @@ WORDS = {  # what the person reads in the window, without diacritics
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
                    "  1. the same command or PuTTY\n  2. %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The activation code was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
-            "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "your PIN and right after it NEW 6 digits of the row %s",
-           "own_ask": "PIN and right after it the code from the phone (12 digits together) - %s: ", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
-           "own_only": "You have no own PIN yet. Type only the 6 digits from the phone, you choose the PIN right after that.", "own_none": "You have no own PIN yet. Log out and log in again, the server asks for it.",
+            "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "NEW 6 digits of the row %s, then the server asks for your PIN",
+           "own_ask": "The code from the phone is right.\nNow YOUR PIN, 6 digits (not shown). Type it here:", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
+           "own_none": "You have no own PIN yet. Log out and log in again, the server asks for it.",
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
-           "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login together with the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\n",
+           "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login after the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\n",
            "own_was": "Your PIN until now: ", "own_new": "New PIN (not shown): ", "own_again": "The same once more: ", "own_diff": "They are not the same, try again.", "own_done": "DONE, the PIN is valid.",
            "own_why": {"six": "Exactly 6 digits are needed.", "easy": "Too simple (111111, 123456, 121212, 123123). Choose another one.", "used": "You have had this PIN already. Choose another one.", "near": "Too similar to the last one, change two digits at least."},
            "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong tries: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five times a wrong PIN or code", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
@@ -2024,10 +2024,12 @@ def pam_text(old, cover, lang, hours=0, own=""):
         "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok %s --login-own" % me, "auth requisite pam_deny.so"]
     pin += ["auth requisite pam_exec.so quiet %s --login-good" % me, "auth sufficient pam_permit.so"]
     # a deny may stand only behind the google module: sshd sets the credentials in another process, where pam_exec answers "ignore" and no jump happens
-    if own:  # sshd: a remembered login jumps to good, otherwise the PIN and the code are typed at once and the module hands the PIN over; sudo: only the PIN
-        code = ["auth [success=4 default=ignore] pam_exec.so quiet %s --login-known" % me,
-                "auth [success=2 default=ignore] pam_google_authenticator.so secret=%s/${USER} user=root forward_pass [authtok_prompt=%s]" % (login_dir(), WORDS[lang]["own_ask"] % cover),
-                "auth optional pam_exec.so quiet %s --login-bad" % me, "auth requisite pam_deny.so"] if own == "sshd" else []
+    if own:  # sshd: a remembered login jumps to good, otherwise first the code, then the PIN as a question of its own (owner, 0.9.40); sudo: only the PIN
+        code = ["auth [success=6 default=ignore] pam_exec.so quiet %s --login-known" % me,
+                "auth [success=3 default=ignore] pam_exec.so quiet %s --login-coded" % me,  # a wrong PIN: the right code is not asked again
+                "auth [success=2 default=ignore] pam_google_authenticator.so secret=%s/${USER} user=root [authtok_prompt=%s]" % (login_dir(), WORDS[lang]["ask"] % cover),
+                "auth optional pam_exec.so quiet %s --login-bad" % me, "auth requisite pam_deny.so",
+                "auth [success=1 default=ignore] pam_exec.so quiet stdout %s --login-ask" % me] if own == "sshd" else []
         rows = [gate] + code + pin
         block = PAM_BEGIN + "".join(x + "\n" for x in [jump % len(rows)] + rows) + PAM_END
         return clean[:m.start()] + block + clean[m.start():]
@@ -2380,8 +2382,8 @@ def login_check(what):
                 return 0
             if login_known(name, u, st):
                 return 0
-            if not u.get("own"):
-                print(words["own_only"])
+            if login_coded(name, u):
+                return 0
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
@@ -2389,7 +2391,16 @@ def login_check(what):
         return 0
     if what == "known":
         return 0 if not blocked and login_known(name, u, st) else 1
+    if what == "coded":
+        return 0 if not blocked and login_coded(name, u) else 1
     if blocked:
+        return 1
+    if what == "ask":  # the code was right. 0 = no PIN is asked for
+        if not st.get("own_pin") or not u.get("own"):
+            return 0 if own_check(name, u, st, "", False) else 1
+        print((words["own_bad"] + "\n" if login_coded(name, u) else "") + words["own_ask"])
+        here = my_sshd(name)
+        login_state(lambda st: st["users"][name].update(coded=here and here + [int(now)]))
         return 1
     if what == "own":
         typed = re.sub(r"\s", "", sys.stdin.buffer.read(300).split(b"\0")[0].decode("ascii", "replace"))
@@ -2397,8 +2408,6 @@ def login_check(what):
             return 0
         login_check("miss")
         return 1
-    if what == "bad" and st.get("own_pin"):  # a wrong PIN takes this long too, so nobody learns which of the two was wrong
-        pin_hash("000000", "00" * 16)
 
     def change(data):
         x = data["users"][name]
@@ -2469,6 +2478,12 @@ def login_known(name, u, st):
     """This address has logged in with the PIN and the code in the last hours (chosen in NetBox)."""
     at = (u.get("seen") or {}).get(os.environ.get("PAM_RHOST", ""), 0)
     return bool(st.get("own_pin") and u.get("own") and at and 0 <= time.time() - at < st.get("login_hours", 0) * 3600)
+
+
+def login_coded(name, u):
+    """This very connection has shown the right code in the last two minutes, only the PIN was wrong."""
+    here = my_sshd(name)
+    return bool(here and here == (u.get("coded") or [])[:2] and time.time() - u["coded"][2] < 120)
 
 
 def own_check(name, u, st, typed, sudo):
@@ -3695,7 +3710,7 @@ class Agent:
     def own_switch(self, on):
         """NetBox says whether this server asks for own PINs; the files of sshd and sudo are changed like at the first person."""
         st = login_state()
-        if bool(st.get("own_pin")) == on or time.time() - self.own_tried < 3600:
+        if bool(st.get("own_pin")) == on and (not on or not st["users"] or "--login-ask" in read(LOGIN_PAM)) or time.time() - self.own_tried < 3600:
             return
         self.own_tried = time.time()
         if st["users"] and "root_hours" in st:
@@ -4190,7 +4205,7 @@ def main():
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     ap.add_argument("--login-window", action="store_true", help=argparse.SUPPRESS)  # the first login of a person (sshd)
     ap.add_argument("--login-newpin", action="store_true", help=argparse.SUPPRESS)  # the own PIN of a person
-    for x in ("gate", "known", "own", "bad", "good"):  # called by PAM
+    for x in ("gate", "known", "coded", "ask", "own", "bad", "good"):  # called by PAM
         ap.add_argument("--login-" + x, action="store_const", const=x, dest="login", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if os.geteuid() != 0:
