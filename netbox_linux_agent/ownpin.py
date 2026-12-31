@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from . import audit, mailer, persons
 from .i18n import t
-from .models import AccountOwner, Person, Settings
+from .models import AccountOwner, AuditEvent, Person, Settings
 
 HASH = re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}")
 MOST = 500
@@ -48,6 +48,17 @@ def exchange(server, data):
         except crypto.DecryptionError:  # the key of UserPIN is gone: the servers keep what they have
             continue
     midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+    late = {str(x) for x in data["late"][:MOST]} if isinstance(data.get("late"), list) else set()
+    for a in AccountOwner.objects.filter(server=server, username__in=names & late, service=False, person__ended=None).select_related("person"):
+        phone = next(u["code"] for u in server.users if u["name"] == a.username)["state"] in ("setup", "open")  # the QR code was not shown yet
+        if phone or a.person.own_pin_at < midnight.timestamp() or not a.person.own_pin:  # else chosen elsewhere meanwhile
+            what, since = a.person.login + (" 2FA" if phone else ""), midnight
+            reset = AuditEvent.objects.filter(code="own_pin_reset", detail=a.person.login, created__gte=midnight).first()
+            if reset and not phone:  # a new reason, so once more
+                since = reset.created
+            if not AuditEvent.objects.filter(code="own_pin_late", detail=what, created__gte=since).exists():  # once a day
+                audit.log("own_pin_late", server, detail=what)
+                _later(no_window, a.person, server, phone)
     return {"pins": pins, "since": int(midnight.timestamp()), "every": Settings.load().interval}
 
 
@@ -87,17 +98,42 @@ def told(person, server):
             f"Dobrý deň, {person.name},\n\nk účtu {person.login} máte nastavený vlastný PIN, 6 číslic. Nepozná ho nikto, ani správca, preto v tomto maile nie je.\n\n"
             f"KDE HO ZADÁVATE\n1. Pri prihlásení na server: najprv kód z mobilu, potom sa server opýta na PIN.\n{sk_root}Nikde inde. Nikomu ho nehovorte ani neposielajte, ani správcovi.\n\n"
             f"AKO ČASTO\n- prihlásenie: {login}\n{sudo}- každý deň si pri prvom prihlásení zvolíte nový PIN\n\n"
-            f"DOBRÉ VEDIEŤ\n- Jeden PIN platí pre tento účet na všetkých serveroch, ktoré PIN pýtajú. Zmeníte ho raz.\n- Nový PIN sa volí iba cez PuTTY alebo ssh, vo WinSCP nie.\n"
+            f"DOBRÉ VEDIEŤ\n- Jeden PIN platí pre tento účet na všetkých serveroch, ktoré PIN pýtajú. Zmeníte ho raz.\n- WinSCP: každý deň sa najprv prihláste cez PuTTY alebo ssh a zvoľte si PIN, až potom spustite WinSCP. Pýta sa rovnako: kód z mobilu, potom PIN. Zvoliť nový PIN sa v ňom nedá.\n"
             f"- Päť zlých pokusov = 15 minút počkať.\n- Zabudnutý PIN: zavolajte správcu, zruší ho a zvolíte si nový.\n\n"
             f"Ak ste si PIN nenastavili vy, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nyour own PIN of the account {person.login} is set, 6 digits. Nobody knows it, not even the administrator, so it is not in this mail.\n\n"
             f"WHERE YOU TYPE IT\n1. At the login to a server: first the code from the phone, then the server asks for the PIN.\n{en_root}Nowhere else. Do not tell or send it to anybody, not even to the administrator.\n\n"
             f"HOW OFTEN\n- login: {login}\n{sudo}- every day you choose a new PIN at the first login\n\n"
-            f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- A new PIN is chosen only in PuTTY or ssh, not in WinSCP.\n"
+            f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- WinSCP: every day log in with PuTTY or ssh first and choose the PIN, only then start WinSCP. It asks the same: the code from the phone, then the PIN. A new PIN cannot be chosen in it.\n"
             f"- Five wrong tries = wait 15 minutes.\n- A forgotten PIN: call the administrator, who cancels it and you choose a new one.\n\n"
             f"If it was not you who set the PIN, call the administrator at once: {contact}\n"))
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{person.login}: {e}", ok=False)
+
+
+def no_window(person, server, phone=False):
+    """She came first with WinSCP or another program that cannot show our window (owner, 0.9.41): the PIN of the day, or the QR code of the
+    first login (phone; there WinSCP does not get in at all)."""
+    login, contact = person.login, Settings.load().admin_contact or "—"
+    if phone:
+        subject = t(f"NIE cez WinSCP: najprv nastavte kód z mobilu, účet {login}", f"NOT with WinSCP: first set up the code from the phone, account {login}")
+        why_sk, why_en = "kód z mobilu (2FA) ešte nemáte nastavený, preto vás WinSCP nepustil. QR kód vo WinSCP nevidno", "the code from the phone (2FA) is not set up yet, so WinSCP did not let you in. It cannot show the QR code"
+        do_sk, do_en = "Server ukáže, čo treba: aktivačný kód, QR kód do mobilu a váš PIN.", "The server shows what is needed: the activation code, the QR code for the phone and your PIN."
+    else:
+        subject = t(f"NIE cez WinSCP: najprv si zvoľte nový PIN, účet {login}", f"NOT with WinSCP: first choose a new PIN, account {login}")
+        why_sk, why_en = ("váš PIN je ešte z predošlého dňa", "your PIN is from an earlier day") if person.own_pin else ("nemáte zvolený PIN", "you have no PIN")
+        why_sk, why_en = why_sk + ". Nový sa vo WinSCP zvoliť nedá", why_en + ". A new one cannot be chosen in WinSCP"
+        do_sk, do_en = "Server vás sám vyzve, zvolíte si nový PIN, 6 číslic.", "The server asks you itself, you choose a new PIN, 6 digits."
+    try:
+        mailer.send(person.email, subject, t(
+            f"Dobrý deň, {person.name},\n\nprihlásili ste sa cez WinSCP alebo iný program na prenos súborov na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
+            f"ČO TREBA SPRAVIŤ\n1. Prihláste sa na ten istý server cez PuTTY alebo príkazom ssh -l {login} IP.\n2. {do_sk}\n3. Až potom spustite WinSCP. Kód z mobilu aj PIN v ňom fungujú.\n\n"
+            f"Tento mail príde najviac raz za deň.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\nyou logged in with WinSCP or another program for the transfer of files to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
+            f"WHAT TO DO\n1. Log in to the same server with PuTTY or the command ssh -l {login} IP.\n2. {do_en}\n3. Only then start WinSCP. The code from the phone and the PIN work in it.\n\n"
+            f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"))
+    except mailer.MailError as e:
+        audit.log("code_mail_failed", server, detail=f"{login}: {e}", ok=False)
 
 
 def forget(person):

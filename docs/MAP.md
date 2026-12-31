@@ -146,6 +146,7 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | Reset 2FA | jeden mail „Reset 2FA“: starý kód neplatí, aktivačný kód, postup. Vždy nový | `one_pin` „2fa“ |
 | Reset konta | (1/3) čo zmazať, (2/3) polovica aktivačného kódu, (3/3) kľúč | `send_reset`, `send_pin` „reset“, `send_key` |
 | PIN zvolený prvýkrát alebo po Reset PIN | „PIN je nastavený“: kde a ako často sa zadáva. Pri dennej zmene nič | `ownpin.told` |
+| prvý raz cez WinSCP: starý alebo žiadny PIN, alebo nenastavená 2FA | „NIE cez WinSCP: najprv…“, najviac raz za deň | `ownpin.no_window` |
 | Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
 | Nový aktivačný kód (nestihol to) | jeden mail s aktivačným kódom, kľúč ostáva | `send_pin` „again“ |
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
@@ -178,7 +179,8 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
 - Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
-- WinSCP a prenos súborov okno neukážu, PIN zo včera tam ide ďalej. Mail „zmeň si PIN“ majiteľ iba zvažoval, **nie je spravený**.
+- WinSCP a prenos súborov okno neukážu, PIN zo včera (aj žiadny, po Reset PIN) tam ide ďalej, nič sa neodmieta. Keď sa do minúty po prihlásení okno neotvorí (`late`), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
+- **Server vždy povie, prečo sa pýta** (majiteľ, 0.9.41): po Reset PIN „správca zrušil váš PIN“ nad otázkou na kód, po Reset 2FA a Reset konta „správca resetoval vaše prihlásenie“ v okne (`again`). Kto nečítal mail, musí to vedieť odtiaľ.
 - „bez prihlásenia dní: 30“ a viac pri účte (`access.IDLE`), nič sa samo nevypína.
 
 ## Kalendár účtu (0.9.29, iba testovacie servery)
@@ -213,7 +215,7 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 ## Čo ešte chýba
 
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
-- vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích; mail raz za deň tomu, kto chodí iba cez WinSCP (iba zvažované)
+- vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom

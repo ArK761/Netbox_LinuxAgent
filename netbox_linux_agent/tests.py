@@ -2361,6 +2361,19 @@ class Persons(Base):
         ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})  # the change of every day sends nothing
         self.assertEqual(len(self.sent), 1)
         p.refresh_from_db()
+        # WinSCP: one mail a day, only when the PIN is not of today
+        late = lambda: self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login, "root"]})  # noqa: E731
+        late()
+        self.assertEqual(len(self.sent), 1)
+        Person.objects.filter(pk=p.pk).update(own_pin_at=p.own_pin_at - 2 * 86400)
+        late()
+        late()
+        self.assertEqual((len(self.sent), "first choose a new PIN" in self.sent[-1][1]), (2, True))
+        Server.objects.filter(pk=self.srv.pk).update(users=[{**user, "code": {**user["code"], "state": "open"}}])
+        late()
+        self.assertIn("first set up the code from the phone", self.sent.pop()[1])
+        Server.objects.filter(pk=self.srv.pk).update(users=[user, {**user, "name": "eva2"}])
+        Person.objects.filter(pk=p.pk).update(own_pin_at=p.own_pin_at)
         # Reset PIN: only with the PIN of the administrator, the key stays, the servers forget it
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="own_reset"')
         with mock.patch("netbox_linux_agent.accounts.confirm", return_value="wrong"):
@@ -2373,6 +2386,10 @@ class Persons(Base):
         self.assertIn("STAY", self.sent[-1][2])
         for s, k in ((self.srv, None), (other, other_key)):
             self.assertEqual(ask({p.login: p.own_pin_at - 1}, key=k)["pins"], {p.login: {"hash": "", "at": p.own_pin_at}})
+        n = len(self.sent)
+        for _ in range(2):  # WinSCP after the reset: a new reason, once
+            self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login]})
+        self.assertEqual((len(self.sent), "you have no PIN" in self.sent[-1][2]), (n + 1, True))
         # not on a server that is no test one, not for who has left
         ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})
         Server.objects.filter(pk=other.pk).update(testing=False)

@@ -692,6 +692,17 @@ class OwnPin(unittest.TestCase):
         self.assertEqual((u["own"], "seen" in u, nla.Agent.own_have()[0]), (None, False, {"eva": 300}))
         nla.forget_sudo.assert_called_once_with("eva")
 
+    def test_no_window(self):
+        """WinSCP: the login with an old PIN is reported when no window came."""
+        nla.login_state(lambda st: st.update(own_pin=True, users={"eva": {"ready": 1, "late": int(time.time())}, "adam": {"ready": 1, "late": 5}}))
+        late = nla.Agent.own_late()
+        self.assertEqual(late, {"adam": 5})
+        nla.login_state(lambda st: st["users"]["adam"].update(late=9))  # again meanwhile
+        nla.Agent.own_told(late)
+        self.assertEqual(nla.Agent.own_late(), {"adam": 9})
+        nla.Agent.own_told({"adam": 9})
+        self.assertEqual(nla.Agent.own_late(), {})
+
     def test_own_window_is_no_sudo(self):
         line = "eva : TTY=pts/0 ; PWD=/home/eva ; USER=root ; COMMAND=%s --login-newpin"
         self.assertIsNone(nla.sudo_event(line % os.path.realpath(nla.__file__)))
@@ -1563,7 +1574,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.40", "db0b076a0c185ee1e86d742b3e11acdf47813cf60be8baf2e7622739d0020998"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.41", "81b153743e1ab867ce782877ba72c6a8d3cfcbfdd1bf0c4d38f126a5f279b65e"))
 
 
 class RequirementsFile(unittest.TestCase):

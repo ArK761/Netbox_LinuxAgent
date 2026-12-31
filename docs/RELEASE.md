@@ -1,6 +1,6 @@
-# 0.9.40
+# 0.9.41
 
-- **Prihlásenie:** najprv kód z mobilu, potom sa server zvlášť opýta na PIN. Už sa nepíšu naraz
-- Zlý PIN: server sa hneď opýta znova iba na PIN, kód z mobilu netreba písať druhýkrát
-- **Mail „PIN je nastavený“**: keď si človek zvolí PIN prvýkrát alebo po Resete PIN, príde mu, kde a ako často ho zadáva. Pri dennej zmene nechodí nič
-- **Agenta treba aktualizovať** na 0.9.40
+- **Server povie, prečo sa pýta znova:** po Resete PIN napíše, že správca PIN zrušil a čo spraviť. Rovnako po Resete 2FA a Resete konta
+- **WinSCP:** kto ho spustí skôr, ako si zvolí dnešný PIN alebo nastaví kód z mobilu, dostane mail „NIE cez WinSCP: najprv…“ s postupom. Najviac raz za deň
+- WinSCP je spomenutý aj v maile o PIN-e a v okne, kde sa PIN volí
+- **Agenta treba aktualizovať** na 0.9.41

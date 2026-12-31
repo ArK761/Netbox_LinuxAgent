@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.40"
+VERSION = "0.9.41"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1924,9 +1924,11 @@ WORDS = {  # what the person reads in the window, without diacritics
                    "  1. ten isty prikaz alebo PuTTY\n  2. %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  Aktivacny kod bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
             "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "NOVYCH 6 cislic z riadku %s, potom sa server opyta na vas PIN",
            "own_ask": "Kod z mobilu je spravny.\nTeraz VAS PIN, 6 cislic (pri pisani ho nevidno). Napiste ho sem:", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
-           "own_none": "Este nemate vlastny PIN. Odhlaste sa a prihlaste znova, server si ho vypyta.",
+           "own_none": "Nemate PIN: este ste si ho nezvolili alebo ho spravca zrusil.\nOdhlaste sa a prihlaste znova, server si ho vypyta.",
+           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.",
+           "hello_again": "SPRAVCA RESETOVAL VASE PRIHLASENIE na server %s, ucet %s.\nStary kod z mobilu uz neplati, preto si ho teraz nastavite znova. Potom vas server odpoji a prihlasite sa este raz.",
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
-           "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni po kode z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\n",
+           "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni po kode z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\nWinSCP: novy PIN si vzdy zvolte najprv tu, az potom spustite WinSCP.\n",
            "own_was": "Vas doterajsi PIN: ", "own_new": "Novy PIN (pri pisani ho nevidno): ", "own_again": "Este raz ten isty: ", "own_diff": "Nie su rovnake, skuste to znova.", "own_done": "HOTOVO, PIN plati.",
            "own_why": {"six": "Treba presne 6 cislic.", "easy": "Prilis jednoduchy (111111, 123456, 121212, 123123). Zvolte iny.", "used": "Tento PIN ste uz mali. Zvolte iny.", "near": "Prilis podobny poslednemu, zmente aspon dve cislice."},
            "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych pokusov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "patkrat zly PIN alebo kod", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
@@ -1946,9 +1948,11 @@ WORDS = {  # what the person reads in the window, without diacritics
                    "  1. the same command or PuTTY\n  2. %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The activation code was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
             "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "NEW 6 digits of the row %s, then the server asks for your PIN",
            "own_ask": "The code from the phone is right.\nNow YOUR PIN, 6 digits (not shown). Type it here:", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
-           "own_none": "You have no own PIN yet. Log out and log in again, the server asks for it.",
+           "own_none": "You have no PIN: you have not chosen it yet or the administrator cancelled it.\nLog out and log in again, the server asks for it.",
+           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.", "own_first": "First type the code from the phone, then you choose your own PIN.",
+           "hello_again": "THE ADMINISTRATOR HAS RESET YOUR LOGIN to the server %s, account %s.\nThe old code from the phone is not valid any more, so you set it up again now. Then the server disconnects you and you log in once more.",
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
-           "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login after the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\n",
+           "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login after the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\nWinSCP: always choose the new PIN here first, then start WinSCP.\n",
            "own_was": "Your PIN until now: ", "own_new": "New PIN (not shown): ", "own_again": "The same once more: ", "own_diff": "They are not the same, try again.", "own_done": "DONE, the PIN is valid.",
            "own_why": {"six": "Exactly 6 digits are needed.", "easy": "Too simple (111111, 123456, 121212, 123123). Choose another one.", "used": "You have had this PIN already. Choose another one.", "near": "Too similar to the last one, change two digits at least."},
            "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong tries: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five times a wrong PIN or code", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
@@ -2201,7 +2205,7 @@ def to_window(user):
 
     def change(st):
         old = st["users"].get(user, {})
-        st["users"][user] = {"shell": old.get("shell") or shell, "ready": 0, "pin": None, "tries": 0, "blocked": 0}
+        st["users"][user] = {"shell": old.get("shell") or shell, "ready": 0, "pin": None, "tries": 0, "blocked": 0, **({"again": True} if old.get("ready") or old.get("again") else {})}
         if old.get("own"):  # the own PIN is of the person, not of the phone; "Reset PIN" and "Reset konta" end it in NetBox
             st["users"][user].update(own=old["own"], recent=old.get("recent", []))
     login_state(change)
@@ -2384,6 +2388,8 @@ def login_check(what):
                 return 0
             if login_coded(name, u):
                 return 0
+            if not u.get("own"):  # why it asks again (owner, 0.9.41): who has not read the mail must learn it here
+                print(words["own_reset" if u.get("own_at") else "own_first"])
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
@@ -2417,6 +2423,8 @@ def login_check(what):
     st = login_state(change if what != "good" or u.get("tries") else None)
     if what == "good" and st["users"][name].get("blocked", 0) > now:  # blocked meanwhile by other connections opened at once
         return 1
+    if what == "good" and st.get("own_pin") and not os.environ.get("PAM_SERVICE", "").startswith("sudo") and (not u.get("own") or own_old(u["own"])):
+        login_state(lambda st: st["users"][name].update(late=int(now)))  # the window for a new PIN comes in a moment, WinSCP never shows it
     if what != "good" and st["users"][name].get("blocked", 0) > now:
         try:
             time_hold(name, True)
@@ -2559,6 +2567,7 @@ def own_window():
     u, w = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"])
     if not st.get("own_pin") or not u or not u.get("ready") or u.get("held") or name not in members(LOGIN_GROUP) or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return 0
+    login_state(lambda data: data["users"][name].pop("late", None))
     if not u.get("own") or own_old(u["own"]):
         u = own_sync().get(name) or u
     if u.get("own") and not own_old(u["own"]):
@@ -2825,8 +2834,9 @@ def login_window():
         return time_wait(w)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(w["tty"])
+        login_state(lambda data: data["users"][name].update(late=int(time.time()) - 61))  # WinSCP does not show this text, so NetBox writes a mail
         return 1
-    print("\n" + w["hello"] % (cover, name) + "\n")
+    print("\n" + w["hello_again" if u.get("again") else "hello"] % (cover, name) + "\n")
     if u.get("ready"):  # the last time it was cut off in the very last step
         return login_finish(name, w)
 
@@ -3680,6 +3690,20 @@ class Agent:
                 {n: {"hash": u["own"]["hash"], "at": u["own"]["at"]} for n, u in users_.items() if u.get("own") and not u["own"].get("sent")})
 
     @staticmethod
+    def own_late():
+        """{account: time} who logged in with an old PIN or none and no window came in a minute: WinSCP. NetBox writes a mail, once a day."""
+        return {n: u["late"] for n, u in login_state()["users"].items() if u.get("late") and u["late"] < time.time() - 60}
+
+    @staticmethod
+    def own_told(late):
+        def change(data):
+            for n, at in late.items():
+                if data["users"].get(n, {}).get("late") == at:
+                    del data["users"][n]["late"]
+        if late:
+            login_state(change)
+
+    @staticmethod
     def own_take(have, answer):
         pins, since, every, ended = answer.get("pins"), answer.get("since"), answer.get("every"), []
         if not isinstance(pins, dict) or type(since) is not int or type(every) is not int:  # NetBox has it switched off
@@ -4066,11 +4090,12 @@ class Agent:
             stamp = {}
         GUARD.look()
         said = GUARD.report
-        have, new = self.own_have()
-        ans = self.post("checkin/", {"stamp": stamp, "pins": {"have": have, "new": new}, "version": VERSION, "sha256": GUARD.sha, **({"guard": said} if said else {}), "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+        (have, new), late = self.own_have(), self.own_late()
+        ans = self.post("checkin/", {"stamp": stamp, "pins": {"have": have, "new": new, "late": list(late)}, "version": VERSION, "sha256": GUARD.sha, **({"guard": said} if said else {}), "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
                                       "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
                                       "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])}, 10 if self.starting() else 60)
         self.reached = True
+        self.own_told(late)
         if isinstance(ans.get("pins"), dict):
             self.own_take(have, ans["pins"])
         if said and ans.get("guard") is True:
