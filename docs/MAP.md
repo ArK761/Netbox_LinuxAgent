@@ -264,7 +264,9 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - hash zo shadow server nikdy neopustí, posiela sa iba stav. Správca nález vyrieši alebo dá Ignorovať; ignorovaný sa už neukáže, kým sa na účte nezmení niečo ďalšie
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
   - majiteľ chce: `-lu` nič nevie a nič nevidí; „administrator“ sa tvári ako root, ale smie iba to, čo sa mu nastaví v NetBoxe, nesmie upravovať skripty; dá sa určiť, kto naň smie
-  - návrh: „administrator“ nie je spoločný účet, ale **profil** v NetBoxe, teda zoznam povolených vecí. Človek sa prihlási svojím účtom a namiesto shellu dostane ponuku; žiadny príkaz, WinSCP ani tunel, v audite je vždy jeho meno
+  - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)
+  - návrh: človek sa prihlási svojím účtom a namiesto shellu dostane ponuku: konzoly účtov, ktoré mu správca povolil, a povolené akcie (reštart služby, log). Koniec konzoly ho vráti do ponuky. Bez povolenej konzoly žiadny príkaz; WinSCP ani tunel. V audite meno človeka, účet, od kedy do kedy
+  - konzola nikdy do roota, do účtu so sudo ani do účtu iného človeka. Zamrazený prevádzkový účet sa vstupom nemení. Pozor na skript, ktorý ten účet smie meniť a spúšťa ho root (cron, služba): to je cesta k rootovi, agent ju má nájsť a ukázať pred povolením
   - iba zoznam povoleného, nikdy „všetko okrem“: cez editor, shell alebo parameter príkazu sa z toho vždy dá dostať k plnému rootovi. Akcie sú pevné v agentovi, z NetBoxu ide iba ktorá a pre ktorú službu (výber z toho, čo server nahlásil), nikdy text príkazu
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
