@@ -262,8 +262,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 - **ÚLOHA: kontrola systémových účtov** (majiteľ, po 0.9.50; dohodnuté, v kóde ešte nie je)
   - systémové účty (`system` z `access.everybody`) v NetBoxe vôbec nevidno. Agent ich prezrie a vypíše iba to, čo nesedí: má heslo alebo prázdne heslo, dá sa ním prihlásiť, má SSH kľúč, má práva správcu, iné číslo účtu ako v distribúcii
   - hash zo shadow server nikdy neopustí, posiela sa iba stav. Správca nález vyrieši alebo dá Ignorovať; ignorovaný sa už neukáže, kým sa na účte nezmení niečo ďalšie
-- **NÁVRH, ešte sa o ňom hovorí: skokový účet** (po 0.9.50)
-  - `-lu` nedostane shell, iba ponuku, kam smie; žiadny príkaz, WinSCP ani tunel. V NetBoxe sa určí, kto smie do ktorého spoločného účtu. Do spoločného účtu sa nedá prihlásiť priamo, iba cez vlastný účet a PIN, v audite je vždy meno človeka
+- **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
+  - majiteľ chce: `-lu` nič nevie a nič nevidí; „administrator“ sa tvári ako root, ale smie iba to, čo sa mu nastaví v NetBoxe, nesmie upravovať skripty; dá sa určiť, kto naň smie
+  - návrh: „administrator“ nie je spoločný účet, ale **profil** v NetBoxe, teda zoznam povolených vecí. Človek sa prihlási svojím účtom a namiesto shellu dostane ponuku; žiadny príkaz, WinSCP ani tunel, v audite je vždy jeho meno
+  - iba zoznam povoleného, nikdy „všetko okrem“: cez editor, shell alebo parameter príkazu sa z toho vždy dá dostať k plnému rootovi. Akcie sú pevné v agentovi, z NetBoxu ide iba ktorá a pre ktorú službu (výber z toho, čo server nahlásil), nikdy text príkazu
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
