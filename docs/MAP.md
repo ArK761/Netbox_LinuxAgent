@@ -158,6 +158,8 @@ Každé tlačidlo, prepínač aj šípka pri prejdení myšou ukáže okienko s 
 
 Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Nikdy v nich nie je meno servera, iba krycie. Nová akcia s účtom = doplniť sem aj do kódu.
 
+**Postup pre WinSCP je v každom maile, kde ide o kľúč** (majiteľ, 0.9.44): nový prístup 2/2, Reset konta 3/3, Nový kľúč, návod na PPK. Jeden text `persons.winscp_steps`, značka `{winscp}`: adresa servera a meno účtu, **heslo nechať prázdne**, kde vybrať `.ppk` (slovenské aj anglické názvy), zrušiť „Odpovedať heslom na prvú výzvu“ (uložené heslo by sa poslalo namiesto kódu a rátalo sa ako zlý pokus), potom kód z mobilu a PIN. Kto má v Nastaveniach vlastný text mailu bez `{winscp}`, tomu sa postup pridá na koniec.
+
 | Akcia | Mail | Kód |
 |---|---|---|
 | nový účet | (1/2) polovica aktivačného kódu, (2/2) kľúč a postup | `send_pin` „new“, `send_key` |

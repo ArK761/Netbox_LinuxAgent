@@ -102,6 +102,20 @@ Administrator: {kontakt}
 """)
 
 
+def winscp_steps(login):
+    """In every mail that is about a key (owner, 0.9.44). With a saved password WinSCP would send it instead of the code from the phone."""
+    return t(f"""1. V hlavnom okne vyplňte adresu servera a meno účtu {login}. Heslo nechajte PRÁZDNE.
+2. Pokročilé > SSH > Overovanie (Advanced > SSH > Authentication): pri "Súbor s privátnym kľúčom" (Private key file) vyberte súbor {login}.ppk.
+3. Na tom istom mieste zrušte zaškrtnutie "Odpovedať heslom na prvú výzvu" (Respond with password to the first prompt).
+4. OK, Uložiť, Prihlásiť. Najprv napíšte 6 číslic z mobilu, potom váš PIN.
+Prvé prihlásenie a každý deň nový PIN robte vždy najprv cez PuTTY alebo ssh, až potom spustite WinSCP.""",
+             f"""1. In the main window fill in the address of the server and the account {login}. Leave the password EMPTY.
+2. Advanced > SSH > Authentication: at "Private key file" choose the file {login}.ppk.
+3. At the same place untick "Respond with password to the first prompt".
+4. OK, Save, Login. First type the 6 digits from the phone, then your PIN.
+The first login and the new PIN of every day: always with PuTTY or ssh first, only then start WinSCP.""")
+
+
 def key_text():
     return t("""Dobrý deň, {meno},
 
@@ -109,9 +123,12 @@ v prílohe je váš kľúč na prihlásenie: {subor}. Je to ten istý kľúč v 
 
 Najprv počkajte na telefonát správcu, povie vám druhú polovicu aktivačného kódu. Prvú ste dostali iným mailom.
 
-WINDOWS (PuTTY 0.75 alebo novšia, WinSCP)
+WINDOWS: PuTTY 0.75 alebo novšia
 1. Uložte si súbor .ppk do svojho počítača.
-2. PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
+2. Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
+
+WINDOWS: WinSCP
+{winscp}
 
 LINUX A MAC
 1. Súbor bez .ppk uložte do priečinka ~/.ssh, meno mu nemeňte.
@@ -141,9 +158,12 @@ your login key is attached: {subor}. It is the same key in two forms, .ppk for P
 
 First wait for the call of the administrator, who tells you the second half of the activation code. You got the first one by another mail.
 
-WINDOWS (PuTTY 0.75 or newer, WinSCP)
+WINDOWS: PuTTY 0.75 or newer
 1. Save the .ppk file to your computer.
-2. PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
+2. Connection > SSH > Auth > Credentials, choose the file at "Private key file".
+
+WINDOWS: WinSCP
+{winscp}
 
 LINUX AND MAC
 1. Save the file without .ppk into the folder ~/.ssh, do not rename it.
@@ -303,8 +323,8 @@ def setup_commands(login):
 @sensitive_variables("pin", "values")
 def fill(text, person, pin="", file=""):
     values = {"meno": person.name, "pin": pin, "subor": file, "kontakt": Settings.load().admin_contact or "—",
-              "login": person.login, "prikaz": setup_commands(person.login)}
-    return re.sub(r"\{(meno|pin|subor|kontakt|login|prikaz)\}", lambda m: values[m[1]], text)
+              "login": person.login, "prikaz": setup_commands(person.login), "winscp": winscp_steps(person.login)}
+    return re.sub(r"\{(meno|pin|subor|kontakt|login|prikaz|winscp)\}", lambda m: values[m[1]], text)
 
 
 def shared_mailbox(email):
@@ -385,6 +405,8 @@ def send_key(person, reset=False):
     text = Settings.load().key_text or key_text()
     if "{prikaz}" not in text:  # an own text from before 0.9.15
         text = text.rstrip() + t("\n\nLinux a Mac, spustite raz:\n\n{prikaz}\n\nPotom stačí: ssh -l {login} IP\n", "\n\nLinux and Mac, run once:\n\n{prikaz}\n\nThen this is enough: ssh -l {login} IP\n")
+    if "{winscp}" not in text:  # and from before 0.9.44
+        text = text.rstrip() + "\n\nWinSCP:\n{winscp}\n"
     mailer.send(person.email, t(f"Reset konta, účet {person.login} (3/3): nový kľúč", f"Reset of the account {person.login} (3/3): the new key") if reset else
                 t(f"Nový prístup na server, účet {person.login} (2/2): váš kľúč a postup", f"New access to a server, account {person.login} (2/2): your key and the steps"), fill(text, person, file=", ".join(name for name, _ in files)), files, person=person)
     person.key_sent = timezone.now()
@@ -412,8 +434,10 @@ váš kľúč máte v súbore pre Linux a potrebujete ho aj pre PuTTY a WinSCP. 
 
 2. V domovskom priečinku vznikne súbor {login}.ppk. Preneste ho do Windows na USB kľúči, nikdy nie mailom.
 3. PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
-4. WinSCP: Edit > Advanced > SSH > Authentication, súbor vyberte pri "Private key file".
-5. Súbor z USB kľúča zmažte.
+4. Súbor z USB kľúča zmažte.
+
+WINSCP
+{{winscp}}
 
 Píše, že súbor {file} neexistuje? Možno ho máte v inom priečinku. Ak ho nemáte nikde, zavolajte správcovi, pošle vám nový kľúč.
 
@@ -433,8 +457,10 @@ you have your key in the file for Linux and need it for PuTTY and WinSCP too. It
 
 2. The file {login}.ppk appears in your home folder. Carry it to Windows on a USB stick, never by mail.
 3. PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
-4. WinSCP: Edit > Advanced > SSH > Authentication, choose the file at "Private key file".
-5. Delete the file from the USB stick.
+4. Delete the file from the USB stick.
+
+WINSCP
+{{winscp}}
 
 It says that the file {file} does not exist? Maybe it is in another folder. If you do not have it anywhere, call the administrator, who sends you a new key.
 
@@ -472,13 +498,15 @@ Kód z mobilu aj váš PIN OSTÁVAJÚ, s mobilom nič nerobte.
 
 2. WINDOWS: uložte si súbor .ppk do svojho počítača.
 PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
-WinSCP: Edit > Advanced > SSH > Authentication, súbor vyberte pri "Private key file".
 
 3. LINUX A MAC: súbor bez .ppk uložte do priečinka ~/.ssh, meno mu nemeňte, a spustite:
 
 {{prikaz}}
 
-4. Prihláste sa najprv cez PuTTY alebo príkazom ssh -l {login} IP. Server si vypýta kód z mobilu a potom PIN. Až potom spustite WinSCP.
+4. Prihláste sa cez PuTTY alebo príkazom ssh -l {login} IP. Server si vypýta kód z mobilu a potom PIN.
+
+5. AŽ POTOM WINSCP
+{{winscp}}
 
 Oba súbory si odložte, je to ten istý kľúč v dvoch tvaroch. Potom tento mail zmažte aj z koša.
 Ak ste o nový kľúč nežiadali, ihneď volajte správcu: {{kontakt}}
@@ -491,13 +519,15 @@ The code from the phone and your PIN STAY, do nothing with the phone.
 
 2. WINDOWS: save the .ppk file to your computer.
 PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
-WinSCP: Edit > Advanced > SSH > Authentication, choose the file at "Private key file".
 
 3. LINUX AND MAC: save the file without .ppk into the folder ~/.ssh, do not rename it, and run:
 
 {{prikaz}}
 
-4. Log in first with PuTTY or the command ssh -l {login} IP. The server asks for the code from the phone and then for the PIN. Only then start WinSCP.
+4. Log in with PuTTY or the command ssh -l {login} IP. The server asks for the code from the phone and then for the PIN.
+
+5. ONLY THEN WINSCP
+{{winscp}}
 
 Keep both files, it is the same key in two forms. Then delete this mail, also from the trash.
 If you did not ask for a new key, call the administrator at once: {{kontakt}}

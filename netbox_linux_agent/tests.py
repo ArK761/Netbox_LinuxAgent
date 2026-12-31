@@ -2601,6 +2601,24 @@ class Persons(Base):
         self.assertContains(there, "only web2")
         self.assertNotContains(there, "Guide for you")
 
+    def test_winscp_in_every_mail_about_a_key(self):
+        """New account, reset, new key, guide, and an own text of the administrator too (owner, 0.9.44)."""
+        p = self.person()
+        persons.send_pin(p)
+        self.sent.clear()
+        persons.send_key(p)
+        persons.send_key(p, reset=True)
+        Settings.objects.filter(pk=1).update(key_text="Own text {subor}\n{prikaz}\n")
+        persons.send_key(p)
+        persons.send_guide(p)
+        persons.send_new_key(p, persons.replace_key(p), ["JAVOR"])
+        self.assertEqual(len(self.sent), 5)
+        for m in self.sent:
+            for word in ("Leave the password EMPTY", "Respond with password to the first prompt", f"choose the file {p.login}.ppk", "always with PuTTY or ssh first"):
+                self.assertEqual(m[2].count(word), 1, (m[1], word))
+            self.assertNotIn("{", m[2])
+        self.assertIn("Own text", self.sent[2][2])
+
     def test_cover_name(self):
         for word, why in (("WEB", "give away"), ("ja vor", "One word"), ("DĂB", "One word")):
             with self.assertRaisesMessage(ValueError, why):

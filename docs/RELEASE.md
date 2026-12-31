@@ -1,8 +1,5 @@
-# 0.9.43
+# 0.9.44
 
-- **Prejdi myšou na tlačidlo** a ukáže sa, čo sa po kliknutí stane. Platí pre každé tlačidlo, prepínač aj šípku v plugine
-- **Maily sú v audite:** každý odoslaný mail s predmetom a adresou, aj v malom audite servera. Text mailu, kódy ani kľúče tam nie sú. Keď mail neodíde, je tam aj dôvod
-- V malom audite servera je aj nový kľúč a Reset PIN ľudí, ktorí tam majú účet
-- **Odznak PIN pri účte** ukazuje pravdu hneď po zvolení PIN-u. Po Resete PIN píše „PIN zrušený, nový si zvolí pri prihlásení“
-- Stránky Audit a Úlohy sa načítajú oveľa rýchlejšie
+- **Postup pre WinSCP v každom maile s kľúčom:** adresa a meno účtu, heslo nechať prázdne, kde vybrať `.ppk`, čo odškrtnúť a čo sa potom server opýta. Názvy sú po slovensky aj po anglicky
+- Platí pre nový prístup, Reset konta, Nový kľúč aj návod na PPK, aj keď máš vlastný text mailu
 - Agenta netreba aktualizovať

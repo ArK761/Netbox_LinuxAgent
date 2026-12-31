@@ -552,7 +552,7 @@ class PersonTextsForm(forms.ModelForm):
         for name, text, hint in (
                 ("admin_contact", t("Kontakt na správcu", "Contact of the administrator"), t("Meno a telefón, bude v mailoch.", "Name and phone, written in the mails.")),
                 ("pin_text", t("Mail s prvou polovicou aktivačného kódu", "Mail with the first half of the activation code"), "{meno} {pin} {kontakt}"),
-                ("key_text", t("Mail s kľúčom", "Mail with the key"), "{meno} {subor} {login} {prikaz} {kontakt}"),
+                ("key_text", t("Mail s kľúčom", "Mail with the key"), "{meno} {subor} {login} {prikaz} {winscp} {kontakt}"),
                 ("keep_days", t("Po koľkých dňoch zmazať údaje ukončenej osoby", "Delete the data of an ended person after (days)"), t("Audit ostáva.", "The audit log stays."))):
             self.fields[name].label, self.fields[name].help_text = text, hint
         self.fields["admin_contact"].required = True
