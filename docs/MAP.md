@@ -167,7 +167,7 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 
 - **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 6 dohodnuté, 7 vysvetľuje sa
+  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 dohodnuté; opravovať sa začne po dohode o vlastnom PIN-e (nižšie)
 - **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
   - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
   - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
@@ -181,6 +181,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - NetBox pozná správny odtlačok a porovná ho pri každom kontakte
   - aktualizácia z NetBoxu ani nový inštalačný príkaz nesmú spustiť poplach
   - hranica: kto má plný root, vie agenta najprv zastaviť. Úplná ochrana je až Uzavretý root
+- **NÁVRH: vlastný PIN človeka** (majiteľ, ešte nie je dohodnuté). Tretia poistka popri kľúči a kóde z mobilu: niečo, čo nosí iba v hlave, pre prípad ukradnutého mobilu spolu s kľúčom
+  - človek si ho zvolí hneď po nastavení kódu; server má iba pomalý odtlačok, NetBox ho nikdy nevidí
+  - Reset PIN v NetBoxe, overenie človeka ako pri Reset 2FA. Pozor: v ukradnutom mobile je aj pošta, preto treba spoznať hlas alebo osobne
+  - otvorené: počet číslic, ako často sa pýta a mení
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
