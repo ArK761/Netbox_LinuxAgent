@@ -1844,6 +1844,7 @@ class Rights(unittest.TestCase):
     def test_a_change_by_hand_goes_away(self):
         self.set(**self.full)
         good = nla.read(nla.RIGHTS_SUDO)
+        os.chmod(nla.RIGHTS_SUDO, 0o600)  # the tests do not always run as root
         with open(nla.RIGHTS_SUDO, "a") as f:
             f.write("eva ALL=(ALL) NOPASSWD: ALL\n")
         nla.rights_write()
