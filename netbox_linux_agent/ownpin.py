@@ -1,5 +1,5 @@
 """The own PIN of a person (owner, 0.9.39): 6 digits only in the head, for the case of a stolen phone and key together. The person chooses it on a
-server, every day a new one; sudo -i asks for it and so does the login, together with the code from the phone. NetBox never sees the PIN: it
+server, every day a new one; sudo -i asks for it and so does the login, separately after the code from the phone. NetBox never sees the PIN: it
 carries the slow hash from the server where it was chosen to the other ones with an account of the same person. 6 digits can be guessed from
 the hash, so it is encrypted here (backups._secrets) and never in a job, in the audit or in a mail."""
 import re

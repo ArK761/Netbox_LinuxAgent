@@ -1,5 +1,6 @@
-# 0.9.47
+# 0.9.48
 
-- **Každé odmietnutie WinSCP bez dnešného PIN-u je v audite servera:** červený riadok „Nepustený: najprv treba PuTTY (PIN alebo 2FA)“
-- **Mail „NIE cez WinSCP“ už nechodí iba raz za deň**, ale najviac raz za 15 minút, po Resete PIN hneď
+- **Opravené texty:** pri novom prístupe písalo, že do roota sa ide kódom z mobilu, správne je vlastným PIN-om
+- **Reset konta** pred potvrdením povie aj to, že prestane platiť PIN
+- Mapa projektu a návod porovnané s kódom a opravené
 - Agenta netreba aktualizovať, ak má 0.9.46

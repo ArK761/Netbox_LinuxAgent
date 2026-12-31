@@ -19,6 +19,15 @@
 | Výber z NetBoxu | `persons/add/…` | PersonChooseView, PersonAddView | person_choose, form | companies, persons |
 | Komu patrí kľúč / účet | `persons/owner/` | OwnerView | owner, key_owner | |
 | Firmy, dôležité účty | `companies/`, `important/` | CompaniesView, CompanyView, ImportantView | | companies, events |
+| Pridať server, potvrdiť, zmazať | `servers/add/`, `servers/<pk>/approve/`, `…/delete/` | InstallView, ServerApproveView, ServerDeleteView | install | models, services |
+| Tlačidlá na stránke servera (iba POST) | `…/run/`, `…/restored/`, `…/alarm/`, `…/kernel/`, `…/still-no-update/` | RunView, RestoredView, AlarmView, KernelView, ServerNoUpdateView | server_overview, server_base | restored, guard |
+| Účty bez správy (iba na čítanie) | `servers/<pk>/users/`, zapnutie `…/accounts/` | ServerView, AccountsHereView | server_users, accounts_here | accounts |
+| Kto zodpovedá, Chrániť pred vypnutím | `servers/<pk>/caretakers/`, `…/critical/` | CaretakersView, CriticalView | form, critical | companies, accounts |
+| Kalendár účtu | `servers/<pk>/calendar/<id>/` | CalendarView | calendar | times |
+| **Správa účtov** (na ktorých serveroch) | `account-servers/` | AccountSwitchView | account_switch | accounts |
+| Hľadať balíčky | `packages/` | PackagesView | packages | |
+| Texty mailov a Kontakt na správcu | `persons/mails/` | PersonTextsView | form | persons |
+| Skontrolovať novú verziu agenta | `agent/fetch/` (iba POST) | AgentFetchView | servers | agent_file |
 | Testovacie servery, výbava, zdroje | `testing/`, `base/`, `sources/` | TestingView, BaseEquipmentView, SourcesView | | services, pgp |
 | **Malý audit** jedného servera | `servers/<pk>/audit/` | ServerView | server_audit, _events | audit |
 | Úlohy, audit, mail, nastavenia | `jobs/`, `audit/`, `mail/`, `settings/` | JobsView, AuditView, MailView, SettingsView | | jobs, audit, mailer |
@@ -173,7 +182,7 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
 | Nový aktivačný kód (nestihol to) | jeden mail s aktivačným kódom, kľúč ostáva | `send_pin` „again“ |
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
-| päť zlých pokusov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
+| päť zlých pokusov * | „Prihlásenie na účet … je zablokované“, človeku aj správcom | `logins.tell` |
 | odblokovanie, zablokovanie a povolenie účtu alebo kľúča, dať a zobrať root, zmazanie účtu * | jedna veta | `logins.told_owner` |
 | Kalendár: pravidlo, dni, predĺženie, vypnutie * | jedna veta a čo platí; obnova po 30 dňoch nič neposiela | `logins.told_owner`, `params.mail` |
 
@@ -188,7 +197,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 | Kedy | Čo sa pýta |
 |---|---|
 | prihlásenie | najprv kód z mobilu, **potom zvlášť PIN**, nikdy nie naraz (majiteľ, 0.9.40). Zlý PIN: v tom istom spojení sa pýta už iba PIN. Kým si server miesto pamätá (12 h, najviac do nového PIN-u), nič |
-| `sudo -i` | iba PIN; pamätá sa 4 h |
+| `sudo -i` | iba PIN; pamätá sa 4 h, aj cez dennú zmenu PIN-u. Hneď sa zabudne po Reset PIN, Reset 2FA, Reset konta a pri novom kľúči (`forget_sudo`) |
 | prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN. **Iba cez PuTTY alebo ssh**, WinSCP dovtedy nepustí (0.9.45) |
 | prvé prihlásenie vôbec | po QR kóde alebo po kóde z mobilu si ho zvolí |
 
@@ -201,7 +210,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - **Reset PIN**: PIN správcu, mail človeku, servery do minúty zahodia PIN aj pamäť prihlásenia, takže sa server najprv opýta na kód z mobilu a potom si človek zvolí nový PIN. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
-- Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
+- Okno na serveri ukazuje naraz iba jednu vec: zatvorený kalendár → zablokovaný účet → nastavenie kódu alebo zmena PIN-u.
 - **Bez dnešného PIN-u sa nedostane dnu nič okrem okna na jeho zvolenie** (majiteľ, 0.9.45). Platí po Reset PIN, keď PIN nikdy nebol, aj keď je zo včera. Do 0.9.44 tu mapa protirečila sama sebe: prihlásenie malo chcieť PIN, ale WinSCP bez neho púšťal na kľúč a kód z mobilu.
   - Kto nemá dnešný PIN, je v skupine `nb-ssh-pin` (`own_gate`, po každom kontakte s NetBoxom a každých 15 s). sshd mu spustí iba `own_door`: v termináli okno na nový PIN a hneď potom shell, bez terminálu (WinSCP, scp, príkaz) koniec. Tunely nejdú, kým sa neprihlási znova.
   - Zapamätané miesto platí iba s PIN-om, s ktorým vzniklo (`login_known`), cez polnoc teda neprejde. Miesto, kde si človek nový PIN zvolil, sa zapamätá hneď, WinSCP odtiaľ ide bez otázok.
@@ -229,7 +238,7 @@ Server → Prístup → **Kalendár** pri účte s kódom (tlačidlo v riadku �
 - NetBox vypočíta úseky na 366 dní a pošle ich (`login_time`); server ich stráži sám, aj keď NetBox nejde. `times.renew` každú hodinu: nové po 30 dňoch, alebo keď má server iný kalendár (`code.cal` ≠ `sent`); bez mailu, po chybe raz za deň.
 - Agent (`time_tick` každých 15 s): zatvorené = kľúč otvorí iba okno s dôvodom a najbližším časom (`time_text`), stav `held`. `login_check` sa pozerá na hodiny aj sám, keby agent meškal. Kto je dnu, dostane na konci správu a **30 minút** (`TIME_GRACE`), v nich ide aj `sudo`, potom `disconnect`. Služby a cron idú ďalej.
 - Po prihlásení mu server napíše, že účet je viazaný na kalendár a dokedy má otvorené.
-- Reset 2FA, Reset konta a Zobrať root kalendár nemenia, zmazanie účtu ho zmaže.
+- Reset 2FA, Reset konta a vypnutie prepínača Root kalendár nemenia, zmazanie účtu ho zmaže.
 - Účet s rootom (`-la`) má mimo času zatvorené tiež: vtedy ostáva Predĺžiť v NetBoxe alebo konzola a obálka.
 
 ## Zmazanie účtu
