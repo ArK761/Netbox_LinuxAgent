@@ -10,4 +10,4 @@
 - **Kto na serveri nemá účet**, dostane pri SSH hlášku STOP - ACCESS DENIED a na heslo sa ho server nepýta. Pokus je v audite. Zatiaľ iba testovacie servery
 - **Kľúč, ktorý nikomu nepatrí**, sa nedá poslať na server, najprv ho treba priradiť osobe
 - Bezpečnosť: najviac 5 čakajúcich serverov z jednej adresy, token servera nie je v databáze čitateľný, limit pokusov platí aj pri viacerých oknách naraz
-- Vydaná verzia sa už nikdy neprepíše, každá oprava má nové číslo
+- Vydaná verzia sa už nikdy neprepíše, aj najmenšia oprava dostane nové číslo
