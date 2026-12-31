@@ -2383,7 +2383,7 @@ class Persons(Base):
         ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})  # the change of every day sends nothing
         self.assertEqual(len(self.sent), 1)
         p.refresh_from_db()
-        # WinSCP: one mail a day, only when the PIN is not of today
+        # WinSCP: one mail in a quarter of an hour, only when the PIN is not of today
         late = lambda: self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login, "root"]})  # noqa: E731
         late()
         self.assertEqual(len(self.sent), 1)
@@ -2421,6 +2421,12 @@ class Persons(Base):
         for _ in range(2):  # WinSCP after the reset: a new reason, once
             self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login]})
         self.assertEqual((len(self.sent), "you have no PIN" in self.sent[-1][2]), (n + 1, True))
+        rows = AuditEvent.objects.filter(code="own_pin_late", server=self.srv, person=p, ok=False)
+        self.assertEqual([x.detail for x in rows[:2]], [p.login + ", the mail went a moment ago", p.login])  # every try is there (owner, 0.9.47)
+        self.assertContains(self.client.get(self.url("server_tab", self.srv.pk, "audit")), "Not let in: PuTTY first")
+        AuditEvent.objects.filter(code__in=("own_pin_late", "own_pin_reset")).update(created=timezone.now() - timedelta(minutes=16))
+        self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login]})
+        self.assertEqual(len(self.sent), n + 2)  # a quarter of an hour later the mail comes again
         # not on a server that is no test one, not for who has left
         ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})
         Server.objects.filter(pk=other.pk).update(testing=False)

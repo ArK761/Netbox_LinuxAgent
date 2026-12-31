@@ -1,5 +1,5 @@
-# 0.9.46
+# 0.9.47
 
-- **Mail „NIE cez WinSCP: najprv si zvoľte nový PIN“ príde vždy**, aj keď človek vo WinSCP zadá zlý alebo už použitý kód z mobilu. Doteraz prišiel iba po správnom kóde
-- Po Resete PIN server píše, že zlý bol kód z mobilu, nie „PIN alebo kód“
-- **Agenta treba aktualizovať**
+- **Každé odmietnutie WinSCP bez dnešného PIN-u je v audite servera:** červený riadok „Nepustený: najprv treba PuTTY (PIN alebo 2FA)“
+- **Mail „NIE cez WinSCP“ už nechodí iba raz za deň**, ale najviac raz za 15 minút, po Resete PIN hneď
+- Agenta netreba aktualizovať, ak má 0.9.46

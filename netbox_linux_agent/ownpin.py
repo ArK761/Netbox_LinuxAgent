@@ -5,6 +5,7 @@ the hash, so it is encrypted here (backups._secrets) and never in a job, in the 
 import re
 import threading
 import time
+from datetime import timedelta
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -15,6 +16,7 @@ from .models import AccountOwner, AuditEvent, Person, Settings
 
 HASH = re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}")
 MOST = 500
+MAIL_AGAIN = 15  # minutes between two mails "NOT with WinSCP" to one account
 
 
 def on(server):
@@ -52,12 +54,14 @@ def exchange(server, data):
     for a in AccountOwner.objects.filter(server=server, username__in=names & late, service=False, person__ended=None).select_related("person"):
         phone = next(u["code"] for u in server.users if u["name"] == a.username)["state"] in ("setup", "open")  # the QR code was not shown yet
         if phone or a.person.own_pin_at < midnight.timestamp() or not a.person.own_pin:  # else chosen elsewhere meanwhile
-            what, since = a.person.login + (" 2FA" if phone else ""), midnight
-            reset = AuditEvent.objects.filter(code="own_pin_reset", detail=a.person.login, created__gte=midnight).first()
+            what, since = a.person.login + (" 2FA" if phone else ""), timezone.now() - timedelta(minutes=MAIL_AGAIN)
+            reset = AuditEvent.objects.filter(code="own_pin_reset", detail=a.person.login, created__gte=since).first()
             if reset and not phone:  # a new reason, so once more
                 since = reset.created
-            if not AuditEvent.objects.filter(code="own_pin_late", detail=what, created__gte=since).exists():  # once a day
-                audit.log("own_pin_late", server, detail=what)
+            # every try is in the audit; the mail not with every one, WinSCP tries it again by itself every 30 s (owner, 0.9.47)
+            told_now = AuditEvent.objects.filter(code="own_pin_late", detail=what, created__gte=since).exists()
+            audit.log("own_pin_late", server, detail=what + (t(", mail už odišiel pred chvíľou", ", the mail went a moment ago") if told_now else ""), ok=False, person=a.person)
+            if not told_now:
                 _later(no_window, a.person, server, phone)
     return {"pins": pins, "since": int(midnight.timestamp()), "every": Settings.load().interval}
 
@@ -128,10 +132,10 @@ def no_window(person, server, phone=False):
         mailer.send(person.email, subject, t(
             f"Dobrý deň, {person.name},\n\nváš účet {login} sa pokúsil prihlásiť na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
             f"ČO TREBA SPRAVIŤ\n1. Prihláste sa na ten istý server cez PuTTY alebo príkazom ssh -l {login} IP.\n2. {do_sk}\n3. Až potom spustite WinSCP. Kód z mobilu aj PIN v ňom fungujú.\n\n"
-            f"Tento mail príde najviac raz za deň.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
+            f"Tento mail príde najviac raz za {MAIL_AGAIN} minút.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nyour account {login} tried to log in to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
             f"WHAT TO DO\n1. Log in to the same server with PuTTY or the command ssh -l {login} IP.\n2. {do_en}\n3. Only then start WinSCP. The code from the phone and the PIN work in it.\n\n"
-            f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"), server=server, person=person)
+            f"This mail comes once in {MAIL_AGAIN} minutes at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
         audit.log("code_mail_failed", server, detail=f"{login}: {e}", ok=False)
 
