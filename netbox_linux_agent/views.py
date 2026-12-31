@@ -27,7 +27,7 @@ from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
 from .i18n import clock, date, stamp, t
-from .models import AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
+from .models import PIN_MANY, AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
 from .version import __version__
 from .templatetags.linux_agent import action as action_name
 
@@ -988,7 +988,7 @@ class RootPasswordShowView(PluginView):
 @method_decorator([never_cache, sensitive_post_parameters()], name="dispatch")
 class AccessView(AccountBase):
     """The tab of one server (access.py)."""
-    ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "login_unblock", "hours")
+    ACTIONS = ("create", "root_on", "root_off", "login_on", "login_reset", "login_unblock", "hours", "own_many")
 
     def dispatch(self, request, *args, **kwargs):
         if self.has_permission() and accounts.can_manage(request.user) and not accounts.switched_on():
@@ -999,7 +999,8 @@ class AccessView(AccountBase):
         srv = get_object_or_404(Server, pk=pk, status="approved")
         q, group, who = (request.GET.get(x, "").strip() for x in ("q", "group", "person"))
         person = Person.objects.filter(pk=who if who.isdecimal() else 0).first()
-        ctx = {"server": srv, "tab": "access", "job": srv.active_job, "admin": True, "accounts_on": True, **access.everybody(srv), "plan": plan, "was": {x: request.GET.get(x, "") for x in ("by", "login", "level")}, "person": person, "why": access.why_new(srv, person) if person else "", "base": access.base_of(person) if person else "",
+        ctx = {"server": srv, "tab": "access", "job": srv.active_job, "admin": True, "accounts_on": True, **access.everybody(srv), "pin_many": Settings.load().pin_history, "pin_choices": range(PIN_MANY[0], PIN_MANY[1] + 1),
+               "pin_old": version_of(srv.agent_version) < (0, 9, 50), "plan": plan, "was": {x: request.GET.get(x, "") for x in ("by", "login", "level")}, "person": person, "why": access.why_new(srv, person) if person else "", "base": access.base_of(person) if person else "",
                "choices": access.choices(srv, person) if person else [], "mail_login": persons.mail_login(person) if person else "",
                "add": not person and not plan and "add" in request.GET, "q": q, "group": group, "form": form or HoursForm(instance=srv), "here": request.path,
                "making": Job.objects.filter(server=srv, status__in=Job.ACTIVE, action="user_add").exists(), "backups": srv.backups.exclude(path="").select_related("person")}
@@ -1053,10 +1054,26 @@ class AccessView(AccountBase):
                 messages.success(request, t(f"Vytvára sa účet {p.login}. Keď pri ňom bude „čaká na telefonát“, zavolaj mu.", f"Making the account {p.login}. When it says “waits for the call”, call the person."))
         else:
             a = get_object_or_404(AccountOwner.objects.select_related("person"), pk=number("account"), server=srv, service=False)
+            if do == "own_many":
+                self.many(request, a.person, request.POST.get("many", ""))
+                return redirect(at_account(pk, a.username))
             why = self.change(request, srv, a, do)
         if why:
             messages.error(request, why)
         return back
+
+    @staticmethod
+    def many(request, p, value):
+        """How many last PINs must not come again, for this account on all its servers; "" = by Settings (owner, 0.9.50)."""
+        low, high, _usual = PIN_MANY
+        if p.ended or value and not (value.isdecimal() and low <= int(value) <= high):
+            messages.error(request, t(f"Vyber číslo {low} až {high}.", f"Choose a number from {low} to {high}."))
+            return
+        new = int(value) if value else None
+        if new != p.pin_history:
+            Person.objects.filter(pk=p.pk).update(pin_history=new)
+            audit.log("own_pin_many", None, request, f"{p.login}: {new or t('podľa Nastavení', 'by Settings')}", person=p)
+        messages.success(request, t("Uložené. Platí na všetkých serveroch, kde je tento účet, do minúty.", "Saved. It works on all servers with this account within a minute."))
 
     @staticmethod
     def login(request, server, p, kind):

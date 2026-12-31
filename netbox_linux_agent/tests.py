@@ -2405,6 +2405,22 @@ class Persons(Base):
         for url in (self.url("access", self.srv.pk), p.get_absolute_url()):
             self.assertContains(self.client.get(url), "PIN cancelled, a new one is chosen at the login")
         Person.objects.filter(pk=p.pk).update(own_pin=p.own_pin)
+        # how many last PINs must not come again: in Settings for all, another number for one account on all its servers (owner, 0.9.50)
+        many = lambda k=None: ask({p.login: p.own_pin_at}, key=k)["many"]  # noqa: E731
+        self.assertEqual(many(), {p.login: 6})
+        account = p.accounts.get(server=self.srv)
+        choose = lambda x: self.client.post(self.url("access", self.srv.pk), {"do": "own_many", "account": account.pk, "many": x})  # noqa: E731
+        self.assertRedirects(choose("10"), self.url("access", self.srv.pk) + f"#acc-{account.username}", fetch_redirect_response=False)
+        self.assertEqual((many(), many(other_key)), ({p.login: 10}, {p.login: 10}))
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), '<option value="10" selected>')
+        for bad in ("2", "13", "x", "-5"):
+            choose(bad)
+            self.assertEqual(many(), {p.login: 10})
+        self.assertTrue(AuditEvent.objects.filter(code="own_pin_many", person=p, detail=f"{p.login}: 10").exists())
+        Settings.objects.update_or_create(pk=1, defaults={"pin_history": 4})
+        self.assertEqual(many(), {p.login: 10})
+        choose("")
+        self.assertEqual((many(), many(other_key)), ({p.login: 4}, {p.login: 4}))
         # Reset PIN: only with the PIN of the administrator, the key stays, the servers forget it
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="own_reset"')
         with mock.patch("netbox_linux_agent.accounts.confirm", return_value="wrong"):

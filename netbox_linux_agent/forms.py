@@ -13,7 +13,7 @@ from . import access, logins, pgp, times
 from .accounts import can_manage, pin_installed
 from .companies import group_paths
 from .i18n import t
-from .models import AccessTime, Person, Server, Settings, Source, notice_text
+from .models import PIN_MANY, AccessTime, Person, Server, Settings, Source, notice_text
 from .persons import LOGIN_CHARS, base_login, bad_login, key_text, mail_login, pin_text, shared_mailbox
 
 
@@ -69,7 +69,7 @@ class ServerForm(forms.ModelForm):
 class SettingsForm(forms.ModelForm):
     class Meta:
         model = Settings
-        fields = ("language", "time_format", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
+        fields = ("language", "time_format", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "pin_history", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
         widgets = {x: forms.Textarea(attrs={"rows": 6, "class": "font-monospace"}) for x in ("notice_text", "notice_text_en")}
 
     def __init__(self, *args, user, **kwargs):
@@ -94,6 +94,11 @@ class SettingsForm(forms.ModelForm):
             field.help_text = t("Potrebuje zapnutú integráciu s UserPIN, PIN zadáš raz a platí, kým s NetBoxom pracuješ. Potom vyberieš servery, na ktorých platí.",
                                 "Needs the integration with UserPIN, the PIN is entered once and stays valid while you use NetBox. Then you choose the servers it applies to.") if pin_installed() \
                 else t("Potrebuje plugin NetBox_UserPIN.", "Needs the plugin NetBox_UserPIN.")
+        many = self.fields["pin_history"]
+        many.label = t("PIN človeka: nesmie sa zhodovať s posledných (3 – 12)", "The PIN of a person: not the same as the last (3 – 12)")
+        many.help_text = t("Toľko posledných PIN-ov si človek nesmie zvoliť znova. Pri účte (server → Prístup, rozbalený riadok) sa dá určiť iné číslo.",
+                           "So many last PINs cannot be chosen again. An account may have another number (server, Access, the unfolded row).")
+        many.required = False
         hours = self.fields["envelope_hours"]
         hours.label = t("Obálka: ako často pripomínať", "Envelope: how often to remind")
         hours.choices = [(1, t("každú hodinu", "every hour")), (6, t("každých 6 hodín", "every 6 hours")), (12, t("každých 12 hodín", "every 12 hours")),
@@ -121,6 +126,8 @@ class SettingsForm(forms.ModelForm):
     def clean(self):
         data = super().clean()
         data["time_format"] = data.get("time_format") or "eu"
+        if "pin_history" not in self.errors:
+            data["pin_history"] = data.get("pin_history") or PIN_MANY[2]
         if data.get("accounts_enabled") and not data.get("pin_integration"):
             self.add_error("accounts_enabled", t("Najprv zapni integráciu s NetBox UserPIN.", "Switch on the integration with NetBox UserPIN first."))
         return data

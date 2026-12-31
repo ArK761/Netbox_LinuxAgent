@@ -534,6 +534,22 @@ class OwnPin(unittest.TestCase):
         take({"eva": {"hash": "", "at": 400}}, have={"eva": 0})  # a server that has never known the PIN
         self.assertEqual(nla.own_cut.call_count, 2)
 
+    def test_many(self):
+        """How many last PINs must not come again comes from NetBox; the cancelled one counts too (owner, 0.9.50)."""
+        pins = ["739164", "208467", "915372", "460825", "381097", "527306", "694213", "150948"]
+        old = [self.own(x)["hash"] for x in pins]
+        near = "739165"
+        for own, recent in (({"hash": old[0]}, old[1:]), (None, old)):  # None = after Reset PIN
+            for many in (3, 6, 8):
+                self.assertEqual([nla.own_why(x, own, recent, many) for x in pins], ["used"] * many + [""] * (8 - many), many)
+            self.assertEqual(nla.own_why(near, own, recent, 3), "near")
+        self.assertEqual([nla.own_many({"many": x}) for x in (3, 12, 2, 13, "9", True, None)], [3, 12, 6, 6, 6, 6, 6])
+        nla.login_state(lambda st: st.update(own_pin=True, users={"eva": {"ready": 1}}))
+        take = lambda many: nla.Agent.own_take({"eva": 0}, {"pins": {}, "many": many, "since": 1000, "every": 60})  # noqa: E731
+        for many, now in (({"eva": 9, "nobody": 9}, 9), ({"eva": 2}, 9), ({"eva": "4"}, 9), (["eva"], 9), (None, 9), ({"eva": 4}, 4)):
+            take(many)
+            self.assertEqual(nla.login_state()["users"], {"eva": {"ready": 1, "many": now}})
+
     def test_cut(self):
         nla.login_state(lambda st: st.update(own_pin=True, users={"eva": {"ready": 1}}))
         with mock.patch.object(nla, "tell_sessions") as said, mock.patch.object(nla, "disconnect", return_value="") as out, mock.patch.object(nla, "log"), mock.patch.object(nla.time, "sleep"):
@@ -1504,7 +1520,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.49", "2f1f62a240b3b4d59cce293b386874ad8eee297ba6cd730e507d9fcbd731c0e4"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.50", "f93f38450dbb398d481ef66567e5deef61fabff42025d683b6a54864db7f26cb"))
 
 
 class RequirementsFile(unittest.TestCase):

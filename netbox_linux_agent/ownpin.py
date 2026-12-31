@@ -36,9 +36,10 @@ def exchange(server, data):
         return {}
     have, new = (data.get(x) if isinstance(data.get(x), dict) else {} for x in ("have", "new"))
     names = {u["name"] for u in server.users if u.get("code")} & {str(x) for x in list(have)[:MOST]}
-    pins = {}
+    pins, many, usual = {}, {}, Settings.load().pin_history
     for a in AccountOwner.objects.filter(server=server, username__in=names, service=False, person__ended=None).select_related("person"):
         p, mine, sent = a.person, _number(have.get(a.username)), new.get(a.username)
+        many[a.username] = p.pin_history or usual
         try:
             if isinstance(sent, dict) and HASH.fullmatch(str(sent.get("hash"))) and _number(sent.get("at")) > p.own_pin_at:
                 p = _save(p.pk, sent["hash"], sent["at"])
@@ -63,7 +64,7 @@ def exchange(server, data):
             audit.log("own_pin_late", server, detail=what + (t(", mail už odišiel pred chvíľou", ", the mail went a moment ago") if told_now else ""), ok=False, person=a.person)
             if not told_now:
                 _later(no_window, a.person, server, phone)
-    return {"pins": pins, "since": int(midnight.timestamp()), "every": Settings.load().interval}
+    return {"pins": pins, "many": many, "since": int(midnight.timestamp()), "every": Settings.load().interval}
 
 
 def _save(pk, digest, at):

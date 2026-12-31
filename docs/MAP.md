@@ -201,7 +201,8 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 | prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN. **Iba cez PuTTY alebo ssh**, WinSCP dovtedy nepustí (0.9.45) |
 | prvé prihlásenie vôbec | po QR kóde alebo po kóde z mobilu si ho zvolí |
 
-- 6 číslic. Zakázané: rovnaké, rad, opakovanie, posledných šesť použitých a líšiaci sa iba jednou číslicou od posledného (`own_why`).
+- 6 číslic. Zakázané: rovnaké, rad, opakovanie, posledné použité a líšiaci sa iba jednou číslicou od posledného (`own_why`), aj od zrušeného cez Reset PIN.
+- **Koľko posledných sa nesmie opakovať** (majiteľ, 0.9.50): 3 až 12, základ 6 (`PIN_MANY`). `Settings.pin_history` pre všetkých, `Person.pin_history` iba pre jeden účet na všetkých jeho serveroch (prázdne = podľa Nastavení), výber v rozbalenom riadku účtu sa uloží hneď (`AccessView.many`, audit `own_pin_many`). Na server ide s PIN-mi (`many` v `ownpin.exchange`), agent drží posledných 12 odtlačkov (`OWN_MANY`), väčšie číslo teda platí hneď. História je na serveri, server, ktorý bol dlho vypnutý, pozná iba to, čo dostal.
 - **Jeden účet = jeden PIN na všetkých serveroch.** Server pošle nový odtlačok hneď (`agent/pins/`), ostatné ho dostanú pri kontakte, a keď človek stojí pri dverách so starým, server sa NetBoxu opýta vtedy. Novší čas vyhráva, čas určuje NetBox. `-la` a `-lu` sú dva účty, teda dva PIN-y.
 - **NetBox nejde = nič sa nemení a zmena sa nepýta** (`own_old`, podľa posledného kontaktu), inak by mal každý server iný PIN. Deň sa počíta podľa polnoci NetBoxu.
 - **NetBox PIN nevidí.** Šesť číslic sa z odtlačku dá uhádnuť, preto je iba šifrovaný (`backups._secrets`), nikdy v úlohe, audite ani maile. Kto je root na serveri, k odtlačku sa dostane; na prihlásenie však PIN sám nikdy nestačí, treba kľúč a mobil (alebo miesto, ktoré si server ešte pamätá).

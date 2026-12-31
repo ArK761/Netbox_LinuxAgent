@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.49"
+VERSION = "0.9.50"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1934,7 +1934,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
            "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni po kode z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\nWinSCP: novy PIN si vzdy zvolte najprv tu, az potom spustite WinSCP.\n",
            "own_was": "Vas doterajsi PIN: ", "own_new": "Novy PIN (pri pisani ho nevidno): ", "own_again": "Este raz ten isty: ", "own_diff": "Nie su rovnake, skuste to znova.", "own_done": "HOTOVO, PIN plati.",
-           "own_why": {"six": "Treba presne 6 cislic.", "easy": "Prilis jednoduchy (111111, 123456, 121212, 123123). Zvolte iny.", "used": "Tento PIN ste uz mali. Zvolte iny.", "near": "Prilis podobny poslednemu, zmente aspon dve cislice."},
+           "own_why": {"six": "Treba presne 6 cislic.", "easy": "Prilis jednoduchy (111111, 123456, 121212, 123123). Zvolte iny.", "used": "Tento PIN ste uz mali, nesmie byt ako poslednych {n}. Zvolte iny.", "near": "Prilis podobny poslednemu, zmente aspon dve cislice."},
            "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych pokusov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "patkrat zly PIN alebo kod", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
            "root_own": "  Do roota:  sudo -i\n  (vas PIN; nie su root)", "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi.",
            "t_head": "PRIHLASENIE ODMIETNUTE", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
@@ -1959,7 +1959,7 @@ WORDS = {  # what the person reads in the window, without diacritics
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
            "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login after the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\nWinSCP: always choose the new PIN here first, then start WinSCP.\n",
            "own_was": "Your PIN until now: ", "own_new": "New PIN (not shown): ", "own_again": "The same once more: ", "own_diff": "They are not the same, try again.", "own_done": "DONE, the PIN is valid.",
-           "own_why": {"six": "Exactly 6 digits are needed.", "easy": "Too simple (111111, 123456, 121212, 123123). Choose another one.", "used": "You have had this PIN already. Choose another one.", "near": "Too similar to the last one, change two digits at least."},
+           "own_why": {"six": "Exactly 6 digits are needed.", "easy": "Too simple (111111, 123456, 121212, 123123). Choose another one.", "used": "You have had this PIN already, it must not be like the last {n}. Choose another one.", "near": "Too similar to the last one, change two digits at least."},
            "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong tries: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five times a wrong PIN or code", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
            "root_own": "  To become root:  sudo -i\n  (your PIN; not su root)", "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator.",
            "t_head": "LOGIN REFUSED", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
@@ -2215,8 +2215,8 @@ def to_window(user):
     def change(st):
         old = st["users"].get(user, {})
         st["users"][user] = {"shell": old.get("shell") or shell, "ready": 0, "pin": None, "tries": 0, "blocked": 0, **({"again": True} if old.get("ready") or old.get("again") else {})}
-        if old.get("own"):  # the own PIN is of the person, not of the phone; "Reset PIN" and "Reset konta" end it in NetBox
-            st["users"][user].update(own=old["own"], recent=old.get("recent", []))
+        # the own PIN is of the person, not of the phone; "Reset PIN" and "Reset konta" end it in NetBox. The old PINs are remembered also then
+        st["users"][user].update({k: old[k] for k in ("own", "recent", "many") if old.get(k)})
     login_state(change)
     if not (in_group(user, SETUP_GROUP, True) and in_group(user, LOGIN_GROUP, True)) or run(["usermod", "-s", "/bin/sh", user])[0]:
         raise ValueError("%s could not be put into the groups of the login" % user)
@@ -2562,17 +2562,27 @@ def own_easy(pin):
     return steps <= {0} or steps <= {1} or steps <= {9} or pin[:3] == pin[3:] or pin[:2] * 3 == pin
 
 
-def own_why(pin, own, recent):
-    """"" or why this PIN cannot be chosen (a key of WORDS["own_why"]). The last PIN is not known here, only its hash, so its neighbours are tried."""
+OWN_MANY = 12  # so many old PINs are kept (their hashes); how many of them count comes from NetBox
+
+
+def own_many(u):
+    """How many last PINs must not come again: 3 to 12, chosen in NetBox for all or for this account (owner, 0.9.50)."""
+    return u["many"] if type(u.get("many")) is int and 3 <= u["many"] <= OWN_MANY else 6
+
+
+def own_why(pin, own, recent, many=6):
+    """"" or why this PIN cannot be chosen (a key of WORDS["own_why"]). The last PIN is not known here, only its hash, so its neighbours are tried.
+    After "Reset PIN" there is no own one, the cancelled is the first of the recent."""
+    past = (([own["hash"]] if own else []) + recent)[:many]
     if not re.match(r"^[0-9]{6}\Z", pin):
         return "six"
     if own_easy(pin):
         return "easy"
-    if any(own_right(pin, {"hash": h}) for h in ([own["hash"]] if own else []) + recent):
-        return "used"
-    near = [pin[:i] + d + pin[i + 1:] for i in range(6) for d in "0123456789" if d != pin[i]] if own else []
+    near = [pin[:i] + d + pin[i + 1:] for i in range(6) for d in "0123456789" if d != pin[i]] if past else []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
-        return "near" if any(list(pool.map(lambda x: own_right(x, own), near))) else ""
+        if any(list(pool.map(lambda h: own_right(pin, {"hash": h}), past))):
+            return "used"
+        return "near" if any(list(pool.map(lambda x: own_right(x, {"hash": past[0]}), near))) else ""
 
 
 def own_choose(name, w):
@@ -2582,9 +2592,9 @@ def own_choose(name, w):
         u = login_state()["users"][name]
         own, recent = u.get("own"), u.get("recent", [])
         pin = re.sub(r"\s", "", getpass.getpass(w["own_new"]))
-        why = own_why(pin, own, recent)
+        why = own_why(pin, own, recent, own_many(u))
         if why:
-            print(w["own_why"][why])
+            print(w["own_why"][why].replace("{n}", str(own_many(u))))
         elif re.sub(r"\s", "", getpass.getpass(w["own_again"])) != pin:
             print(w["own_diff"])
         else:
@@ -2593,7 +2603,7 @@ def own_choose(name, w):
     new = {"hash": salt + "$" + pin_hash(pin, salt), "at": max(int(time.time()), (own or {}).get("at", 0) + 1, u.get("own_at", 0) + 1), "sent": False}
 
     def change(data):
-        data["users"][name].update(own=new, recent=(([own["hash"]] if own else []) + recent)[:5])
+        data["users"][name].update(own=new, recent=(([own["hash"]] if own else []) + recent)[:OWN_MANY])
     login_state(change)
     own_sync(8)
     print("\n" + w["own_done"] + "\n")
@@ -3783,22 +3793,27 @@ class Agent:
         pins, since, every, ended = answer.get("pins"), answer.get("since"), answer.get("every"), []
         if not isinstance(pins, dict) or type(since) is not int or type(every) is not int:  # NetBox has it switched off
             return
+        many = {n: x for n, x in answer["many"].items() if type(x) is int and 3 <= x <= OWN_MANY} if isinstance(answer.get("many"), dict) else {}
         good = {n: p for n, p in pins.items() if isinstance(p, dict) and type(p.get("at")) is int and p["at"] > 0 and re.match(r"^([0-9a-f]{32}\$[0-9a-f]{64})?\Z", str(p.get("hash")))}
 
         def change(data):
+            for n, x in many.items():
+                if n in data["users"]:
+                    data["users"][n]["many"] = x
             for n, p in good.items():
                 u = data["users"].get(n)
                 own = (u or {}).get("own")
                 if u is None or ((own or {}).get("at", 0) or u.get("own_at", 0)) != have.get(n):  # chosen here just now
                     continue
                 if own and own["hash"] != p["hash"]:
-                    u["recent"] = ([own["hash"]] + u.get("recent", []))[:5]
+                    u["recent"] = ([own["hash"]] + u.get("recent", []))[:OWN_MANY]
                 u["own"] = {"hash": p["hash"], "at": p["at"], "sent": True} if p["hash"] else None
                 u["own_at"] = p["at"]
                 if (own or have.get(n)) and not p["hash"]:  # "Reset PIN"; a server that knew nothing about the PIN yet has nothing to end
                     u.pop("seen", None)
                     ended.append(n)
-        if good:
+        known = login_state()["users"]
+        if good or any(n in known and known[n].get("many") != x for n, x in many.items()):
             login_state(change)
         write_private(OWN_FILE, json.dumps({"since": since, "every": every}))
         own_gate()

@@ -36,6 +36,9 @@ def notice_text(lang):
             "en": "PROTECTED SERVER\nServer     {server}\nGuard      Linux Agent\nManaged    NetBox\n\nAuthorized persons only."}[lang]
 
 
+PIN_MANY = (3, 12, 6)  # least, most, default; the agent keeps 12
+
+
 class Settings(models.Model):
     """One row (pk 1)."""
 
@@ -73,6 +76,7 @@ class Settings(models.Model):
     mail_owner = models.BooleanField(default=True)  # the human learns that the account was deleted or locked (logins.tell_owner)
     pin_text = models.TextField(blank=True, default="")  # "" = the text of the plugin (persons.py)
     key_text = models.TextField(blank=True, default="")
+    pin_history = models.PositiveSmallIntegerField(default=PIN_MANY[2], validators=[MinValueValidator(PIN_MANY[0]), MaxValueValidator(PIN_MANY[1])])  # so many last own PINs must not come again (owner, 0.9.50)
     keep_days = models.PositiveIntegerField(default=365, validators=[MinValueValidator(1), MaxValueValidator(3650)])  # personal data of an ended person
 
     class Meta:
@@ -377,6 +381,7 @@ class Person(models.Model):
     own_key = models.BooleanField(default=False)  # the person made it, NetBox has only the public one
     own_pin = models.TextField(blank=True, default="")  # the PIN the person has in the head: its slow hash, encrypted (ownpin.py)
     own_pin_at = models.PositiveBigIntegerField(default=0)  # when it was chosen or cancelled, 0 = never
+    pin_history = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(PIN_MANY[0]), MaxValueValidator(PIN_MANY[1])])  # empty = by Settings
     file_ppk = models.TextField(blank=True, default="")
     file_openssh = models.TextField(blank=True, default="")
     key_sent = models.DateTimeField(null=True, blank=True)
