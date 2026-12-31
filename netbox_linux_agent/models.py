@@ -1,3 +1,4 @@
+import base64
 import datetime
 import hashlib
 import secrets
@@ -5,11 +6,13 @@ from datetime import timedelta
 
 from django.conf import settings as django_settings
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.core.validators import MaxValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
+from django.utils.dateparse import parse_datetime
 from django.utils.functional import cached_property
+from utilities.querysets import RestrictedQuerySet
 
 from .i18n import t
 from .version import __version__, bundled_agent
@@ -96,6 +99,7 @@ class Settings(models.Model):
 
 
 class Server(models.Model):
+    objects = RestrictedQuerySet.as_manager()
     name = models.CharField(max_length=100, unique=True)
     status = models.CharField(max_length=10, default="approved", editable=False)  # pending, approved, rejected
     enabled = models.BooleanField(default=True)
@@ -104,7 +108,7 @@ class Server(models.Model):
                                            related_name="linux_agent")
     # token: unique for every server; the one in use is stored only as a hash
     key_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
-    next_key = models.CharField(max_length=64, blank=True, db_index=True, editable=False)  # new token until the agent uses it
+    next_key = models.CharField(max_length=64, blank=True, db_index=True, editable=False)  # a random number of the new token until the agent uses it (next_token)
     machine = models.CharField(max_length=64, blank=True, editable=False)  # the machine the token belongs to
     # the admin decided: something runs there that an update would break
     notice = models.BooleanField(default=False)  # who logs in to the server reads Settings.notice()
@@ -123,6 +127,8 @@ class Server(models.Model):
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
     accounts_on = models.BooleanField(default=False, editable=False)  # the switch in NetBox (AccountSwitchView)
     allow_accounts = models.BooleanField(default=False, editable=False)  # the agent can do it (0.7.1+, not FORBID_ACCOUNTS=yes)
+    agent_shas = models.JSONField(default=list, blank=True, editable=False)  # fingerprints of the agents this server got from here (guard.py)
+    agent_alarm = models.JSONField(default=dict, blank=True, editable=False)  # somebody changed the file of the agent: {at, who, back}
     allow_self_update = models.BooleanField(default=True, editable=False)
     allow_updates = models.BooleanField(default=True, editable=False)
     ip = models.GenericIPAddressField(null=True, blank=True, editable=False)
@@ -151,9 +157,21 @@ class Server(models.Model):
         return reverse("plugins:netbox_linux_agent:server", args=[self.pk])
 
     def new_token(self):
-        """Waits in next_key until the agent downloads it and uses it; then only its hash stays."""
+        """A new token waits until the agent downloads it and uses it; then only its hash stays."""
         self.next_key = secrets.token_urlsafe(32)
         self.save(update_fields=["next_key"])
+
+    @property
+    def next_token(self):
+        """The waiting token. In the database is only a random number (next_key), without SECRET_KEY of this NetBox nobody can make the token of it."""
+        if not self.next_key:
+            return ""
+        return base64.urlsafe_b64encode(salted_hmac("netbox_linux_agent.token", f"{self.pk}:{self.next_key}", algorithm="sha256").digest()).decode().rstrip("=")
+
+    @classmethod
+    def forget_waiting(cls):
+        """Whoever asked for approval and has been silent for a day, asks again when it comes back."""
+        cls.objects.filter(status="pending", last_seen__lt=timezone.now() - timedelta(days=1)).delete()
 
     @classmethod
     def free_name(cls, base):
@@ -175,10 +193,10 @@ class Server(models.Model):
             return None
         srv = cls.objects.filter(key_hash=hash_key(key)).first()
         if srv is None:
-            srv = cls.objects.filter(next_key=key, enabled=True).first()
+            srv = next((s for s in cls.objects.filter(enabled=True).exclude(next_key="") if constant_time_compare(s.next_token, key)), None)
             if srv:
-                srv.key_hash, srv.next_key = hash_key(key), ""
-                cls.objects.filter(pk=srv.pk, next_key=key).update(key_hash=srv.key_hash, next_key="")
+                was, srv.key_hash, srv.next_key = srv.next_key, hash_key(key), ""
+                cls.objects.filter(pk=srv.pk, next_key=was).update(key_hash=srv.key_hash, next_key="")
         return srv
 
     @cached_property
@@ -210,6 +228,10 @@ class Server(models.Model):
     def no_update_check(self):
         """Half a year passed: is it still true?"""
         return bool(self.no_update and self.no_update_since and self.no_update_since < timezone.now() - timedelta(days=182))
+
+    @property
+    def alarm_at(self):
+        return parse_datetime(self.agent_alarm["at"]) if self.agent_alarm else None
 
     @property
     def online(self):
@@ -249,6 +271,7 @@ class Package(models.Model):
 
 
 class Job(models.Model):
+    objects = RestrictedQuerySet.as_manager()
     # THE ONLY actions; the agent has the same list (tests compare them)
     ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
                "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
@@ -296,8 +319,9 @@ class Job(models.Model):
         """Who may not manage accounts does not see these jobs either."""
         from .accounts import can_manage
 
-        rows = cls.objects.all()
-        return rows if can_manage(user) else rows.exclude(action__in=cls.ACCOUNT_ACTIONS)
+        if can_manage(user):
+            return cls.objects.all()
+        return cls.objects.restrict(user, "view").filter(server__in=Server.objects.restrict(user, "view")).exclude(action__in=cls.ACCOUNT_ACTIONS)
 
 
 class AuditEvent(models.Model):

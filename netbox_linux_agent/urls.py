@@ -14,6 +14,7 @@ urlpatterns = [
     path("servers/<int:pk>/root-ssh/", views.RootSshView.as_view(), name="root_ssh"),
     path("servers/<int:pk>/accounts/", views.AccountsHereView.as_view(), name="accounts_here"),
     path("servers/<int:pk>/restored/", views.RestoredView.as_view(), name="restored"),
+    path("servers/<int:pk>/alarm/", views.AlarmView.as_view(), name="alarm"),
     path("servers/<int:pk>/kernel/", views.KernelView.as_view(), name="kernel"),
     path("live/", views.LiveView.as_view(), name="live"),
     path("servers/<int:pk>/envelope/show/", views.RootPasswordShowView.as_view(), name="root_password_show"),

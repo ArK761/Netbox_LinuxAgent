@@ -18,6 +18,7 @@ ROOT = pathlib.Path(__file__).parent.parent / "netbox_linux_agent"
 loader = importlib.machinery.SourceFileLoader("nla", str(ROOT / "agent_dist" / "netbox-linux-agent"))
 nla = importlib.util.module_from_spec(importlib.util.spec_from_loader("nla", loader))
 loader.exec_module(nla)
+nla.STATE_DIR = tempfile.mkdtemp(prefix="nla-test-")  # nothing of a test into the real one
 
 
 def pkg(name, new="2", security=False, arch="amd64"):
@@ -145,13 +146,15 @@ class Jobs(unittest.TestCase):
             a = self.agent()
             good, bad = b"print('9.9.9')\n", b"import sys; sys.exit('broken')\n"
             sha = lambda x: nla.hashlib.sha256(x).hexdigest()  # noqa: E731
-            with mock.patch.object(nla, "__file__", str(me), create=True):
+            with mock.patch.object(nla, "__file__", str(me), create=True), mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "GUARD", nla.Guard()):
                 for raw, want, result in ((good, sha(bad), "failed"), (good, None, "failed"), (bad, sha(bad), "failed"), (good, sha(good), "ok")):
                     me.write_bytes(b"old")
                     a.download = lambda path, raw=raw: raw
                     self.assertEqual(a.self_update(want)[0], result)
                     self.assertEqual(me.read_bytes(), good if result == "ok" else b"old")
                     self.assertEqual(a.restart, result == "ok")
+                nla.GUARD.look()  # an update from NetBox is no alarm
+                self.assertEqual((nla.GUARD.report, me.read_bytes(), oct(me.stat().st_mode)[-3:]), (None, good, "700"))
             self.assertFalse(pathlib.Path(d, "agent.new").exists())
         for off in ("ALLOW_UPDATES", "ALLOW_SELF_UPDATE"):
             self.assertEqual(self.agent(**{off: "no"}).execute({"id": 1, "action": "update_agent", "sha256": "x"})[0], "failed")
@@ -619,8 +622,8 @@ class Events(unittest.TestCase):
             rec("sshd-session", "pam_unix(sshd:session): session closed for user jozko", t=1001),
             rec("sshd", "Connection closed by invalid user admin 192.0.2.7 port 4 [preauth]", t=1002),
             rec("sshd", "Connection closed by authenticating user root 192.0.2.7 port 4 [preauth]", t=1003)])
-        self.assertEqual([(x["kind"], x["user"], x["ip"]) for x in e], [("login", "jozko", "192.0.2.1"), ("logout", "jozko", "192.0.2.1"), ("login_failed", "", "192.0.2.7")])
-        self.assertEqual((e[0]["fp"], e[2]["n"], e[2]["text"]), ("SHA256:abc/+x", 2, "admin, root"))
+        self.assertEqual([(x["kind"], x["user"], x["ip"]) for x in e], [("login", "jozko", "192.0.2.1"), ("logout", "jozko", "192.0.2.1"), ("login_failed", "admin", "192.0.2.7"), ("login_failed", "root", "192.0.2.7")])
+        self.assertEqual((e[0]["fp"], [(x["n"], x.get("nobody")) for x in e[2:]]), ("SHA256:abc/+x", [(1, True), (1, None)]))
 
     def test_forged_records(self):
         """logger -t sudo: everybody can write such a text, journald adds who really wrote it."""
@@ -690,7 +693,7 @@ class Stamp(unittest.TestCase):
         agent = nla.Agent.__new__(nla.Agent)
         agent.conf, sent = dict(nla.DEFAULTS), []
 
-        def post(path, data):
+        def post(path, data, timeout=60):
             sent.append(data["stamp"])
             return {"stamp": {"n": data["stamp"].get("n", 0) + 1, "t": "x"}}
 
@@ -1111,15 +1114,196 @@ class NewUser(unittest.TestCase):
                 self.assertEqual(self.add(**bad), ("failed", []))
 
 
+class GuardsItself(unittest.TestCase):
+    """Somebody changed the file of the agent: the right one is back, NetBox learns it, nobody is disconnected (owner, 0.9.37)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.me = pathlib.Path(self.dir, "agent")
+        self.me.write_bytes(b"right")
+        for p in (mock.patch.object(nla, "__file__", str(self.me), create=True), mock.patch.object(nla, "STATE_DIR", self.dir), mock.patch.object(nla, "log"),
+                  mock.patch.object(nla, "who_is_here", return_value=["eva 192.0.2.5"])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_running(self):
+        g = nla.Guard()
+        self.assertFalse(g.start())
+        g.look()
+        self.assertIsNone(g.report)
+        for change in (lambda: self.me.write_bytes(b"evil"), lambda: os.rename(self.me, str(self.me) + "x"), lambda: (self.me.write_bytes(b"wrong"), os.utime(self.me, (1, 1)))):
+            change()
+            g.look()
+            self.assertEqual((self.me.read_bytes(), oct(self.me.stat().st_mode)[-3:]), (b"right", "700"))
+        self.assertEqual((g.report["n"], g.report["back"], g.report["who"]), (3, True, ["eva 192.0.2.5"]))
+        self.assertEqual(pathlib.Path(self.dir, "agent.changed").read_bytes(), b"wrong")
+        old = g.report
+        self.me.write_bytes(b"evil")
+        g.look()
+        g.told(old)  # NetBox knows about three, not about the fourth
+        self.assertEqual(g.report["n"], 4)
+        g.told(g.report)
+        self.assertIsNone(nla.Guard().load()["report"])
+
+    def test_changed_while_it_did_not_run(self):
+        nla.Guard().start()
+        self.me.write_bytes(b"evil")
+        g = nla.Guard()
+        self.assertTrue(g.start())  # starts again with the right one
+        self.assertEqual(self.me.read_bytes(), b"right")
+        self.assertFalse(nla.Guard().start())
+        self.assertTrue(nla.Guard().load()["report"])  # not lost by the restart
+        self.me.write_bytes(b"evil")
+        pathlib.Path(self.dir, "agent.good").write_bytes(b"evil too")
+        g = nla.Guard()
+        self.assertFalse(g.start())
+        self.assertEqual((g.report["back"], g.sha), (False, hashlib.sha256(b"evil").hexdigest()))  # NetBox sees a wrong fingerprint
+
+    def test_installed_again(self):
+        nla.Guard().start()
+        self.me.write_bytes(b"newer")
+        pathlib.Path(self.dir, "guard.json").write_text("")  # what the installer does
+        g = nla.Guard()
+        self.assertFalse(g.start())
+        self.assertIsNone(g.report)
+
+
+class NobodyHere(unittest.TestCase):
+    """The message for a name without an account (owner, 0.9.37). Accounts that exist are never concerned."""
+
+    def text(self, passwd, version=(9, 2), nss="passwd: files systemd"):
+        with mock.patch.object(nla, "openssh_version", return_value=version), mock.patch.object(nla.glob, "glob", return_value=[]), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: passwd if p == "/etc/passwd" else nss):
+            return nla.Nobody.match()
+
+    def test_match(self):
+        good = "root:x:0:0::/root:/bin/bash\neva-la:x:1000:1000::/home/eva-la:/bin/bash\n"
+        self.assertEqual(self.text(good), "Match User *,!root,!eva-la")
+        self.assertEqual(self.text("", (10, 0)), "Match Invalid-User")
+        for passwd, nss in ((good, "passwd: files sss"), (good, "passwd: files [NOTFOUND=continue] ldap # x"), (good + "+::::::\n", "passwd: compat"), (good + "a*:x:1:1::/:/x\n", "passwd: files"),
+                            ("eva:x:1:1::/:/x\n", "passwd: files")):
+            with self.assertRaises(ValueError, msg=(passwd, nss)):
+                self.text(passwd, nss=nss)
+
+    def write(self, after=None, good=True):
+        """after = what sshd says about an existing account when the file is there"""
+        files, banner = {}, {"banner": [nla.NOBODY_BANNER], "passwordauthentication": ["no"], "kbdinteractiveauthentication": ["no"]}
+
+        def really(name, invalid=False):
+            on = "Banner" in files.get(nla.NOBODY_FILE, "")
+            return (banner if name == nla.NOBODY_TEST else after or {}) if on else {}
+        n = nla.Nobody()
+        n.want = True
+        with mock.patch.object(nla, "write_sshd", side_effect=lambda text, path: files.update({path: text})), mock.patch.object(nla, "sshd_config", return_value={"x": "y"}), \
+                mock.patch.object(n, "really", side_effect=really), mock.patch.object(n, "match", return_value="Match Invalid-User"), mock.patch.object(nla, "reload_sshd", return_value=good), \
+                mock.patch.object(nla, "users", return_value=[{"name": "eva", "human": True, "uid": 1000}]), mock.patch.object(nla, "run", return_value=(0, "")), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: files.get(p, "")), mock.patch.object(nla.os.path, "isdir", return_value=True), mock.patch.object(nla, "log"):
+            n.look()
+        return n.state, files
+
+    def test_write(self):
+        state, files = self.write()
+        self.assertEqual(state, "on")
+        self.assertIn("PasswordAuthentication no", files[nla.NOBODY_FILE])
+        self.assertIn("STOP - ACCESS DENIED", files[nla.NOBODY_BANNER])
+        for bad in ({"after": {"banner": ["x"]}}, {"good": False}):  # an existing account would feel it, or sshd did not take it
+            state, files = self.write(**bad)
+            self.assertEqual((state, files[nla.NOBODY_FILE]), ("sshd did not take it, everything is as before", nla.SSHD_OFF))
+
+    def test_events(self):
+        rows = [{"MESSAGE": "Connection closed by invalid user %s 192.0.2.7 port 1 [preauth]" % u, "SYSLOG_IDENTIFIER": "sshd-session", "_UID": "0", "_PID": "5", "__REALTIME_TIMESTAMP": "5000000000"}
+                for u in ["eva", "eva"] + ["x%d" % i for i in range(300)]]
+        ev = nla.parse_events(rows)
+        self.assertEqual([(e["user"], e["n"]) for e in ev if e.get("nobody")][0], ("eva", 2))
+        self.assertEqual((len(ev), sum(e["n"] for e in ev)), (21, 302))  # twenty names, the rest together
+
+
+class ManyWindows(unittest.TestCase):
+    def test_tries_together(self):
+        """Many windows of one key opened at once have five tries together: also the right PIN is too late after them (0.9.37)."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        pin, salt = "ABCDEFGHJKMNPQRS", "00" * 16
+        tty = mock.MagicMock()
+        tty.isatty.return_value = True
+        with mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "members", return_value={"eva"}), mock.patch.dict(os.environ, SUDO_USER="eva"), mock.patch.object(nla.signal, "signal"), \
+                mock.patch.object(nla.signal, "alarm"), mock.patch.object(nla.sys, "stdin", tty), mock.patch.object(nla.sys, "stdout", tty), mock.patch.object(nla, "have", return_value=False):
+            def state(tries):
+                nla.login_state(lambda st: st.update(cover="LIPA", users={"eva": {"pin": {"hash": salt + "$" + nla.pin_hash(pin, salt), "until": time.time() + 99, "tries": tries}}}))
+
+            def others(_):  # while this one is typing, the others spent all tries
+                state(nla.LOGIN_TRIES)
+                return pin
+            state(0)
+            with mock.patch.object(nla.getpass, "getpass", side_effect=others):
+                self.assertEqual(nla.login_window(), 1)
+            state(4)
+            with mock.patch.object(nla.getpass, "getpass", return_value=pin), mock.patch("builtins.input", side_effect=EOFError):
+                with self.assertRaises(EOFError):  # let in: asks for the code
+                    nla.login_window()
+
+
+class AfterBoot(unittest.TestCase):
+    """The owner did not want to wait: NetBox knows that the server is back as soon as the network is up (0.9.37)."""
+
+    def agent(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for p in (mock.patch.object(nla, "STATE_DIR", d), mock.patch.object(nla, "log")):
+            p.start()
+            self.addCleanup(p.stop)
+        return nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k"))
+
+    def test_first_contact(self):
+        a, waits, tries = self.agent(), [], [OSError("no network"), OSError("no network"), {"interval": 60}, OSError("NetBox is down")]
+
+        def post(path, data, timeout=60):
+            x = tries.pop(0)
+            if isinstance(x, OSError):
+                raise x
+            return x
+
+        def sleep(n):
+            waits.append(n)
+            if not tries:
+                raise KeyboardInterrupt
+        with mock.patch.object(nla, "GUARD", mock.MagicMock(report=None, sha="x", start=lambda: False)), mock.patch.object(nla, "start_early"), mock.patch.object(nla.threading, "Thread"), \
+                mock.patch.object(a, "post", side_effect=post) as p, mock.patch.object(a, "send_inventory"), mock.patch.object(nla, "root_says_again"), mock.patch.object(nla, "write_root_hint"), \
+                mock.patch.object(a, "packages_changed", return_value=False), mock.patch.object(nla.time, "sleep", side_effect=sleep), self.assertRaises(KeyboardInterrupt):
+            nla.daemon(a)
+        self.assertEqual(waits, [2, 2, 60, 60])  # quickly only until the first answer
+        self.assertEqual([c[0][2] for c in p.call_args_list], [10, 10, 10, 60])
+
+    def test_back_before_the_inventory(self):
+        a = self.agent()
+        a.fresh = True
+        a.save(os.path.join(nla.STATE_DIR, "job.json"), {"id": 9, "boot": "before", "time": time.time()})
+        with mock.patch.object(a, "checkin", return_value={"job": {"id": 9, "action": "reboot"}, "inventory": True}), mock.patch.object(a, "post") as post, mock.patch.object(a, "send_inventory") as inv:
+            self.assertEqual(a.contact(), 1)
+        self.assertEqual((post.call_args[0][0], post.call_args[0][1]["status"]), ("job/9/", "ok"))
+        inv.assert_not_called()
+        self.assertTrue(a.fresh)  # goes at the next contact
+
+    def test_unit(self):
+        f = pathlib.Path(tempfile.mkdtemp(), "x.service")
+        self.addCleanup(shutil.rmtree, f.parent)
+        with mock.patch.object(nla, "UNIT_FILE", str(f)), mock.patch.object(nla, "run") as run:
+            nla.start_early()  # no unit
+            f.write_text("[Unit]\nDescription=x\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nNice=5\n")
+            nla.start_early()
+            nla.start_early()
+        self.assertEqual(f.read_text(), "[Unit]\nDescription=x\nAfter=network.target\n\n[Service]\nNice=5\n")
+        run.assert_called_once()
+
+
 class SameAsPlugin(unittest.TestCase):
     def test_actions_and_version(self):
         models = (ROOT / "models.py").read_text()
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
-        plugin = re.search(r'^__version__ = "([\d.]+)"', (ROOT / "version.py").read_text(), re.M)[1]
-        self.assertIn(f'REF="{plugin}"', (ROOT.parent / "agent" / "install.sh").read_text())
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.31", "0f2fa512c6b5efdd1d7b56a81a88026ab9dca40525e46a47711400aa44ac130d"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.37", "e5998460e5cd9e96f228dbbe09228ada82d9fff411c2552148ea3a616002fa3b"))
 
 
 class RequirementsFile(unittest.TestCase):

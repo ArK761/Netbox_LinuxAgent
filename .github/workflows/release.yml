@@ -10,7 +10,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # no action of anybody else: what runs here can write into the releases
+      - run: git init -q . && git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -20,9 +21,6 @@ jobs:
           test -n "$v"
           head -1 docs/RELEASE.md | grep -qxF "# $v" || { echo "docs/RELEASE.md is not for $v"; exit 1; }
           tail -n +2 docs/RELEASE.md > "$RUNNER_TEMP/notes.md"
-          if gh release view "$v" >/dev/null 2>&1; then  # same version again (owner's wish): move the tag to this commit
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$v" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit "$v" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
-          else
-            gh release create "$v" --target "$GITHUB_SHA" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"
-          fi
+          # a released version never changes any more: every fix has a new number
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$v" >/dev/null 2>&1; then echo "$v is released already, use a new number"; exit 1; fi
+          gh release create "$v" --target "$GITHUB_SHA" --title "$v" --notes-file "$RUNNER_TEMP/notes.md"

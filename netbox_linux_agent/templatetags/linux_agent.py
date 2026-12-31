@@ -13,6 +13,14 @@ register = template.Library()
 
 
 @register.simple_tag
+def pin_on():
+    """Is the PIN asked for adding and deleting of a server (accounts.confirm_server)?"""
+    from ..accounts import pin_on
+
+    return pin_on()
+
+
+@register.simple_tag
 def t(sk, en):
     return _t(sk, en)
 
@@ -192,7 +200,7 @@ def event(e):
         kind, name = e.code.split("_", 1)
         return (_t("Úloha: ", "Job: ") if kind == "job" else _t("Dokončené: ", "Finished: ")) + action(name)
     return {
-        "enroll": _t("Nový server žiada o potvrdenie", "A new server asks for approval"), "approve": _t("Server potvrdený", "Server approved"),
+        "server_refused": _t("Pridať alebo zmazať server sa nepodarilo", "Adding or deleting a server was refused"), "enroll": _t("Nový server žiada o potvrdenie", "A new server asks for approval"), "approve": _t("Server potvrdený", "Server approved"),
         "reject": _t("Server odmietnutý", "Server rejected"), "token": _t("Vygenerovaný nový token", "New token generated"),
         "edit": _t("Server upravený", "Server edited"), "delete": _t("Server zmazaný z NetBoxu", "Server deleted from NetBox"),
         "cancel": _t("Úloha zrušená", "Job cancelled"), "agent_fetch": _t("Stiahnutá nová verzia agenta", "New agent downloaded"),
@@ -234,7 +242,7 @@ def event(e):
         "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
         "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
         "seen_key_paused": _t("Na serveri je pozastavený SSH kľúč", "SSH key paused on the server"), "seen_key_resumed": _t("Na serveri je obnovený SSH kľúč", "SSH key resumed on the server"),
-        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
+        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent_changed": _t("Niekto zmenil súbor agenta", "Somebody changed the file of the agent"), "alarm_closed": _t("Zmena agenta vybavená", "Change of the agent closed"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
         "seen_restored": _t("Server bol obnovený zo starej zálohy", "The server was restored from an old copy"), "restored_closed": _t("Obnova servera vybavená", "Restore of the server closed"),
         "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
         "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),

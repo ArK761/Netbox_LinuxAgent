@@ -12,7 +12,7 @@
 </table></div></div>
 <div class="col-lg-6"><div class="card mb-3"><h2 class="card-header">Agent</h2><table class="table card-table">
 <tr><th>{% t "Verzia" "Version" %}</th><td>{{ server.agent_version|default:"—" }}</td></tr>
-<tr><th>Token</th><td>{% if server.next_key %}{% t "nový čaká, kým si ho agent stiahne" "a new one waits until the agent downloads it" %}{% elif server.key_hash %}{% t "používa sa" "in use" %}{% else %}—{% endif %}{% if perms.netbox_linux_agent.change_server and server.key_hash and server.status == "approved" %}
+<tr><th>Token</th><td>{% if server.next_key %}{% t "nový čaká, kým si ho agent stiahne" "a new one waits until the agent downloads it" %}{% elif server.key_hash %}{% t "používa sa" "in use" %}{% else %}—{% endif %}{% if admin and server.key_hash and server.status == "approved" %}
 <form method="post" class="mt-2" action="{% url 'plugins:netbox_linux_agent:server_token' server.pk %}">{% csrf_token %}<button class="btn btn-sm">{% t "Vygenerovať nový token" "Generate a new token" %}</button></form>{% endif %}</td></tr>
 <tr><th>{% t "Posledný kontakt" "Last contact" %}</th><td>{{ server.last_seen|ago }}{% if server.ip %} ({{ server.ip }}){% endif %}</td></tr>
 <tr><th>{% t "Aktualizácie z NetBoxu" "Updates from NetBox" %}</th><td>{% if server.allow_updates %}{% t "povolené" "allowed" %}{% else %}{% t "zakázané na serveri" "switched off on the server" %}{% endif %}</td></tr>

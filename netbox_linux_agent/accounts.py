@@ -25,15 +25,30 @@ def pin_on():
     return pin_installed() and Settings.load().pin_integration
 
 
+def all_of(user):
+    """The right to manage is for the whole plugin. Given in NetBox only for some objects it is no right to manage, never one for everything."""
+    return any(not c for c in user._object_perm_cache.get(PERM, ())) if hasattr(user, "_object_perm_cache") else True
+
+
 def can_manage(user):
     """Administrator: the NetBox permission and, with the integration, also the right in NetBox_UserPIN."""
-    if not user.has_perm(PERM):
+    if not user.has_perm(PERM) or not user.is_superuser and not all_of(user):
         return False
     if not pin_on():
         return True
     from netbox_user_pin import areas
 
     return areas.can(user, AREA, "manage")
+
+
+def servers_of(user):
+    """The servers this user may see: the constraints of the NetBox permission hold here too. A manager of servers sees all of them."""
+    return Server.objects.all() if can_manage(user) else Server.objects.restrict(user, "view")
+
+
+def confirm_server(request):
+    """Which machine is which server: the PIN right at the button ("" = right, otherwise why not). Without the integration NetBox alone decides."""
+    return confirm(request, second=False) if pin_on() else ""
 
 
 def can_view(user):
@@ -73,7 +88,7 @@ def would_see(user):
     from netbox_user_pin import areas
 
     areas.sync_plugin_areas()
-    return areas.is_exempt(user) or {"view", "change"} <= areas.rights_of(user, areas.get_area(AREA))
+    return areas.is_exempt(user) or {"view", "change", "manage"} <= areas.rights_of(user, areas.get_area(AREA))
 
 
 def area_changed():

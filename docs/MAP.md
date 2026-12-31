@@ -46,6 +46,7 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 | `companies.py`, `events.py` | firmy = skupiny kontaktov, udalosti zo serverov | kontakty NetBoxu | agent `parse_events`, `programs` |
 | `restored.py` | server obnovený zo starej zálohy | keylines | `Server.stamp` |
 | `mailer.py` | posielanie mailov, iba cez overené TLS | nastavenie Mail alebo UserPIN | komu: iba ľudia vybraní správcom |
+| `guard.py` | poplach, keď niekto zmení súbor agenta | audit, mailer | agent `Guard`, `server_base.html` |
 | `audit.py` | záznam každej akcie | | text kódu v `templatetags/linux_agent.py` |
 | `jobs.py` | hodinová a denná práca | envelope, backups, persons | |
 | `agent_file.py`, `version.py` | aktualizácia agenta, verzia pluginu | GitHub | `agent/install.sh`, `README.md` |
@@ -58,6 +59,19 @@ Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` 
 stránka → `queue()` vo views.py (jediný strážca: test. server, kritický účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (Nastavenia, predvolene do 60 s) → výsledok → inventory → stránka sa prekreslí.
 
 Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT_ACTIONS`, prípadne `TEST_ACTIONS` a `STOP_ACTIONS`, text v `templatetags`, audit, test. Zmena agenta = nová `VERSION` a sha256 v `tests/test_agent.py`.
+
+## Server: pridanie, stráženie, reštart (0.9.37)
+
+- **Kto:** servery pridáva a odoberá iba správca (UserPIN → Chránené oblasti → Linux Agent → profil **Administrator**). „Potvrdiť“, „Je to tento“ a zmazanie servera chcú PIN v riadku (`accounts.confirm_server`). Ostatní majú Read. Kto má v NetBoxe právo iba na niektoré servery, iné nevidí (`accounts.servers_of`).
+- **Pridanie:** príkaz dá na server iba malú inštalačku (bash v `agent/install.sh`) → `enroll/` ohlási meno a systém a čaká → Potvrdiť s PIN-om → odpoveď nesie token a odtlačok → stiahne sa celý agent (`self/`), overí sa a inštalačku nahradí. Keď sa to nepodarí, dôvod vidno na stránke servera (`system.problem`). Najviac 5 čakajúcich z jednej adresy, čakajúci bez kontaktu zmizne po dni.
+- **Token** v databáze nie je: je tam iba náhodné číslo, token sa z neho vyrobí so `SECRET_KEY` (`Server.next_token`).
+- **Agent stráži svoj súbor** (`Guard` v agentovi, `guard.py` v plugine): do 15 s vráti správny, ohlási to, **nikoho neodpája**. NetBox si pamätá odtlačky, ktoré serveru dal (`Server.agent_shas`), a porovná ich pri každom kontakte. Poplach = audit, červená správa pri serveri, jeden mail vybraným ľuďom, kým ju správca neskryje. Aktualizácia z NetBoxu ani inštalačný príkaz poplach nespustia. Hranica: plný root vie agenta najprv zastaviť. Súbor agenta otvorí iba root (0700).
+- **Hláška pre človeka bez účtu** (`Nobody` v agentovi): meno, ktoré na serveri nie je, dostane rámček STOP - ACCESS DENIED a na heslo sa server nepýta. Nový sshd (10+) to pozná sám, starší dostane zoznam účtov a agent ho prepíše do 15 s po zmene `/etc/passwd`. Nedá sa na server s doménovými účtami. Do auditu ide „nemá tu účet“, každé meno zvlášť. Nikdy nepíše, kde prístup má, ani meno servera. Kto vidí hlášku, vie, že také meno na serveri nie je. SSHGuard sa nedáva (blokuje aj kolegov za tou istou adresou).
+- **Po reštarte sa server ohlási hneď** (majiteľ: „zbytočne sa čaká dlho“). Tri veci, ktoré sa nesmú vrátiť:
+  1. služba nečaká na `network-online.target` (vie trvať 2 minúty), agent si starý súbor služby opraví sám (`start_early`)
+  2. kým NetBox prvýkrát neodpovie, skúša to každé 2 s, najviac 5 minút; potom ako predtým po 60 s
+  3. výsledok reštartu ide **prvý** (`Agent.back`), zoznam balíkov až po ňom; NetBox hneď zruší „treba reštart“
+  Odmerané v kontajneri: 0,6 s od zapnutia. Na skutočnom serveri k tomu treba prirátať jeho štart.
 
 ## Prístup človeka krok za krokom
 
@@ -166,21 +180,8 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 ## Čo ešte chýba
 
 
-- **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 dohodnuté; **dve vydania** (rozhodol majiteľ): 1. opravy 1–7, hláška, inštalačka, stráženie agenta; 2. vlastný PIN
-- **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
-  - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
-  - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
-  - majiteľ chce červený rámček a zelené písmo; pred prihlásením ssh farby nepustí (overené), preto zdôraznenie iba textom a rámčekom
-  - SSHGuard sa **nedáva** (rozhodol majiteľ): blokuje celú adresu aj s kolegami za ňou. Hláška blokovanie adresy nespomína
-  - nesmie sa dotknúť účtov, ktoré na serveri sú, ani servera s doménovými účtami; najprv iba testovacie servery
-- **ÚLOHA: inštalačka a plná verzia agenta** (majiteľ, pri bode 3). Inštalačný príkaz dá na server iba inštalačku (bash): ohlási meno servera a systém a čaká na token, nič iné nerobí ani nečíta. Správca potvrdí s PIN-om → token → až potom sa z NetBoxu stiahne plná verzia, overí sa jej odtlačok a inštalačku nahradí
-  - plná verzia ostáva čitateľný text, **nie binárka** (dohodnuté): v kóde nie je tajomstvo a chráni ju odtlačok. Súbor agenta otvorí iba root (0700)
-- **ÚLOHA: agent stráži sám seba** (majiteľ, pri bode 3)
-  - bežiaca plná verzia sleduje svoj súbor; keď ho zmení niekto iný ako aktualizácia, vráti správny a ohlási to do NetBoxu (audit aj s tým, kto bol prihlásený, výstraha pri serveri, mail vybraným). **Nikoho neodpája** (rozhodol majiteľ)
-  - NetBox pozná správny odtlačok a porovná ho pri každom kontakte
-  - aktualizácia z NetBoxu ani nový inštalačný príkaz nesmú spustiť poplach
-  - hranica: kto má plný root, vie agenta najprv zastaviť. Úplná ochrana je až Uzavretý root
+- **Dve vydania** (rozhodol majiteľ): 1. opravy, hláška, inštalačka, stráženie agenta = **hotové v 0.9.37**; 2. vlastný PIN
+- hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - **ÚLOHA: vlastný PIN človeka** (majiteľ). Tretia poistka popri kľúči a kóde z mobilu: nosí ho iba v hlave, pre prípad ukradnutého mobilu spolu s kľúčom
   - 6 číslic. Zakázané: rovnaké číslice (111111), rad (123456, 654321), opakovanie (121212, 123123), posledné použité a taký, čo sa od včerajšieho skoro nelíši
   - zvolí si ho pri prvom prihlásení hneď po overení kódu z mobilu, zadá ho dvakrát; píše to mail aj okno na serveri
@@ -224,18 +225,18 @@ Celý kód bol prejdený ako útočník po 0.9.36. Pred každou zmenou prejdi te
 - **Tajomstvo v databáze je zašifrované** (`netbox_user_pin.crypto`, vlastné `AAD`) **alebo iba odtlačok.** Platí aj pre to, čo je tam iba na chvíľu. Nový zašifrovaný údaj pridať do `backups._secrets`, inak neprežije zmenu kľúča.
 - **Tajomstvo nikdy nie je v `Job.params`, v audite, vo výpise úlohy ani v maile** okrem dohodnutého (prvá polovica PIN-u, nový kľúč osoby).
 - **Každá stránka má `perm`.** Čo mení, kto sa kam dostane alebo ktorý stroj je ktorý server, chce `manage_server` a potvrdenie cez `accounts.confirm`, nie iba právo na úpravu.
-- **Platia aj obmedzenia práv z NetBoxu** (právo iba na niektoré objekty), nielen áno/nie. Skúša sa to testom s obmedzeným používateľom.
+- **Platia aj obmedzenia práv z NetBoxu** (právo iba na niektoré objekty), nielen áno/nie: server vždy cez `PluginView.server()`, zoznam cez `accounts.servers_of`. Skúša sa to testom s obmedzeným používateľom.
 - **Čo príde od servera, je cudzí text**: meno, komentár kľúča, verzia, výpis. Skontrolovať, skrátiť, nikdy `|safe` ani skladanie HTML, a pri výbere ukázať, odkiaľ pochádza.
 - **Čo ide bez prihlásenia, má strop**: veľkosť, počet, čas. Najprv overiť kľúč, až potom rozbaľovať a ukladať.
 - **Pokusy sa počítajú a posudzujú naraz pod jedným zámkom.** Rátať s tým, že niekto otvorí veľa spojení súčasne.
 - **Agent je root a NetBoxu neverí**: akcia iba zo zoznamu, každý údaj overí znova, žiadny shell, žiadne `rm`. Do priečinka používateľa píše iba ako ten používateľ (`as_user`), súbory otvára s `O_NOFOLLOW`.
 - **Agent hovorí iba cez overené https**, bez presmerovania a bez proxy z prostredia.
-- **Vydanie = kód, ktorý pobeží ako root na všetkých serveroch.** Účet na GitHube s 2FA, do vydania iba cez main, cudzie akcie vo workflow čo najmenej a pevnou verziou. Vydaný tag sa už neprepisuje, každá oprava má nové číslo (dohodnuté).
+- **Vydanie = kód, ktorý pobeží ako root na všetkých serveroch.** Účet na GitHube s 2FA, do vydania iba cez main, cudzie akcie vo workflow čo najmenej a pevnou verziou. Vydaný tag sa už neprepisuje, každá oprava má nové číslo; workflow existujúce číslo odmietne a cudziu akciu nepoužíva žiadnu.
 
 ## Pred vydaním
 
 0. **Repozitár je verejný.** Žiadne osobné údaje nikoho (mená, maily, telefóny, loginy, kľúče). V kóde, testoch, poznámkach, správach commitov ani vydaniach nesmie byť nič o organizácii majiteľa: názov, oddelenia, tvar interných čísel, ľudia, servery, adresy. Iba vymyslené údaje (`firma.sk`, `example`, `192.0.2.x`).
 1. Prejdi zmenený postup ako človek, ktorý ho vidí prvýkrát, **aj s údajmi, ktoré už v NetBoxe má** (starý login, starý kľúč, účet s rovnakým menom).
 2. Pri každej obrazovke: vidí všetko, čo sa potom nedá zmeniť? Dá sa chyba vrátiť?
-3. Prejdi časť Bezpečnosť vyššie.
+3. Prejdi časť Bezpečnosť vyššie a **celý zmenený kód ako útočník**: čo pošlem bez prihlásenia, s cudzím kľúčom, s malým právom, z napadnutého servera, veľakrát naraz.
 4. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.

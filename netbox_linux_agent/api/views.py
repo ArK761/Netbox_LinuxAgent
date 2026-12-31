@@ -1,4 +1,5 @@
 """Agent API. Everything that comes from an agent is untrusted: checked, shortened and only then stored."""
+import ipaddress
 import json
 import re
 import zlib
@@ -11,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, keylines, logins, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -20,12 +21,17 @@ from ..services import clean_base, clean_inventory, link_to_netbox
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
 MAX_PENDING = 100  # anybody in the network can ask, so the queue is limited
+MAX_PENDING_IP = 5  # from one address, so nobody alone fills it
+MAX_ENROLL = 64 * 1024  # who has no key yet sends only a name
 
 
 def client_ip(request):
     from utilities.request import get_client_ip
 
-    ip = get_client_ip(request)
+    try:
+        ip = get_client_ip(request)
+    except ValueError:  # nonsense in a header
+        ip = None
     return str(ip) if ip else None
 
 
@@ -33,12 +39,28 @@ class BadRequest(Exception):
     pass
 
 
-def read_json(request):
+def clean_problem(text):
+    return re.sub(r"[^A-Za-z0-9 ._()/+-]", "", str(text or ""))[:200]
+
+
+def network(ip):
+    """One neighbour: an IPv4 address, or the /64 of IPv6 (there everybody has as many addresses as he likes)."""
+    try:
+        ip = ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ipaddress.ip_network(f"{ip}/{32 if ip.version == 4 else 64}", strict=False)
+
+
+def read_json(request, limit=MAX_BODY):
+    if int(request.META.get("CONTENT_LENGTH") or 0) > limit:
+        raise BadRequest("too big")
     raw = request.body
     try:
         if request.headers.get("Content-Encoding") == "gzip":
             d = zlib.decompressobj(31)
-            raw = d.decompress(raw, MAX_BODY)
+            raw = d.decompress(raw, limit)
             if d.unconsumed_tail:
                 raise BadRequest("too big")
         data = json.loads(raw.decode("utf-8", "replace").replace("\\u0000", ""))
@@ -99,7 +121,7 @@ class EnrollView(View):
 
     def post(self, request):
         try:
-            data = read_json(request)
+            data = read_json(request, MAX_ENROLL)
         except BadRequest as e:
             return JsonResponse({"error": str(e)}, status=400)
         key, machine = agent_key(request), request.headers.get("X-Agent-Machine", "")[:64]
@@ -110,7 +132,9 @@ class EnrollView(View):
             with transaction.atomic():
                 Settings.objects.get_or_create(pk=1)
                 Settings.objects.select_for_update().get(pk=1)  # one registration at a time: limit and names stay right
-                if Server.objects.filter(status="pending").count() >= MAX_PENDING:
+                Server.forget_waiting()
+                here, waiting = network(client_ip(request)), list(Server.objects.filter(status="pending").values_list("ip", flat=True))
+                if len(waiting) >= MAX_PENDING or sum(network(x) == here for x in waiting) >= MAX_PENDING_IP:
                     return JsonResponse({"reason": "too many servers wait for approval"})
                 host = re.sub(r"[^A-Za-z0-9_.-]", "", str(data.get("hostname", "")))[:80] or "linux"
                 srv = Server.objects.create(
@@ -118,12 +142,22 @@ class EnrollView(View):
                     last_seen=timezone.now(), agent_version=str(data.get("version", ""))[:20],
                     system={"hostname": host, "os": str(data.get("os", "")).replace("\x00", "")[:200]})
             audit.log("enroll", srv, detail=f"{srv.ip} {srv.system['os']}")
-        return JsonResponse({"reason": refusal(srv, machine)})
+        reason, fields = refusal(srv, machine), {"last_seen": timezone.now()}
+        if srv.status == "rejected" or reason == "machine":
+            return JsonResponse({"reason": reason})
+        if not srv.last_inventory:  # the first part of the agent (install.sh) says why the whole one is not there yet
+            srv.system["problem"] = clean_problem(data.get("problem"))
+            fields["system"] = srv.system
+        Server.objects.filter(pk=srv.pk).update(**fields)
+        # approved: the token and the fingerprint of the whole agent, which is then downloaded from here
+        return JsonResponse({"reason": reason} if reason else {"reason": "", "token": srv.next_token or None, "sha256": agent_script()[1]})
 
 
 class SelfView(AgentView):
     def post(self, request):
-        return HttpResponse(agent_script()[0], content_type="application/octet-stream")
+        raw, sha = agent_script()
+        guard.given(self.server, sha)
+        return HttpResponse(raw, content_type="application/octet-stream")
 
 
 class CheckinView(AgentView):
@@ -139,6 +173,7 @@ class CheckinView(AgentView):
             audit.log("seen_accounts_on" if data.get("allow_accounts") else "seen_accounts_off", srv)
         self.seen(agent_version=str(data.get("version", ""))[:20], allow_updates=bool(data.get("allow_updates", True)),
                   allow_self_update=bool(data.get("allow_self_update", False)), allow_accounts=bool(data.get("allow_accounts", False)), ip=client_ip(request))
+        guard.check(srv, data)
         stamp = restored.check(srv, data.get("stamp"))
         # sent / running are offered again until the result is here; the agent never runs the same job twice
         with transaction.atomic():
@@ -153,7 +188,9 @@ class CheckinView(AgentView):
             "inventory": age is None or age >= st.inventory_minutes,
             "watch": events.watch(srv),
             "notice": st.notice(srv),
-            "token": srv.next_key or None,  # a new token made in NetBox: the agent saves it and uses it
+            "guard": True,  # the report about a changed file is saved
+            "nobody": srv.testing and srv.accounts_on,  # the message for who has no account there; for now only test servers (owner)
+            "token": srv.next_token or None,  # a new token made in NetBox: the agent saves it and uses it
             "job": {"id": job.pk, "action": job.action, "packages": job.packages, "params": keylines.params(job),
                     **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None,
         })
@@ -248,6 +285,8 @@ class JobView(AgentView):
                     AccountOwner.objects.update_or_create(server=self.server, username=job.params["user"], defaults={"person": person, "service": False})
             if job.action == "user_delete" or job.action.startswith("backup_"):
                 backups.finished(job, data.get("base"))
+            if job.action == "reboot" and status == "ok":  # the list from the server comes a moment later
+                Server.objects.filter(pk=self.server.pk).update(reboot_required=False)
             if job.action == "root_password":
                 rootpw.finished(job)
             if job.action in Job.SOURCE_ACTIONS and isinstance(data.get("base"), dict):

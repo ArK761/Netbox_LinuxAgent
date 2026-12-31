@@ -20,17 +20,19 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.36" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.37" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
 ```
 Príkaz zapíše do `/opt/netbox/local_requirements.txt` aj tento riadok (ostatné nechá tak), aby plugin ostal po aktualizácii NetBoxu:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.36
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.37
 ```
 
 ## 2. Agent (každý Linux server)
 1. NetBox → **Linux Agent → Servery → Pridať server** → **Kopírovať**. Príkaz je rovnaký pre všetky servery, žiadny token v ňom nie je.
-2. Spusti ho na serveri. Server sa sám objaví v NetBoxe medzi čakajúcimi.
-3. Klikni **Potvrdiť**. NetBox vygeneruje token iba pre tento server a agent si ho sám stiahne.
+2. Spusti ho na serveri. Dá tam iba malú inštalačku, server sa objaví v NetBoxe medzi čakajúcimi.
+3. Klikni **Potvrdiť** a zadaj PIN. Server dostane vlastný token a celého agenta si stiahne z NetBoxu sám. Netreba na ňom nič ďalšie.
+
+Pridávať a odoberať servery môže iba správca: NetBox UserPIN → **Chránené oblasti** → Linux Agent → profil **Administrator**. Ostatným daj **Read**.
 
 **Výmena tokenu:** pri serveri **Vygenerovať nový token**, agent si ho sám stiahne a starý prestane platiť.
 Preinštalovaný server sa objaví znova, tlačidlom **Je to preinštalovaný …** si nechá históriu.

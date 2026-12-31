@@ -58,6 +58,11 @@ def params(job):
     return job.params
 
 
+def nobody(owner):
+    """A key can appear on a server by itself, so it is not offered anywhere else before a person is behind it."""
+    return "" if owner else t("nikomu nepatrí, najprv ho priraď osobe", "belongs to nobody, first assign it to a person")
+
+
 def offer():
     """Keys to choose from. why = the reason why this one cannot be chosen."""
     have, rows = set(KeyLine.objects.values_list("fp", flat=True)), []
@@ -67,7 +72,7 @@ def offer():
         if k["type"] == "ssh-dss" or k["type"] == "ssh-rsa" and k["bits"] < 2048:
             continue
         k["names"] = list(dict.fromkeys(s.name for s, _u, _p in k["places"]))
-        k["why"] = "" if k["fp"] in have else t("má obmedzenia, neprenáša sa", "has restrictions, cannot be carried") if k.get("options") else t(
+        k["why"] = nobody(k["owner"]) or "" if k["fp"] in have else t("má obmedzenia, neprenáša sa", "has restrictions, cannot be carried") if k.get("options") else t(
             f"aktualizuj agenta na {k['names'][0]}", f"update the agent on {k['names'][0]}")
         rows.append(k)
     seen = {k["fp"] for k in rows} | _fps(u for x in Server.objects.values_list("users", flat=True) for u in x)
@@ -76,5 +81,5 @@ def offer():
             owner = KeyOwner.objects.filter(fp=k["fp"]).select_related("person").first()
             if k["fp"] in have and k["fp"] not in seen and not (owner and (owner.mailed or owner.person.ended)):
                 seen.add(k["fp"])
-                rows.append({"type": k["fp"], **k, "owner": owner, "names": [t(f"{srv.name} predtým", f"{srv.name} before")], "why": ""})
+                rows.append({"type": k["fp"], **k, "owner": owner, "names": [t(f"{srv.name} predtým", f"{srv.name} before")], "why": nobody(owner)})
     return sorted(rows, key=lambda k: (bool(k["why"]), -len(k["names"]), k["comment"].lower()))

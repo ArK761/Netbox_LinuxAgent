@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.31"
+VERSION = "0.9.37"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -123,6 +123,143 @@ def read(path, limit=65536):
             return f.read(limit)
     except (OSError, ValueError):
         return ""
+
+
+def put(path, raw, mode=0o600):
+    """Bytes into a file of ours, readable only for root from the first moment. Whole or not at all."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path))  # 0600, never a file or a link that is there already
+    with os.fdopen(fd, "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- the agent guards its own file (owner, 0.9.37)
+
+class Guard:
+    """Somebody else changed the file of the agent: the right one is put back and NetBox learns it. Nobody is disconnected.
+    NetBox compares the fingerprint at every contact on its own. Who is a full root can stop the agent first, that is not solved here."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.good, self.sha, self.seen, self.report, self.said = b"", "", None, None, ""
+
+    @property
+    def me(self):
+        return os.path.realpath(__file__)
+
+    def files(self, name):
+        return os.path.join(STATE_DIR, name)
+
+    def trouble(self, text):
+        if text != self.said:
+            log("guard: " + text)
+        self.said = text
+
+    def load(self):
+        try:
+            data = json.loads(read(self.files("guard.json")) or "{}")
+        except ValueError:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def save(self):
+        put(self.files("guard.json"), json.dumps({"sha": self.sha, "report": self.report}).encode())
+
+    @staticmethod
+    def bytes_of(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read(5 << 20)
+        except OSError:
+            return b""
+
+    def accept(self, raw):
+        """The right file from now on: the first start, an update from NetBox."""
+        with self.lock:
+            self.good, self.sha, self.seen = raw, hashlib.sha256(raw).hexdigest(), None
+            put(self.files("agent.good"), raw)
+            self.save()
+
+    def start(self):
+        """True = the file was changed while the agent did not run and the right one is back."""
+        with self.lock:
+            if self.me.startswith("/usr/") and os.stat(self.me).st_mode & 0o077:
+                os.chmod(self.me, 0o700)  # till 0.9.36 everybody could read it
+            saved, mine = self.load(), self.bytes_of(self.me)
+            self.report = saved.get("report") if isinstance(saved.get("report"), dict) else None
+            want, kept = saved.get("sha"), self.bytes_of(self.files("agent.good"))
+            if not want or want == hashlib.sha256(mine).hexdigest():
+                self.accept(mine)
+                return False
+            back = hashlib.sha256(kept).hexdigest() == want
+            if back:
+                put(self.files("agent.changed"), mine)
+                put(self.me, kept, 0o700)
+                self.good, self.sha = kept, want
+            else:  # nothing to put back: NetBox sees a wrong fingerprint and offers the right agent
+                self.good, self.sha = mine, hashlib.sha256(mine).hexdigest()
+            self.note("changed while the agent did not run", back)
+            return back
+
+    def note(self, what, back):
+        old = self.report or {}
+        self.report = {"at": int(time.time()), "n": old.get("n", 0) + 1, "what": what, "back": back, "who": sorted({*old.get("who", []), *who_is_here()})[:20]}
+        self.save()
+        log("SECURITY: the file of the agent was %s%s" % (what, ", the right one is back" if back else ""))
+
+    def look(self):
+        """Every few seconds, only what the file system says about the file; it is read when that differs."""
+        with self.lock:
+            if not self.good:  # --once: only says what file it is
+                self.sha = hashlib.sha256(self.bytes_of(self.me)).hexdigest()
+                return
+            try:
+                st = os.stat(self.me)
+                now = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+            except OSError:
+                now = ()
+            if now and now == self.seen:
+                return
+            there = self.bytes_of(self.me)
+            if now and there == self.good:
+                self.seen = now
+                return
+            if there:
+                put(self.files("agent.changed"), there)  # for who looks into it, it is never started
+            put(self.me, self.good, 0o700)
+            self.seen = None
+            self.note("changed" if now else "deleted", True)
+
+    def told(self, report):
+        with self.lock:
+            if self.report == report:
+                self.report = None
+                self.save()
+
+
+GUARD = Guard()
+
+
+def who_is_here():
+    """Who has an open ssh connection now: "name address"."""
+    res = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        m = re.match(r"sshd(?:-session)?: ([\w.@-]{1,64})(?: \[priv\]|@)", read("/proc/%s/cmdline" % pid))
+        try:
+            if m and os.stat("/proc/" + pid).st_uid == 0:
+                res.add(m.group(1))
+        except OSError:
+            pass
+    code, out = run(["who"], 20)
+    for line in out.splitlines() if code == 0 else ():
+        m = re.match(r"^(\S{1,64})\s+(\S+).*?(?:\(([^()]{1,60})\))?$", line)
+        if m:
+            res.discard(m.group(1))
+            res.add("%s %s" % (m.group(1), m.group(3) or m.group(2)))
+    return sorted(res)[:20]
 
 
 # ---------------------------------------------------------------- packages
@@ -376,7 +513,7 @@ def system():
         "cpus": os.cpu_count() or 0, "mem_total": int(mem.get("MemTotal", 0)) * 1024,
         "mem_available": int(mem.get("MemAvailable", 0)) * 1024, "disks": disks,
         "uptime": int(float(up[0])) if up else 0, "ips": ["%s %s" % x for x in ips][:50], "manager": manager(),
-        "kernel_missing": kernel_missing(), "root_ssh": ssh.get("permitrootlogin", ""), "root_says": "yes" if ssh.get("banner") == ROOT_BANNER else "",
+        "kernel_missing": kernel_missing(), "root_ssh": ssh.get("permitrootlogin", ""), "root_says": "yes" if ssh.get("banner") == ROOT_BANNER else "", "nobody": NOBODY.state,
     }
 
 
@@ -1076,6 +1213,114 @@ def root_says_again():
             write_sshd(notice_frame(ROOT_SAYS, False), ROOT_BANNER)
         except OSError as e:
             log("the message for root was not written: %s" % e)
+
+
+# Who has no account here learns it at once and is never asked for a password (owner, 0.9.37). Always English, no colours, never a hint where
+# else he may log in and never the name of the server.
+NOBODY_FILE = "/etc/ssh/sshd_config.d/00-netbox-linux-agent-nobody.conf"
+NOBODY_BANNER = "/etc/ssh/netbox-linux-agent-nobody.txt"
+NOBODY_SAYS = """!!!  STOP - ACCESS DENIED  !!!
+You have NO account on this server.
+
+DO NOT log in here.
+DO NOT try again.
+
+Every attempt is recorded.
+
+Guard         Linux Agent
+Managed       NetBox"""
+NOBODY_TEST = "nla-no-such-name"
+
+
+class Nobody:
+    """The message for names that do not exist on this server. A new sshd knows by itself what is no name (Match Invalid-User); an older one gets
+    the list of all accounts, so it is written again as soon as /etc/passwd changes. Accounts that exist are never concerned."""
+
+    def __init__(self):
+        self.want, self.seen, self.state, self.said = None, None, "", ""
+        self.lock = threading.RLock()
+
+    def trouble(self, text):
+        if text != self.said:
+            log("the message for unknown names: " + text)
+        self.said = self.state = text
+
+    @staticmethod
+    def match():
+        """The line Match, or ValueError with the reason why it cannot be here."""
+        if openssh_version() >= (10, 0):
+            return "Match Invalid-User"
+        line = next((x for x in read("/etc/nsswitch.conf").splitlines() if x.split("#")[0].strip().startswith("passwd:")), "passwd: files")
+        others = set(re.sub(r"\[[^\]]*\]", "", line.split("#")[0].split(":", 1)[1]).split()) - {"files", "compat", "systemd"}
+        if others or glob.glob("/var/lib/systemd/home/*.identity"):
+            raise ValueError("this server has accounts from elsewhere (%s), sshd here cannot tell who exists" % (", ".join(sorted(others)) or "systemd-homed"))
+        names = [x.split(":", 1)[0] for x in read("/etc/passwd", 1 << 24).splitlines() if x.strip()]
+        if "root" not in names or not all(re.match(r"^[A-Za-z0-9_][\w.$-]{0,63}\Z", x) for x in names):
+            raise ValueError("an account here has a name that cannot be written into sshd_config")
+        return "Match User *," + ",".join("!" + x for x in dict.fromkeys(names))
+
+    def look(self):
+        with self.lock:
+            if self.want is None:  # NetBox has not answered yet: what was on goes on, a new account must get in also without NetBox
+                if "Banner" not in read(NOBODY_FILE, 1 << 24):
+                    return
+                self.want = True
+            try:
+                st = os.stat("/etc/passwd")
+                now = (self.want, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, int(time.time() // 3600))
+            except OSError:
+                return
+            if now != self.seen:
+                self.seen = now
+                try:
+                    self.write()
+                    self.state, self.said = "on" if self.want else "", ""
+                except (ValueError, OSError) as e:
+                    self.trouble(str(e))
+
+    @staticmethod
+    def really(name, invalid=False):
+        conf = {}
+        for line in run(["sshd", "-T", "-C", "user=%s,host=example,addr=203.0.113.1%s" % (name, ",invalid-user" if invalid else "")], 20)[1].splitlines():
+            key, _, value = line.partition(" ")
+            conf.setdefault(key.lower(), []).append(value.strip())
+        return conf
+
+    def write(self):
+        old = read(NOBODY_FILE, 1 << 24)
+        if not self.want and old in ("", SSHD_OFF):
+            return
+        if not sshd_config():
+            raise ValueError("there is no sshd or its configuration is wrong")
+        if not os.path.isdir(os.path.dirname(NOBODY_FILE)):
+            raise ValueError("this sshd does not read /etc/ssh/sshd_config.d")
+        new = SSHD_OFF
+        if self.want:
+            match = self.match()
+            invalid = match == "Match Invalid-User"
+            if not {*self.really(NOBODY_TEST, invalid).get("authenticationmethods", ["any"])} <= {"any", "publickey"}:
+                raise ValueError("sshd here has its own AuthenticationMethods")
+            new = ("# netbox-linux-agent: names that do not exist here, nobody else is concerned\n"
+                   "%s\n  Banner %s\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n") % (match, NOBODY_BANNER)
+            text = notice_frame(NOBODY_SAYS, False)
+            if GUARD.bytes_of(NOBODY_BANNER) != text.encode():
+                write_sshd(text, NOBODY_BANNER)
+        if new == old:
+            return
+        people = (["root"] + [u["name"] for u in users() if u["human"] and u["uid"]])[:30]
+        before = {x: self.really(x) for x in people}
+        write_sshd(new, NOBODY_FILE)
+        good = run(["sshd", "-t"])[0] == 0 and {x: self.really(x) for x in people} == before
+        if good and self.want:
+            conf = self.really(NOBODY_TEST, invalid)
+            good = conf.get("banner") == [NOBODY_BANNER] and conf.get("passwordauthentication") == ["no"] and conf.get("kbdinteractiveauthentication") == ["no"]
+        if not good or not reload_sshd():
+            write_sshd(old or SSHD_OFF, NOBODY_FILE)
+            reload_sshd()
+            raise ValueError("sshd did not take it, everything is as before")
+
+
+NOBODY = Nobody()
 
 
 def lock_file():
@@ -2103,8 +2348,9 @@ def login_check(what):
         x["tries"], x["last"] = (0, 0) if what == "good" else (x.get("tries", 0) + 1, int(now))
         if x["tries"] >= LOGIN_TRIES:
             x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
-    if what == "bad" or u.get("tries"):
-        st = login_state(change)
+    st = login_state(change if what == "bad" or u.get("tries") else None)
+    if what == "good" and st["users"][name].get("blocked", 0) > now:  # blocked meanwhile by other connections opened at once
+        return 1
     if what == "bad" and st["users"][name].get("blocked", 0) > now:
         try:
             time_hold(name, True)
@@ -2291,6 +2537,11 @@ def time_keeper():
             time_tick()
         except Exception as e:  # noqa: BLE001 - the time must be kept whatever happens
             log("calendar: %s: %s" % (type(e).__name__, e))
+        for what in (GUARD, NOBODY):
+            try:
+                what.look()
+            except Exception as e:  # noqa: BLE001
+                what.trouble("%s: %s" % (type(e).__name__, e))
         time.sleep(15)
 
 
@@ -2359,8 +2610,6 @@ def login_window():
         pin = (login_state()["users"].get(name) or {}).get("pin") or {}
         return pin if pin.get("until", 0) > time.time() and pin.get("tries", 0) < LOGIN_TRIES else None
 
-    def one_more(data):
-        data["users"][name]["pin"]["tries"] += 1
     while True:
         pin = allowed()
         if not pin:
@@ -2369,9 +2618,17 @@ def login_window():
         if not pin["hash"]:
             break
         typed = re.sub(r"[\s-]", "", getpass.getpass(w["pin"])).upper()
-        login_state(one_more)  # counted before it is compared, so a cut connection gives no free try
         salt, _, good = pin["hash"].partition("$")
-        if hmac.compare_digest(pin_hash(typed, salt), good):
+        right, passed = hmac.compare_digest(pin_hash(typed, salt), good), []
+
+        def judge(data):
+            """Counted and judged at once: many windows opened together have five tries together, not five each."""
+            now = (data["users"].get(name) or {}).get("pin") or {}
+            if now.get("hash") == pin["hash"] and now.get("until", 0) > time.time() and now.get("tries", 0) < LOGIN_TRIES:
+                now["tries"] = now.get("tries", 0) + 1
+                passed.append(right)
+        login_state(judge)
+        if passed == [True]:
             break
         print(w["badpin"])
     secret = base64.b32encode(secrets.token_bytes(20)).decode()
@@ -2540,10 +2797,12 @@ def parse_events(rows, units=()):
             elif text.startswith("pam_unix(sshd:session): session closed for user "):
                 ev = {"kind": "logout", "user": text.split("user ", 1)[1].split("(")[0].strip(), "ip": address.pop(pid, "")}
             else:
-                m = (re.match(r"^Connection (?:closed|reset) by (?:authenticating|invalid) user (\S*) (\S+) port", text)
-                     or re.match(r"^Disconnect(?:ed|ing) (?:from )?(?:authenticating|invalid) user (\S*) (\S+) port", text))
+                m = (re.match(r"^Connection (?:closed|reset) by (authenticating|invalid) user (\S*) (\S+) port", text)
+                     or re.match(r"^Disconnect(?:ed|ing) (?:from )?(authenticating|invalid) user (\S*) (\S+) port", text))
                 if m:
-                    ev = {"kind": "login_failed", "user": m.group(1), "ip": m.group(2)}
+                    ev = {"kind": "login_failed", "user": m.group(2), "ip": m.group(3)}
+                    if m.group(1) == "invalid":  # there is no such account here
+                        ev["nobody"] = True
         elif tag == "sudo" and (uid == "0" or d.get("_EXE") in SUDO_FILES):
             ev = sudo_event(text)
             if ev and ev["kind"] == "sudo":
@@ -2572,9 +2831,15 @@ def parse_events(rows, units=()):
 
 def group_events(events):
     """The same thing more times in ten minutes = one event with a count; refused logins once for an address and hour."""
-    res = {}
+    res, tried = {}, {}
     for e in events:
-        key = ("login_failed", e["ip"], e["t"] // 3600) if e["kind"] == "login_failed" else (e["t"] // 600,) + tuple(e.get(k, "") for k in ("kind", "user", "target", "ip", "fp", "text"))
+        if e.get("nobody"):  # every name has its own row; somebody who tries hundreds of them only the first ones
+            names = tried.setdefault((e["ip"], e["t"] // 3600), set())
+            if len(names) < 20:
+                names.add(e["user"])
+            if e["user"] not in names:
+                e = {k: v for k, v in e.items() if k != "nobody"}
+        key = ("login_failed", e["ip"], e["t"] // 3600, e["user"] if e.get("nobody") else None) if e["kind"] == "login_failed" else (e["t"] // 600,) + tuple(e.get(k, "") for k in ("kind", "user", "target", "ip", "fp", "text"))
         if key not in res:
             res[key] = dict(e, n=0, names=[])
         r = res[key]
@@ -3164,13 +3429,27 @@ class Agent:
         with self.http.open(req, timeout=60) as r:
             return r.read(limit)
 
-    def post(self, path, data):
+    def post(self, path, data, timeout=60):
         body = gzip.compress(json.dumps(data).encode())
         req = urllib.request.Request(self.url + path, data=body, headers={
             "Content-Type": "application/json", "Content-Encoding": "gzip", "Authorization": "Token " + self.conf["KEY"], "X-Agent-Machine": machine_id(),
             "User-Agent": "netbox-linux-agent/" + VERSION})
-        with self.http.open(req, timeout=60) as r:
+        with self.http.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
+
+    began, reached = 0, True
+
+    def starting(self):
+        """After the start until the first answer of NetBox, five minutes at most: the network is just coming up, so it is tried all the time (owner, 0.9.37)."""
+        return not self.reached and time.monotonic() - self.began < 300
+
+    def back(self, job):
+        """The server was rebooted from NetBox and this is the first contact after it: NetBox learns that before anything else."""
+        try:
+            saved = json.loads(read(os.path.join(STATE_DIR, "job.json"), 1 << 22) or "{}")
+        except ValueError:
+            return False
+        return saved.get("id") == job["id"] and "boot" in saved and saved["boot"] != boot_id()
 
     def send_inventory(self, force=False):
         stamp = package_stamp()  # before reading, so a change made meanwhile is sent the next time
@@ -3235,17 +3514,17 @@ class Agent:
         if not re.match(r"^[0-9a-f]{64}$", want or "") or hashlib.sha256(raw).hexdigest() != want:
             return "failed", "the downloaded agent does not match its checksum, nothing changed"
         new = me + ".new"
-        with open(new, "wb") as f:
-            f.write(raw)
+        put(new, raw, 0o700)  # only root reads it
         try:
-            os.chmod(new, 0o755)
             p = subprocess.run([sys.executable, new, "--check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, timeout=120)
             text = p.stdout.decode("utf-8", "replace")[-2000:]
             if p.returncode:
                 return "failed", "the new agent does not work here, the old one stays:\n" + text
             shutil.copy2(me, me + ".old")
-            os.replace(new, me)
+            with GUARD.lock:
+                os.replace(new, me)
+                GUARD.accept(raw)
         finally:
             if os.path.exists(new):
                 os.unlink(new)
@@ -3384,10 +3663,15 @@ class Agent:
         self.say("")
         if ans.get("token"):
             self.take_token(ans["token"])
+        if ans.get("job") and self.back(ans["job"]):  # the list of packages may take minutes, it goes at the next contact, in a second
+            return self.handle(ans["job"]) or 1
+        if isinstance(ans.get("nobody"), bool):  # not from an older NetBox
+            NOBODY.want = ans["nobody"] and not yes(self.conf["FORBID_ACCOUNTS"])
+            NOBODY.look()
         codes = login_states()  # somebody has just finished the first login, or is blocked: NetBox knows it in a minute
-        if ans.get("inventory") or self.fresh or codes != self.codes or self.packages_changed():
+        if ans.get("inventory") or self.fresh or codes != self.codes or NOBODY.state != self.nobody or self.packages_changed():
             self.send_inventory()
-            self.fresh, self.codes = False, codes
+            self.fresh, self.codes, self.nobody = False, codes, NOBODY.state
         root_says_again()
         write_root_hint()
         if isinstance(ans.get("notice"), str):  # not from an older NetBox
@@ -3403,6 +3687,7 @@ class Agent:
             return self.handle(ans["job"]) or 1  # maybe another job waits
         return min(max(int(ans.get("interval", 60)), 10), 3600)
 
+    nobody = ""
     codes = {}  # the logins with a code NetBox knows about
     events_at = programs_at = 0
     events_error = ""
@@ -3491,9 +3776,14 @@ class Agent:
             stamp = json.loads(read(path) or "{}")
         except ValueError:
             stamp = {}
-        ans = self.post("checkin/", {"stamp": stamp, "version": VERSION, "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+        GUARD.look()
+        said = GUARD.report
+        ans = self.post("checkin/", {"stamp": stamp, "version": VERSION, "sha256": GUARD.sha, **({"guard": said} if said else {}), "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
                                       "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
-                                      "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])})
+                                      "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])}, 10 if self.starting() else 60)
+        self.reached = True
+        if said and ans.get("guard") is True:
+            GUARD.told(said)
         if isinstance(ans.get("stamp"), dict):
             try:
                 self.save(path, ans["stamp"])
@@ -3573,9 +3863,28 @@ def explain(e):
     return "NetBox not reachable: %s" % e
 
 
+UNIT_FILE = "/etc/systemd/system/netbox-linux-agent.service"
+
+
+def start_early():
+    """Till 0.9.36 the unit waited for network-online.target, after a boot that may be two minutes. The agent tries on its own until the network is there."""
+    old = read(UNIT_FILE)
+    new = old.replace("After=network-online.target\nWants=network-online.target\n", "After=network.target\n")
+    if new != old:
+        put(UNIT_FILE, new.encode(), 0o644)
+        run(["systemctl", "daemon-reload"], 60)
+
+
 def daemon(agent):
     log("netbox-linux-agent %s, NetBox %s" % (VERSION, agent.url))
-    down, agent.fresh = "", True
+    down, agent.fresh, agent.began, agent.reached = "", True, time.monotonic(), False
+    if GUARD.start():
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable] + sys.argv)  # the right file is back, so go on with it
+    try:
+        start_early()
+    except OSError as e:
+        log("the unit was not changed: %s" % e)
     threading.Thread(target=time_keeper, daemon=True).start()
     while True:
         try:
@@ -3587,7 +3896,7 @@ def daemon(agent):
             msg = explain(e) if isinstance(e, OSError) else "%s: %s" % (type(e).__name__, e)
             if msg != down:  # logged once, not every minute
                 log(msg)
-            down, wait = msg, 60
+            down, wait = msg, 2 if agent.starting() else 60
         time.sleep(wait)
 
 

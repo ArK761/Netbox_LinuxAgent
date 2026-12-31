@@ -23,7 +23,7 @@ menu = PluginMenu(
         _item("jobs", "Úlohy", "Jobs", "view_job"),
         _item("audit", "Audit", "Audit log", "manage_server"),
         _item("mail", "Mail", "Mail", "manage_server"),
-        _item("settings", "Nastavenia", "Settings", "change_settings"),
+        _item("settings", "Nastavenia", "Settings", "manage_server"),
     )),),
     icon_class="mdi mdi-penguin",
 )

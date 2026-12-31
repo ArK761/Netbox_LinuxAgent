@@ -56,6 +56,8 @@ class Base(TestCase):
         return Server.objects.create(name=name, key_hash=hash_key(key), **kw), key
 
     def agent(self, path, data, key=None, status=200, extra=None):
+        if path == "checkin/" and data.get("version") == __version__:
+            data = {"sha256": agent_file.agent_script()[1], **data}
         r = self.client.post(API + path, gzip.compress(json.dumps(data).encode()), content_type="application/json",
                              headers={"Authorization": "Token " + (key or self.key), "Content-Encoding": "gzip", **(extra or {})})
         self.assertEqual(r.status_code, status, r.content[:300])
@@ -110,8 +112,7 @@ class AgentAPI(Base):
         self.assertNotContains(page, 'value="reboot"')
         self.client.post(run, {"action": "reboot"})
         self.assertEqual(Job.objects.count(), 1)
-        self.agent("inventory/", {**INV, "reboot_required": False})
-        self.agent(f"job/{job.pk}/", {"status": "ok"})
+        self.agent(f"job/{job.pk}/", {"status": "ok"})  # the first thing after the boot, the list of packages comes later (owner, 0.9.37)
         page = self.client.get(self.srv.get_absolute_url())
         self.assertNotContains(page, "Reštartuje sa")
         self.assertNotContains(page, 'value="reboot"')
@@ -257,7 +258,12 @@ class AgentAPI(Base):
         self.agent("enroll/", {"hostname": "web1"}, key=tmp)
         new = Server.objects.get(name="web1-2")
         self.client.force_login(self.admin)
-        self.client.post(reverse("plugins:netbox_linux_agent:server_approve", args=[new.pk]), {"do": "replace", "old": self.srv.pk})
+        replace = reverse("plugins:netbox_linux_agent:server_approve", args=[new.pk]), {"do": "replace", "old": self.srv.pk}
+        self.client.post(*replace)
+        self.agent("checkin/", {})  # the real server still reports: nobody takes its place
+        self.assertEqual(AuditEvent.objects.get(code="server_refused").ok, False)
+        Server.objects.filter(pk=self.srv.pk).update(last_seen=timezone.now() - timedelta(minutes=10))
+        self.client.post(*replace)
         self.agent("checkin/", {}, status=403)
         self.assertTrue(self.agent("checkin/", {}, key=tmp)["token"])
         self.assertEqual(Server.objects.get().pk, self.srv.pk)
@@ -265,6 +271,109 @@ class AgentAPI(Base):
     def test_queue_is_limited(self):
         Server.objects.bulk_create([Server(name=f"x{i}", status="pending", key_hash=str(i)) for i in range(100)])
         self.assertIn("too many", self.agent("enroll/", {"hostname": "y"}, key=secrets.token_urlsafe(32))["reason"])
+
+    def test_installer(self):
+        """The first part (install.sh) gets the token and the fingerprint of the whole agent only after the approval, then it downloads it."""
+        tmp, m1 = secrets.token_urlsafe(32), {"X-Agent-Machine": "a" * 32}
+        ask = lambda key=tmp, extra=m1, **data: self.agent("enroll/", {"hostname": "n1", "os": "Debian 13", **data}, key=key, extra=extra)  # noqa: E731
+        self.assertEqual(ask(), {"reason": "pending"})
+        srv = Server.objects.get(name="n1")
+        Server.objects.filter(pk=srv.pk).update(last_seen=timezone.now() - timedelta(hours=23))
+        ask()
+        srv.refresh_from_db()
+        self.assertTrue(srv.online)  # it waits on
+        self.client.force_login(self.admin)
+        self.client.post(reverse("plugins:netbox_linux_agent:server_approve", args=[srv.pk]), {"do": "approve"})
+        self.assertContains(self.client.get(srv.get_absolute_url()), "trvá to asi minútu")
+        self.assertEqual(ask(extra={"X-Agent-Machine": "b" * 32}), {"reason": "machine"})  # the key alone is not enough
+        got = ask(problem="python cannot <b>be</b> installed")
+        self.assertContains(self.client.get(srv.get_absolute_url()), "python cannot bbe/b installed")
+        self.assertEqual(got["sha256"], agent_file.agent_script()[1])
+        self.assertEqual(ask(key=got["token"])["token"], None)  # the token is in use
+        self.agent("checkin/", {}, key=tmp, extra=m1, status=403)
+        r = self.client.post(API + "self/", headers={"Authorization": "Token " + got["token"], **m1})
+        self.assertEqual(hashlib.sha256(r.content).hexdigest(), got["sha256"])
+
+    def test_agent_guards_itself(self):
+        """A changed file of the agent: audit, one mail to the chosen people, a warning at the server. An update from NetBox is no alarm."""
+        boss = get_user_model().objects.create_user("boss", email="boss@firma.sk", is_superuser=True)
+        Settings.load().save()
+        Settings.load().mail_admins.add(boss)
+        page, close = self.srv.get_absolute_url(), reverse("plugins:netbox_linux_agent:alarm", args=[self.srv.pk])
+        self.client.force_login(self.admin)
+
+        def contact(**data):
+            return self.agent("checkin/", {"version": __version__, "allow_self_update": True, **data})
+
+        def rows():
+            return AuditEvent.objects.filter(code="seen_agent_changed")
+
+        with mock.patch.object(mailer, "send") as send:
+            contact()
+            contact(sha256="", version="0.9.31")  # an old agent does not know it
+            self.assertFalse(rows().exists())
+            self.assertTrue(contact(guard={"n": 2, "what": "changed", "back": True, "who": ["eva 192.0.2.5"]})["guard"])
+            self.assertIn("eva 192.0.2.5", rows().get().detail)
+            self.assertContains(self.client.get(page), "Správny agent je späť")
+            contact(guard={"n": 1, "what": "deleted", "who": "x"})
+            self.assertEqual((rows().count(), send.call_count, send.call_args[0][0]), (2, 1, "boss@firma.sk"))  # one mail until it is closed
+            self.client.post(close)
+            self.assertNotContains(self.client.get(page), "Niekto zmenil")
+            for bad in ("e" * 64, "e" * 64, ""):  # another agent runs there, or it says nothing about itself
+                contact(sha256=bad)
+            self.assertEqual((rows().count(), send.call_count), (3, 2))
+            self.client.post(close)  # not before it is right again
+            self.assertContains(self.client.get(page), "Vrátiť správneho agenta")
+            contact()
+            self.assertContains(self.client.get(page), "Vybavené, skryť")
+            self.client.post(close)
+            with mock.patch("netbox_linux_agent.agent_file.agent_script", return_value=(b"new", "f" * 64)):
+                contact(sha256=self.given())  # a newer plugin, the agent is still the one from before
+            self.assertEqual(rows().count(), 3)
+
+    def given(self):
+        return Server.objects.get(pk=self.srv.pk).agent_shas[-1]
+
+    def test_nobody(self):
+        """A name that is not on the server: its own row in the audit and whose name it is."""
+        eva = Person.objects.create(name="Eva", login="eva-lu", email="eva@firma.sk", source="user")
+        now = int(time.time())
+        bad = [{"kind": "login_failed", "user": u, "ip": "192.0.2.9", "t": now, "n": 1, "nobody": True} for u in ("eva-lu", "oracle")]
+        self.agent("events/", {"events": bad + [{"kind": "login_failed", "user": "", "text": "root", "ip": "192.0.2.9", "t": now, "n": 3}]})
+        self.agent("events/", {"events": [{**bad[0], "t": now + 1}]})
+        rows = {(e.account, e.person, e.detail, e.count) for e in AuditEvent.objects.filter(code="ev_login_failed")}
+        self.assertEqual(rows, {("eva-lu", eva, "nemá tu účet", 2), ("oracle", None, "nemá tu účet", 1), ("", None, "root", 3)})
+        self.assertFalse(self.agent("checkin/", {})["nobody"])
+        for testing, on, result in ((True, False, False), (True, True, True), (False, True, False)):  # for now only test servers
+            Server.objects.filter(pk=self.srv.pk).update(testing=testing, accounts_on=on)
+            self.assertEqual(self.agent("checkin/", {})["nobody"], result)
+
+    def test_fake_servers(self):
+        """Anybody in the network can ask for approval: five from one address, only a short message, away after a day."""
+        def ask(ip):
+            return self.agent("enroll/", {"hostname": "x"}, key=secrets.token_urlsafe(32), extra={"X-Real-IP": ip})["reason"]
+
+        self.assertEqual([ask("192.0.2.9") for _ in range(6)][4:], ["pending", "too many servers wait for approval"])
+        self.assertEqual([ask(f"2001:db8::{i}") for i in range(1, 7)][4:], ["pending", "too many servers wait for approval"])  # one /64 is one neighbour
+        self.assertEqual(ask("192.0.2.10"), "pending")
+        self.assertEqual(Server.objects.filter(status="pending").count(), 11)
+        Server.objects.filter(status="pending").update(last_seen=timezone.now() - timedelta(hours=25))
+        self.assertEqual(ask("192.0.2.9"), "pending")
+        self.assertEqual(Server.objects.filter(status="pending").count(), 1)
+        big = {"hostname": "x", "os": "x" * 70000}
+        self.assertEqual(self.agent("enroll/", big, key=secrets.token_urlsafe(32), status=400)["error"], "too big")  # packed it is small
+        r = self.client.post(API + "enroll/", json.dumps(big), content_type="application/json", headers={"Authorization": "Token " + "x" * 40})
+        self.assertEqual(r.status_code, 400)
+        self.agent("enroll/", {"hostname": "x"}, key=secrets.token_urlsafe(32), extra={"X-Real-IP": "nonsense"})
+
+    def test_token_is_not_in_the_database(self):
+        self.srv.new_token()
+        self.srv.refresh_from_db()
+        token = self.agent("checkin/", {})["token"]
+        self.assertNotIn(token, repr(Server.objects.values().get()))
+        self.agent("checkin/", {}, key=self.srv.next_key, status=403)  # what is in the database opens nothing
+        self.agent("checkin/", {}, key=token)
+        self.agent("checkin/", {}, status=403)
 
     def test_agent_update(self):
         self.client.force_login(self.admin)
@@ -345,6 +454,73 @@ class Pages(Base):
         for u in (self.url("server_run", self.srv.pk), self.url("server_delete", self.srv.pk), self.url("server_token", self.srv.pk), self.url("server_approve", self.srv.pk), self.url("servers")):
             self.assertEqual(self.client.post(u, {"action": "update_all", "pk": self.srv.pk}).status_code, 403)
         self.assertEqual(Job.objects.count(), 0)
+
+    def limited(self, name, perms, constraints=None):
+        user = get_user_model().objects.create_user(name)
+        for model, actions in perms.items():
+            perm = ObjectPermission.objects.create(name=name + model, actions=actions, constraints=constraints)
+            perm.object_types.set(ObjectType.objects.filter(app_label="netbox_linux_agent", model=model))
+            perm.users.add(user)
+        return user
+
+    def test_only_own_servers(self):
+        """The constraints of a NetBox permission: who may see one server does not see the others anywhere and does nothing there."""
+        other, key = self.make("secret-db", last_seen=timezone.now())
+        self.agent("inventory/", INV)
+        self.agent("inventory/", INV, key=key)
+        far = Job.objects.create(server=other, action="refresh")
+        user = self.limited("lim", {"server": ["view"]}, {"name": "web1"})
+        for name, constraints in (("v", None), ("a", {"action": "refresh"})):
+            perm = ObjectPermission.objects.create(name=name, actions=["view"] if name == "v" else ["add"], constraints=constraints)
+            perm.object_types.set(ObjectType.objects.filter(app_label="netbox_linux_agent", model="job"))
+            perm.users.add(user)
+        self.client.force_login(user)
+        self.assertContains(self.client.get(self.srv.get_absolute_url()), "web1")
+        for page in (self.url("server", other.pk), self.url("server_tab", other.pk, "packages"), self.url("job", far.pk)):
+            self.assertEqual(self.client.get(page).status_code, 404, page)
+        for page in (self.url("servers"), self.url("packages") + "?q=openssl", self.url("jobs"), self.url("live") + f"?ids={far.pk}", self.url("live") + f"?server={other.pk}"):
+            self.assertNotContains(self.client.get(page), "secret-db")
+        for post in ((self.url("server_run", other.pk), {"action": "refresh"}), (self.url("servers"), {"action": "refresh", "pk": other.pk}), (self.url("job_cancel", far.pk), {}),
+                     (self.url("server_run", self.srv.pk), {"action": "update_all"})):
+            self.client.post(*post)
+        self.assertEqual([(j.pk, j.status) for j in Job.objects.all()], [(far.pk, "queued")])
+        self.client.post(self.url("server_run", self.srv.pk), {"action": "refresh"})
+        self.assertEqual(Job.objects.count(), 2)
+        # managing given only for one server is no managing: it would be of all of them
+        self.assertFalse(accounts.can_manage(self.limited("part", {"server": ["view", "manage"]}, {"name": "web1"})))
+        self.assertTrue(accounts.can_manage(self.limited("whole", {"server": ["view", "manage"]})))
+
+    def test_servers_only_by_managers_with_pin(self):
+        """Adding, replacing and deleting of a server: a manager with the PIN. All other rights only look."""
+        from netbox_user_pin import service
+
+        self.agent("enroll/", {"hostname": "n1"}, key=secrets.token_urlsafe(32))
+        new = Server.objects.get(status="pending")
+        approve, delete = self.url("server_approve", new.pk), self.url("server_delete", self.srv.pk)
+        self.client.force_login(self.limited("upd", {"server": ["view", "add", "change", "delete"], "settings": ["view", "change"]}))
+        for page in (self.url("install"), self.url("server_edit", self.srv.pk), self.url("settings")):
+            self.assertEqual(self.client.get(page).status_code, 403, page)
+        for page in (approve, delete, self.url("server_token", self.srv.pk), self.url("server_no_update", self.srv.pk), self.url("agent_fetch")):
+            self.assertEqual(self.client.post(page, {"do": "approve"}).status_code, 403, page)
+        self.assertNotContains(self.client.get(self.url("servers")), 'value="approve"')
+        Settings.objects.update_or_create(pk=1, defaults={"pin_integration": True, "language": "en"})
+        self.enterContext(mock.patch("netbox_linux_agent.accounts.entry_gate", return_value=None))
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(self.url("servers")), 'value="approve" data-ask-pin="1"')
+        self.assertContains(self.client.get(self.srv.get_absolute_url()), 'class="btn btn-danger" data-ask-pin="1"')
+        with mock.patch.object(service, "pin_expired", return_value=False), mock.patch.object(service, "verify_pin", side_effect=lambda u, pin, **k: service.VerifyResult(
+                service.VerifyStatus.OK if pin == "739164" else service.VerifyStatus.WRONG)):
+            for wrong in ({}, {"pin": ""}, {"pin": "000000"}):
+                self.client.post(approve, {"do": "approve", **wrong})
+                self.client.post(approve, {"do": "replace", "old": self.srv.pk, **wrong})
+                self.client.post(delete, wrong)
+            new.refresh_from_db()
+            self.assertEqual((new.status, Server.objects.count(), AuditEvent.objects.filter(code="server_refused", ok=False).count()), ("pending", 2, 9))
+            self.client.post(approve, {"do": "approve", "pin": "739164"})
+            new.refresh_from_db()
+            self.assertEqual(new.status, "approved")
+            self.client.post(delete, {"pin": "739164"})
+        self.assertFalse(Server.objects.filter(pk=self.srv.pk).exists())
 
     def test_device_panel(self):
         m = Manufacturer.objects.create(name="m", slug="m")
@@ -624,8 +800,17 @@ class Accounts(Base):
         self.assertEqual(keylines.line(info["fp"]).split(" ")[1], body)
         self.on()
         self.client.force_login(self.admin)
+        # anybody on a server can put a key there with any name: nobody's key is not carried anywhere (a check as an attacker, 0.9.37)
         page = self.client.get(self.add, {"fp": info["fp"]})
-        self.assertContains(page, f'<option value="{info["fp"]}" data-person="" selected>')
+        self.assertContains(page, f'<option value="{info["fp"]}" data-person="" disabled>')
+        self.assertContains(page, "belongs to nobody")
+        self.client.post(self.add, {"target": f"{self.srv.pk}:root", "known": info["fp"], "person": self.whose().pk})
+        self.assertFalse(Job.objects.exists() or KeyOwner.objects.exists())
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:keys")), "First assign it to a person")
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:owner"), {"fp": info["fp"]}), "The key comes from the server: <strong>web1</strong>")
+        KeyOwner.objects.create(fp=info["fp"], person=self.whose())
+        page = self.client.get(self.add, {"fp": info["fp"]})
+        self.assertContains(page, f'<option value="{info["fp"]}" data-person="{self.whose().pk}" selected>')
         Server.objects.update(users=[], restored={"kind": "new", "keys": {"eva": [{"fp": info["fp"], "comment": "eva@pc"}]}})  # it was there before the server was installed again
         self.assertContains(self.client.get(self.add), "web1 before")
         self.agent("inventory/", {**INV, "users": self.users})
@@ -684,6 +869,7 @@ class Accounts(Base):
         Server.objects.update(system={"root_ssh": "yes"}, restored={**Server.objects.get(pk=self.srv.pk).restored, "root_ssh": "prohibit-password"})
         self.assertContains(self.client.get(self.srv.get_absolute_url()), "only with a key before")
         self.assertFalse(Job.objects.exists())  # nothing by itself
+        KeyOwner.objects.create(fp=fp, person=self.whose())
         self.client.post(f"{self.add}?server={self.srv.pk}&user=eva&fp={quote(fp, safe='')}", {"target": self.target, "known": fp, "person": self.whose().pk})
         self.assertEqual(Job.objects.get().params["fp"], fp)  # NetBox still has it although it is nowhere now
         self.client.post(reverse("plugins:netbox_linux_agent:restored", args=[self.srv.pk]))

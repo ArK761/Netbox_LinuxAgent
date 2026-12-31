@@ -26,7 +26,7 @@ from . import access, accounts, audit, backups, companies, envelope, keylines, l
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
-from .i18n import clock, date, t
+from .i18n import clock, date, stamp, t
 from .models import AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
 from .version import __version__
 from .templatetags.linux_agent import action as action_name
@@ -43,6 +43,10 @@ class PluginView(LoginRequiredMixin, PermissionRequiredMixin, View):
 
     def has_permission(self):
         return super().has_permission() and (self.perm != "manage_server" or accounts.can_manage(self.request.user))
+
+    def server(self, pk, **kwargs):
+        """The server when this user may see it, otherwise 404: that it exists is not said either."""
+        return get_object_or_404(accounts.servers_of(self.request.user), pk=pk, **kwargs)
 
     def dispatch(self, request, *args, **kwargs):
         answer = self.gated(request, *args, **kwargs)
@@ -84,15 +88,16 @@ class ServersView(PluginView):
     testing, page = False, "servers"
 
     def get(self, request):
-        rows, available = list(Server.objects.filter(status="approved", testing=self.testing)), Settings.load().agent_available
+        servers, available = accounts.servers_of(request.user), Settings.load().agent_available
+        rows = list(servers.filter(status="approved", testing=self.testing))
         held = dict(Package.objects.filter(held=True).order_by().values_list("server").annotate(Count("pk")))
         for s in rows:  # one query for all, not one for every server
             s.agent_available, s.n_held = available, held.get(s.pk, 0)
         return render(request, TPL + "servers.html", {
             "admin": accounts.can_manage(request.user), "rows": rows, "testing": self.testing,
-            "waiting": Server.objects.filter(status="pending") if not self.testing else [], "rejected": Server.objects.filter(status="rejected") if not self.testing else [],
-            "known": Server.objects.filter(status="approved").order_by("name").only("pk", "name") if not self.testing else [],
-            "others": Server.objects.filter(status="approved", testing=False).order_by("name") if self.testing else [],
+            "waiting": servers.filter(status="pending") if not self.testing else [], "rejected": servers.filter(status="rejected") if not self.testing else [],
+            "known": servers.filter(status="approved").order_by("name").only("pk", "name") if not self.testing else [],
+            "others": servers.filter(status="approved", testing=False).order_by("name") if self.testing else [],
             "n_old": sum(s.agent_old for s in rows), "version": available, "n_updates": sum(s.n_updates for s in rows), "n_security": sum(s.n_security for s in rows),
             "n_reboot": sum(s.reboot_required for s in rows), "n_offline": sum(not s.online for s in rows if s.enabled),
         })
@@ -105,7 +110,7 @@ class ServersView(PluginView):
         if action not in ("refresh", "update_all", "update_security", "update_agent"):
             raise Http404
         ids = [int(x) for x in request.POST.getlist("pk") if x.isdigit()]
-        rows = [s for s in Server.objects.filter(pk__in=ids, enabled=True) if action != "update_agent" or s.agent_old]
+        rows = [s for s in accounts.servers_of(request.user).filter(pk__in=ids, enabled=True) if action != "update_agent" or s.agent_old]
         skipped = [s.name for s in rows if s.no_update] if action in Job.UPDATE_ACTIONS else []
         n = sum(1 for s in rows if s.name not in skipped and queue(s, action, [], request)[0])
         if skipped:
@@ -117,6 +122,9 @@ class ServersView(PluginView):
 def queue(server, action, packages, request, params=None, line=False, confirmed=False):
     """(job or None, why not). One active job per server; line = wait behind it (keys of an ended person, more users of one server at once);
     confirmed = PIN + 2FA were entered for this action (critical accounts)."""
+    whole = request is None or accounts.can_manage(request.user)
+    if not whole and not accounts.servers_of(request.user).filter(pk=server.pk).exists():
+        return None, t("Na tento server nemáš právo.", "You have no right to this server.")
     if server.status != "approved" or not server.enabled:
         return None, t("Server je vypnutý.", "The server is switched off.")
     if action in Job.ACCOUNT_ACTIONS:
@@ -145,6 +153,9 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
         job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
+        if not whole and not Job.objects.restrict(request.user, "add").filter(pk=job.pk).exists():  # a constraint of the NetBox permission
+            job.delete()
+            return None, t("Na túto úlohu nemáš právo.", "You have no right to this job.")
         audit.log("job_" + action, server, request, f"#{job.pk} {job.detail}")
         return job, ""
 
@@ -155,7 +166,7 @@ class ServerView(PluginView):
     def get(self, request, pk, tab="overview"):
         if tab not in self.TABS:
             raise Http404
-        srv = get_object_or_404(Server, pk=pk)
+        srv = self.server(pk)
         q = request.GET.get("q", "").strip()
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
         if ctx["admin"]:
@@ -184,14 +195,14 @@ class ServerView(PluginView):
 
 class InstallView(PluginView):
     """The install command, nothing else."""
-    perm = "add_server"
+    perm = "manage_server"
 
     def get(self, request):
         return render(request, TPL + "install.html", {"command": install_command(request, max(Settings.load().agent_available, __version__, key=version_key))})
 
 
 class ServerEditView(PluginView):
-    perm = "change_server"
+    perm = "manage_server"
 
     def get(self, request, pk):
         return self.page(request, ServerForm(instance=get_object_or_404(Server, pk=pk), user=request.user))
@@ -238,7 +249,7 @@ class TestingView(ServersView):
 
 class ServerNoUpdateView(PluginView):
     """After half a year: the reason is still true."""
-    perm = "change_server"
+    perm = "manage_server"
     http_method_names = ["post"]
 
     def post(self, request, pk):
@@ -249,10 +260,14 @@ class ServerNoUpdateView(PluginView):
 
 
 class ServerDeleteView(PluginView):
-    perm = "delete_server"
+    perm = "manage_server"
 
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk)
+        if why := accounts.confirm_server(request):
+            audit.log("server_refused", srv, request, "delete", ok=False)
+            messages.error(request, why)
+            return redirect(srv.get_absolute_url())
         audit.log("delete", None, request, srv.name)
         srv.delete()
         messages.success(request, t(f"Server {srv.name} bol zmazaný.", f"Server {srv.name} was deleted."))
@@ -260,11 +275,16 @@ class ServerDeleteView(PluginView):
 
 
 class ServerApproveView(PluginView):
-    """New agent: approve = NetBox makes its unique token and the agent downloads it. replace = it is a known server reinstalled."""
-    perm = "change_server"
+    """New agent: approve = NetBox makes its unique token and the agent downloads it. replace = it is a known server reinstalled.
+    Only the managers of the servers and with the PIN: whoever does it decides which machine gets the jobs and the keys."""
+    perm = "manage_server"
 
     def post(self, request, pk):
         do = request.POST.get("do")
+        if do in ("approve", "replace") and (why := accounts.confirm_server(request)):
+            audit.log("server_refused", get_object_or_404(Server, pk=pk), request, do, ok=False)
+            messages.error(request, why)
+            return redirect("plugins:netbox_linux_agent:servers")
         with transaction.atomic():
             srv = get_object_or_404(Server.objects.select_for_update().exclude(status="approved"), pk=pk)
             if do == "reject":
@@ -275,6 +295,11 @@ class ServerApproveView(PluginView):
             if do == "replace":  # the record stays with everything it has, only the token is new
                 old = request.POST.get("old", "")
                 new, srv = srv, get_object_or_404(Server.objects.select_for_update().filter(status="approved"), pk=old if old.isdecimal() else 0)
+                if srv.online:  # two machines cannot be one server: a reinstalled one is silent
+                    messages.error(request, t(f"Server {srv.name} žije, nie je preinštalovaný. Naposledy sa ozval {stamp(srv.last_seen)}.",
+                                              f"The server {srv.name} is alive, it was not installed again. Its last contact was {stamp(srv.last_seen)}."))
+                    audit.log("server_refused", srv, request, f"{new.name} {new.ip}: replace", ok=False)
+                    return redirect("plugins:netbox_linux_agent:servers")
                 srv.restored, srv.stamp = restored.remember(srv, "new"), 0
                 key_hash, srv.machine, srv.last_inventory = new.key_hash, new.machine, None
                 new.delete()
@@ -293,7 +318,7 @@ class ServerApproveView(PluginView):
 
 class ServerTokenView(PluginView):
     """New token, the agent downloads it by itself; the old one ends when the new one is used."""
-    perm = "change_server"
+    perm = "manage_server"
 
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
@@ -307,7 +332,7 @@ class RunView(PluginView):
     perm = "add_job"
 
     def post(self, request, pk):
-        srv = get_object_or_404(Server, pk=pk)
+        srv = self.server(pk)
         action, packages = request.POST.get("action"), []
         if action not in Job.ACTIONS or action in Job.ACCOUNT_ACTIONS + Job.BASE_ACTIONS + Job.SOURCE_ACTIONS:
             raise Http404
@@ -347,6 +372,18 @@ class RestoredView(PluginView):
         return redirect(srv.get_absolute_url())
 
 
+class AlarmView(PluginView):
+    """Closes the message that somebody changed the file of the agent; while a wrong agent runs there it stays."""
+    perm = "manage_server"
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        if srv.agent_alarm.get("back"):
+            Server.objects.filter(pk=pk).update(agent_alarm={})
+            audit.log("alarm_closed", srv, request)
+        return redirect(srv.get_absolute_url())
+
+
 class KernelView(PluginView):
     """The missing package that brings new kernels, one click and nothing else of the basic equipment."""
     perm = "manage_server"
@@ -371,12 +408,12 @@ class LiveView(PluginView):
         fresh = {} if server.isdecimal() else {"created__gt": timezone.now() - timedelta(minutes=10)}  # a job for a server that is off would hang in the lists for ever
         active = rows.filter(status__in=Job.ACTIVE, **fresh).order_by("pk").values_list("pk", flat=True)[:self.MOST]
         jobs = rows.filter(pk__in={*active, *ids}).select_related("server").order_by("pk")
-        return JsonResponse({"jobs": [self.row(request, job, not server.isdecimal()) for job in jobs], "state": self.state(server)})
+        return JsonResponse({"jobs": [self.row(request, job, not server.isdecimal()) for job in jobs], "state": self.state(server, accounts.servers_of(request.user))})
 
     @staticmethod
-    def state(server):
+    def state(server, servers):
         """Changes when an agent sent something new or went off: then the page draws its parts again."""
-        rows = Server.objects.filter(pk=server) if server.isdecimal() else Server.objects.exclude(status="rejected")
+        rows = servers.filter(pk=server) if server.isdecimal() else servers.exclude(status="rejected")
         limit = timezone.now() - timedelta(seconds=max(180, 3 * Settings.load().interval))  # as Server.online
         text = repr([(*row, bool(seen and seen > limit)) for *row, seen in rows.order_by("pk").values_list("pk", "status", "testing", "last_inventory", "last_seen")])
         return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -524,7 +561,7 @@ class AccountView(AccountBase):
         back = at_account(server, user) if user and any(str(r["server"].pk) == server for r in rows) else reverse("plugins:netbox_linux_agent:keys")
         return render(request, TPL + "account.html", {"back": back,
             "action": action, "rows": rows, "confirm": action in Job.STOP_ACTIONS and any(r["critical"] for r in rows), "user": user, "fp": fp, "key": key, "service": service, "person": str(person or request.GET.get("person", "")),
-            "known": known or fp, "offer": keylines.offer() if action == "key_add" else [], "persons": Person.objects.filter(ended=None) if action == "key_add" else []})
+            "known": known or fp, "offer": keylines.offer() if action == "key_add" else [], "nobody": action == "key_add" and fp and not KeyOwner.objects.filter(fp=fp).exists(), "persons": Person.objects.filter(ended=None) if action == "key_add" else []})
 
     def post(self, request, action):
         user, fp, key = request.GET.get("user", ""), request.GET.get("fp", ""), request.POST.get("key", "")
@@ -1644,7 +1681,8 @@ class OwnerView(AccountBase):
         return redirect(back)
 
     def page(self, request, form, title, back):
-        return render(request, TPL + "form.html", {"form": form, "title": t("Komu patrí", "Whose it is") + ": " + title, "back": back, "choose_person": True})
+        key_from = list(dict.fromkeys(s.name for k in accounts.all_keys() if k["fp"] == request.GET.get("fp") for s, _u, _p in k["places"]))
+        return render(request, TPL + "form.html", {"form": form, "title": t("Komu patrí", "Whose it is") + ": " + title, "back": back, "choose_person": True, "key_from": key_from})
 
 
 class CompaniesView(AccountBase):
@@ -1868,7 +1906,7 @@ class PackagesView(PluginView):
         q, upd = request.GET.get("q", "").strip(), request.GET.get("updates") == "1"
         rows = Package.objects.none()
         if q or upd:
-            rows = Package.objects.exclude(version="").select_related("server").order_by("name", "server__name", "pk")
+            rows = Package.objects.filter(server__in=accounts.servers_of(request.user)).exclude(version="").select_related("server").order_by("name", "server__name", "pk")
             rows = rows.filter(name__icontains=q) if q else rows
             rows = rows.exclude(new_version="") if upd else rows
         return render(request, TPL + "packages.html", {"q": q, "updates": upd, "page": page_of(request, rows)})
@@ -1895,6 +1933,8 @@ class JobCancelView(PluginView):
 
     def post(self, request, pk):
         job = get_object_or_404(Job.seen_by(request.user), pk=pk)
+        if not accounts.can_manage(request.user) and not Job.objects.restrict(request.user, "add").filter(pk=pk).exists():
+            raise Http404
         active = ("queued",) if job.server.online else Job.ACTIVE
         if not Job.objects.filter(pk=pk, status__in=active).update(status="cancelled", finished=timezone.now()):
             messages.error(request, t("Úlohu už prevzal agent, nedá sa zrušiť.", "The agent already took the job, it cannot be cancelled."))
@@ -1907,7 +1947,7 @@ class JobCancelView(PluginView):
 
 class AgentFetchView(PluginView):
     """Ask GitHub for a newer agent. The servers get it only after "Update the agent"."""
-    perm = "change_settings"
+    perm = "manage_server"
     http_method_names = ["post"]
 
     def post(self, request):
@@ -1965,7 +2005,7 @@ class MailView(AccountBase):
 
 
 class SettingsView(PluginView):
-    perm = "change_settings"
+    perm = "manage_server"
 
     def get(self, request):
         return self.page(request, SettingsForm(instance=Settings.load(), user=request.user, initial=request.session.pop("linux_agent_settings", None)))

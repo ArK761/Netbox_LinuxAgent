@@ -6,11 +6,12 @@ from django.utils import timezone
 
 from . import logins
 from .i18n import t
-from .models import AccountOwner, AuditEvent, CompanyAccount, KeyOwner
+from .models import AccountOwner, AuditEvent, CompanyAccount, KeyOwner, Person
 from .services import _dicts, _i, _s, clean_ip
 
 KINDS = ("login", "logout", "login_failed", "switch", "switch_failed", "sudo", "sudo_failed", "service_start", "service_stop", "service_restart",
          "service_failed", "file", "file_new", "file_gone")
+NOBODY = ("nemá tu účet", "has no account here")
 MAX_BAD = 200  # rows of refused logins of one server in a day, then all addresses together
 
 
@@ -46,12 +47,16 @@ def save_events(server, data):
         else:
             owner = owners.get(account) if kind != "login_failed" else None
         known = owner is not None and not owner.service
+        person, nobody = owner.person if known else None, kind == "login_failed" and e.get("nobody") is True and account
+        if nobody:  # a name that is not on this server (owner, 0.9.37): each has its own row, and whose name it is. The name was only typed, it proves nothing
+            detail, person = t(*NOBODY), Person.objects.filter(login__iexact=account).order_by("ended", "pk").first()
         rows = AuditEvent.objects.filter(server=server, code="ev_" + kind)
         if kind == "login_failed":
             day = rows.filter(created__gt=at - timedelta(days=1), created__lte=at + timedelta(days=1))
-            same = day.filter(ip=ip, created__gt=at - timedelta(hours=1))
-            if not same.exists() and day.count() >= MAX_BAD:
-                ip, detail, same = None, "…", day.filter(ip=None)
+            same = day.filter(ip=ip, created__gt=at - timedelta(hours=1), **({"account": account, "detail": detail} if nobody else {}))
+            same = same if nobody else same.exclude(detail__in=NOBODY)
+            if not same.exists() and day.count() >= MAX_BAD * (2 if person else 1):
+                ip, detail, account, same = None, "…", "", day.filter(ip=None)
         elif not kind.startswith(("service_", "file")) and not known:
             same = rows.filter(account=account, target=target, ip=ip, detail=detail, created__gt=at - timedelta(hours=1), created__lte=at + timedelta(minutes=1))
         else:
@@ -63,7 +68,7 @@ def save_events(server, data):
             continue
         AuditEvent.objects.create(
             code="ev_" + kind, server=server, server_name=server.name, created=at, account=account, target=target, ip=ip, detail=detail, count=n,
-            person=owner.person if known else None, person_login=owner.person.login if known else "", ok=False if kind.endswith("_failed") else None)
+            person=person, person_login=person.login if person else "", ok=False if kind.endswith("_failed") else None)
         saved += 1
     return saved
 

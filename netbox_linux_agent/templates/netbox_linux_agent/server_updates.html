@@ -2,8 +2,8 @@
 {% load linux_agent %}
 {% block tab %}
 <form method="post" action="{% url 'plugins:netbox_linux_agent:server_run' server.pk %}">{% csrf_token %}
-{% if server.no_update %}<div class="alert alert-warning"><div><strong>{% t "NEAKTUALIZOVAŤ" "DO NOT UPDATE" %}:</strong> {{ server.no_update_reason }}{% if perms.netbox_linux_agent.change_server %} <a href="{% url 'plugins:netbox_linux_agent:server_edit' server.pk %}">{% t "Zmeniť" "Change" %}</a>{% endif %}
-{% if server.no_update_check %}<div class="mt-2">{% t "Platí to už vyše pol roka. Je dôvod stále pravdivý?" "It has been on for more than half a year. Is the reason still true?" %}{% if perms.netbox_linux_agent.change_server %} <button class="btn btn-sm" formaction="{% url 'plugins:netbox_linux_agent:server_no_update' server.pk %}">{% t "Áno, stále platí" "Yes, still true" %}</button>{% endif %}</div>{% endif %}</div></div>
+{% if server.no_update %}<div class="alert alert-warning"><div><strong>{% t "NEAKTUALIZOVAŤ" "DO NOT UPDATE" %}:</strong> {{ server.no_update_reason }}{% if admin %} <a href="{% url 'plugins:netbox_linux_agent:server_edit' server.pk %}">{% t "Zmeniť" "Change" %}</a>{% endif %}
+{% if server.no_update_check %}<div class="mt-2">{% t "Platí to už vyše pol roka. Je dôvod stále pravdivý?" "It has been on for more than half a year. Is the reason still true?" %}{% if admin %} <button class="btn btn-sm" formaction="{% url 'plugins:netbox_linux_agent:server_no_update' server.pk %}">{% t "Áno, stále platí" "Yes, still true" %}</button>{% endif %}</div>{% endif %}</div></div>
 {% elif not server.allow_updates %}<div class="alert alert-info">{% t "Aktualizácie z NetBoxu sú na tomto serveri zakázané (ALLOW_UPDATES=no)." "Updates from NetBox are switched off on this server (ALLOW_UPDATES=no)." %}</div>
 {% elif rows and perms.netbox_linux_agent.add_job %}<div class="mb-3 btn-list">
 <button class="btn btn-primary" name="action" value="update_packages"{% if job %} disabled{% endif %} data-ask="{% t 'Aktualizovať vybrané balíčky?' 'Update the selected packages?' %}">{% t "Aktualizovať vybrané" "Update selected" %}</button>
