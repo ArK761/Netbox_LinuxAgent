@@ -55,19 +55,19 @@ def bad_login(login):
 def pin_text():
     return t("""Dobrý deň, {meno},
 
-pripravujeme vám prístup na server. Toto je prvá polovica vášho PIN-u (8 znakov):
+pripravujeme vám prístup na server. Toto je prvá polovica vášho aktivačného kódu (8 znakov):
 
 {pin}
 
-PIN má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery.
+Aktivačný kód má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery.
 Kľúč na prihlásenie príde v ďalšom maile, je v ňom aj celý postup.
 
 Pripravte si:
 - do mobilu si nainštalujte aplikáciu Google Authenticator alebo Microsoft Authenticator
 
 Dodržte, prosím:
-- PIN je iba na jedno použitie: server si ho vypýta raz, pri prvom prihlásení; potom tento mail zmažte aj z koša
-- tento mail ani PIN nikomu neposielajte a nehovorte
+- aktivačný kód je iba na jedno použitie: server si ho vypýta raz, pri prvom prihlásení; potom tento mail zmažte aj z koša
+- tento mail ani aktivačný kód nikomu neposielajte a nehovorte
 - nemajte zapnuté preposielanie pošty na iné adresy
 - k vašej schránke nesmie mať prístup nikto iný
 - kľúč a mobil s kódmi používate iba vy a zodpovedáte za ne
@@ -78,19 +78,19 @@ Dodržte, prosím:
 Správca: {kontakt}
 """, """Hello {meno},
 
-we are preparing your access to a server. This is the first half of your PIN (8 characters):
+we are preparing your access to a server. This is the first half of your activation code (8 characters):
 
 {pin}
 
-The PIN has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space.
+The activation code has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space.
 The key for the login comes in the next mail, with all the steps.
 
 Prepare:
 - install Google Authenticator or Microsoft Authenticator on your phone
 
 Please:
-- the PIN is for one use: the server asks for it once, at the first login; then delete this mail, also from the trash
-- do not send or tell this mail or the PIN to anybody
+- the activation code is for one use: the server asks for it once, at the first login; then delete this mail, also from the trash
+- do not send or tell this mail or the activation code to anybody
 - do not have forwarding to other addresses switched on
 - nobody else may have access to your mailbox
 - only you use the key and the phone with the codes and you are responsible for them
@@ -107,7 +107,7 @@ def key_text():
 
 v prílohe je váš kľúč na prihlásenie: {subor}. Je to ten istý kľúč v dvoch tvaroch, .ppk je pre PuTTY a WinSCP, druhý pre Linux, Mac a ostatné programy.
 
-Najprv počkajte na telefonát správcu, povie vám druhú polovicu PIN-u. Prvú ste dostali iným mailom.
+Najprv počkajte na telefonát správcu, povie vám druhú polovicu aktivačného kódu. Prvú ste dostali iným mailom.
 
 WINDOWS (PuTTY 0.75 alebo novšia, WinSCP)
 1. Uložte si súbor .ppk do svojho počítača.
@@ -124,12 +124,13 @@ LINUX A MAC
 ssh -l {login} IP
 
 PRVÉ PRIHLÁSENIE (cez PuTTY alebo ssh, nie cez WinSCP)
-1. Server si vypýta celý PIN, 16 znakov spolu. Je to iba raz, potom ho už nikdy nepotrebujete.
+1. Server si vypýta celý aktivačný kód, 16 znakov spolu. Je to iba raz, potom ho už nikdy nepotrebujete.
 2. Ukáže QR kód, naskenujte ho v mobile a napíšte 6 číslic.
-3. Server vás odpojí a prihlásite sa ešte raz.
+3. Zvolíte si vlastný PIN.
+4. Server vás odpojí a prihlásite sa ešte raz.
 
 KAŽDÉ ĎALŠIE PRIHLÁSENIE
-Iba kľúč a 6 číslic z mobilu, PIN už nie.
+Kľúč, váš vlastný PIN a 6 číslic z mobilu. PIN si zvolíte pri prvom prihlásení a každý deň nový, 6 číslic. Majte ho iba v hlave, nikam ho nepíšte. Aktivačný kód už netreba.
 
 Kľúč nikomu nedávajte. Keď ho stratíte, ihneď volajte správcu. Po uložení súboru tento mail zmažte aj z koša.
 
@@ -138,7 +139,7 @@ Správca: {kontakt}
 
 your login key is attached: {subor}. It is the same key in two forms, .ppk for PuTTY and WinSCP, the other one for Linux, Mac and other programs.
 
-First wait for the call of the administrator, who tells you the second half of the PIN. You got the first one by another mail.
+First wait for the call of the administrator, who tells you the second half of the activation code. You got the first one by another mail.
 
 WINDOWS (PuTTY 0.75 or newer, WinSCP)
 1. Save the .ppk file to your computer.
@@ -155,12 +156,13 @@ LINUX AND MAC
 ssh -l {login} IP
 
 THE FIRST LOGIN (with PuTTY or ssh, not WinSCP)
-1. The server asks for the whole PIN, 16 characters together. Only once, you never need it again.
+1. The server asks for the whole activation code, 16 characters together. Only once, you never need it again.
 2. It shows a QR code, scan it with the phone and type the 6 digits.
-3. The server disconnects you and you log in once more.
+3. You choose your own PIN.
+4. The server disconnects you and you log in once more.
 
 EVERY OTHER LOGIN
-Only the key and 6 digits from the phone, no PIN.
+The key, your own PIN and 6 digits from the phone. You choose the PIN at the first login and a new one every day, 6 digits. Keep it only in your head, never write it down. The activation code is not needed any more.
 
 Do not give the key to anybody. If you lose it, call the administrator at once. After saving the file delete this mail, also from the trash.
 
@@ -175,7 +177,7 @@ def reset_text(login, covers):
     en_phone = f"- in the phone, in the app for the codes, the old line {lines} ({login})\n" if covers else f"- in the phone, in the app for the codes, the old line of the account {login}\n"
     return t(f"""Dobrý deň, {{meno}},
 
-správca resetoval váš účet {login}. Staré údaje UŽ NEPLATIA: starý PIN, starý kľúč ani starý kód z mobilu. Začínate ako s novým účtom. Vaše súbory na serveri ostali.
+správca resetoval váš účet {login}. Staré údaje UŽ NEPLATIA: starý aktivačný kód, starý kľúč ani starý kód z mobilu. Začínate ako s novým účtom. Vaše súbory na serveri ostali.
 
 NAJPRV ZMAŽTE STARÉ (skôr, než si uložíte nový kľúč, má totiž rovnaké meno súboru)
 - starý súbor {login}.ppk (Windows: PuTTY, WinSCP), ak ho máte aj v programe Pageant, odoberte ho aj tam
@@ -183,17 +185,17 @@ NAJPRV ZMAŽTE STARÉ (skôr, než si uložíte nový kľúč, má totiž rovnak
 
 rm -f ~/.ssh/{key_file(login)}
 
-{sk_phone}- staré maily s PIN-om a kľúčom, aj z koša
+{sk_phone}- staré maily s aktivačným kódom a kľúčom, aj z koša
 
 POTOM
-1. Prídu vám ešte dva maily: 2/3 prvá polovica nového PIN-u a 3/3 nový kľúč.
+1. Prídu vám ešte dva maily: 2/3 prvá polovica nového aktivačného kódu a 3/3 nový kľúč.
 2. Počkajte na telefonát správcu, povie vám druhú polovicu.
 3. Prihláste sa a naskenujte nový QR kód do mobilu.
 
 Ak o resete neviete, ihneď volajte správcu: {{kontakt}}
 """, f"""Hello {{meno}},
 
-the administrator has reset your account {login}. The old data ARE NOT VALID ANY MORE: the old PIN, the old key and the old code from the phone. You start as with a new account. Your files on the server stayed.
+the administrator has reset your account {login}. The old data ARE NOT VALID ANY MORE: the old activation code, the old key and the old code from the phone. You start as with a new account. Your files on the server stayed.
 
 DELETE THE OLD THINGS FIRST (before you save the new key, its file has the same name)
 - the old file {login}.ppk (Windows: PuTTY, WinSCP), if you have it in Pageant too, remove it there as well
@@ -201,10 +203,10 @@ DELETE THE OLD THINGS FIRST (before you save the new key, its file has the same 
 
 rm -f ~/.ssh/{key_file(login)}
 
-{en_phone}- the old mails with the PIN and the key, also from the trash
+{en_phone}- the old mails with the activation code and the key, also from the trash
 
 THEN
-1. You get two more mails: 2/3 the first half of the new PIN and 3/3 the new key.
+1. You get two more mails: 2/3 the first half of the new activation code and 3/3 the new key.
 2. Wait for the call of the administrator, who tells you the second half.
 3. Log in and scan the new QR code with the phone.
 
@@ -213,11 +215,11 @@ If you do not know about the reset, call the administrator at once: {{kontakt}}
 
 
 def pin_mail(kind, login, covers):
-    """(subject, text) of the mail with the first half of the PIN. Every reason has its own (owner, 0.9.26): the human must see what happened and
+    """(subject, text) of the mail with the first half of the activation code. Every reason has its own (owner, 0.9.26): the human must see what happened and
     what to do. new = a new account (the text may be changed by the administrator), reset = "Reset konta", 2fa = "Reset 2FA", server = one more
-    server, again = the last PIN was not used in time."""
+    server, again = the last activation code was not used in time."""
     if kind == "new":
-        return t(f"Nový prístup na server, účet {login} (1/2): prvá polovica PIN-u", f"New access to a server, account {login} (1/2): the first half of the PIN"), Settings.load().pin_text or pin_text()
+        return t(f"Nový prístup na server, účet {login} (1/2): prvá polovica aktivačného kódu", f"New access to a server, account {login} (1/2): the first half of the activation code"), Settings.load().pin_text or pin_text()
     rows = ", ".join(covers)
     old_sk, old_en = f"starý riadok {rows} ({login})" if covers else f"starý riadok k účtu {login}", f"the old row {rows} ({login})" if covers else f"the old row of the account {login}"
     same_sk, same_en = "Kľúč OSTÁVA ten istý, nič s ním nerobte.", "The key STAYS the same, do nothing with it."
@@ -226,57 +228,59 @@ def pin_mail(kind, login, covers):
                 f"správca zrušil váš starý kód z mobilu (2FA) pre účet {login}. Starý kód UŽ NEPLATÍ, treba si nastaviť nový.\n{same_sk}",
                 f"the administrator cancelled your old code from the phone (2FA) for the account {login}. The old code IS NOT VALID ANY MORE, set up a new one.\n{same_en}",
                 f"V mobile, v aplikácii na kódy, vymažte {old_sk}.", f"In the phone, in the app for the codes, delete {old_en}."),
-        "reset": (t(f"Reset konta, účet {login} (2/3): prvá polovica nového PIN-u", f"Reset of the account {login} (2/3): the first half of the new PIN"),
-                  f"toto je nový PIN k resetovanému účtu {login}. Starý už neplatí. Nový kľúč príde v ďalšom maile.",
-                  f"this is the new PIN for the account {login} after the reset. The old one is not valid any more. The new key comes in the next mail.",
+        "reset": (t(f"Reset konta, účet {login} (2/3): prvá polovica nového aktivačného kódu", f"Reset of the account {login} (2/3): the first half of the new activation code"),
+                  f"toto je nový aktivačný kód k resetovanému účtu {login}. Starý už neplatí. Nový kľúč príde v ďalšom maile.",
+                  f"this is the new activation code for the account {login} after the reset. The old one is not valid any more. The new key comes in the next mail.",
                   "Zmažte staré údaje podľa mailu 1/3 a uložte si nový kľúč z mailu 3/3.", "Delete the old data as the mail 1/3 says and save the new key from the mail 3/3."),
-        "server": (t(f"Prístup na ďalší server, účet {login}: prvá polovica PIN-u", f"Access to one more server, account {login}: the first half of the PIN"),
+        "server": (t(f"Prístup na ďalší server, účet {login}: prvá polovica aktivačného kódu", f"Access to one more server, account {login}: the first half of the activation code"),
                    f"správca vám pripravil účet {login} na ďalšom serveri. {same_sk} Kód z mobilu bude pre tento server nový, vlastný riadok.",
                    f"the administrator prepared the account {login} for you on one more server. {same_en} The code from the phone is a new one for this server, with its own row.",
                    "Staré riadky v mobile nechajte, platia pre iné servery.", "Leave the other rows in the phone, they are for other servers."),
-        "again": (t(f"Nový PIN, účet {login}: prvá polovica", f"New PIN, account {login}: the first half"),
-                  f"správca vám poslal nový PIN k účtu {login}, predošlý už neplatí. {same_sk}",
-                  f"the administrator sent you a new PIN for the account {login}, the last one is not valid any more. {same_en}",
+        "again": (t(f"Nový aktivačný kód, účet {login}: prvá polovica", f"New activation code, account {login}: the first half"),
+                  f"správca vám poslal nový aktivačný kód k účtu {login}, predošlý už neplatí. {same_sk}",
+                  f"the administrator sent you a new activation code for the account {login}, the last one is not valid any more. {same_en}",
                   "Majte po ruke mobil s aplikáciou Google alebo Microsoft Authenticator.", "Have the phone with Google or Microsoft Authenticator ready."),
     }[kind]
     return subject, t(f"""Dobrý deň, {{meno}},
 
 {sk}
 
-PRVÁ POLOVICA PIN-u (8 znakov):
+PRVÁ POLOVICA AKTIVAČNÉHO KÓDU (8 znakov):
 
 {{pin}}
 
-PIN má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery. Platí iba PIN z najnovšieho mailu.
+Aktivačný kód má 16 znakov. Prvých 8 je v tomto maile, druhých 8 vám povie správca telefonicky. Píšu sa spolu, bez medzery. Platí iba aktivačný kód z najnovšieho mailu.
 
 ČO TREBA SPRAVIŤ
 1. {first_sk}
-2. Počkajte na telefonát správcu. Prečítate mu prvú polovicu PIN-u, on vám povie druhú.
+2. Počkajte na telefonát správcu. Prečítate mu prvú polovicu aktivačného kódu, on vám povie druhú.
 3. Prihláste sa kľúčom cez PuTTY alebo príkazom ssh -l {login} IP (nie cez WinSCP).
-4. Server si raz vypýta celý PIN, 16 znakov.
+4. Server si raz vypýta celý aktivačný kód, 16 znakov.
 5. Ukáže QR kód. Naskenujte ho v mobile a napíšte 6 číslic z nového riadku.
-6. Server vás odpojí. Prihláste sa ešte raz, s novým číslom z mobilu. PIN už netreba, tento mail zmažte aj z koša.
+6. Ak ešte nemáte vlastný PIN, zvolíte si ho: 6 číslic, iba do hlavy, každý deň nový.
+7. Server vás odpojí. Prihláste sa ešte raz: PIN a hneď za ním nové číslo z mobilu. Aktivačný kód už netreba, tento mail zmažte aj z koša.
 
-PIN nikomu neposielajte. Ak o tom neviete, ihneď volajte správcu: {{kontakt}}
+Aktivačný kód nikomu neposielajte. Ak o tom neviete, ihneď volajte správcu: {{kontakt}}
 """, f"""Hello {{meno}},
 
 {en}
 
-THE FIRST HALF OF THE PIN (8 characters):
+THE FIRST HALF OF THE ACTIVATION CODE (8 characters):
 
 {{pin}}
 
-The PIN has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space. Only the PIN from the newest mail is valid.
+The activation code has 16 characters. The first 8 are in this mail, the administrator tells you the other 8 by phone. They are written together, without a space. Only the activation code from the newest mail is valid.
 
 WHAT TO DO
 1. {first_en}
-2. Wait for the call of the administrator. You read out the first half of the PIN and get the second one.
+2. Wait for the call of the administrator. You read out the first half of the activation code and get the second one.
 3. Log in with the key: PuTTY or the command ssh -l {login} IP (not WinSCP).
-4. The server asks once for the whole PIN, 16 characters.
+4. The server asks once for the whole activation code, 16 characters.
 5. It shows a QR code. Scan it with the phone and type the 6 digits of the new row.
-6. The server disconnects you. Log in once more, with a new number from the phone. The PIN is not needed any more, delete this mail, also from the trash.
+6. If you have no own PIN yet, you choose it: 6 digits, only in your head, a new one every day.
+7. The server disconnects you. Log in once more: the PIN and right after it a new number from the phone. The activation code is not needed any more, delete this mail, also from the trash.
 
-Do not send the PIN to anybody. If you do not know about it, call the administrator at once: {{kontakt}}
+Do not send the activation code to anybody. If you do not know about it, call the administrator at once: {{kontakt}}
 """)
 
 
@@ -376,7 +380,7 @@ def send_key(person, reset=False):
     from netbox_user_pin import crypto
 
     if not person.can_send_key:
-        raise MailError(t("Kľúč už nie je k dispozícii, pošli nový PIN.", "The key is not available any more, send a new PIN."))
+        raise MailError(t("Kľúč už nie je k dispozícii, pošli nový aktivačný kód.", "The key is not available any more, send a new activation code."))
     files = [(name, crypto.decrypt(secret, AAD)) for name, secret in ((f"{person.login}.ppk", person.file_ppk), (key_file(person.login), person.file_openssh)) if secret]
     text = Settings.load().key_text or key_text()
     if "{prikaz}" not in text:  # an own text from before 0.9.15
@@ -393,7 +397,7 @@ def check_first_half(person, half):
     from netbox_user_pin import crypto
 
     if person.ended or not person.pin_valid or not person.pin_second or (person.pin_told and person.pin_told < timezone.now() - SHOWN):
-        return "", t("PIN už neplatí, pošli nový.", "The PIN is not valid any more, send a new one.")
+        return "", t("Aktivačný kód už neplatí, pošli nový.", "The activation code is not valid any more, send a new one.")
     if not crypto.check_keyed_digest(re.sub(r"[\s-]", "", half).upper(), _purpose(person), person.pin_digest):
         person.pin_tries += 1
         if person.pin_tries >= TRIES:
@@ -401,7 +405,7 @@ def check_first_half(person, half):
         person.save()
         left = TRIES - person.pin_tries
         return "", t(f"Nesedí. Zostáva pokusov: {left}.", f"It does not match. Attempts left: {left}.") if left > 0 else \
-            t("Päťkrát zle, PIN prestal platiť. Pošli nový.", "Wrong five times, the PIN is not valid any more. Send a new one.")
+            t("Päťkrát zle, aktivačný kód prestal platiť. Pošli nový.", "Wrong five times, the activation code is not valid any more. Send a new one.")
     person.pin_tries, person.pin_told, person.verified = 0, person.pin_told or timezone.now(), person.verified or timezone.now()
     person.save()
     return crypto.decrypt(person.pin_second, AAD), ""
@@ -452,6 +456,9 @@ def other_keys(person):
 
 
 def end(person):
+    from . import ownpin
+
+    ownpin.forget(person)
     person.ended = timezone.now()
     wipe_pin(person)
     person.save()

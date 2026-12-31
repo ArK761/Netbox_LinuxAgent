@@ -84,7 +84,7 @@ def fresh(server, username):
 
 def finished(job, base):
     """After the result; the inventory with the accounts has come before it."""
-    from . import persons
+    from . import ownpin, persons
 
     rec, ok = AccountBackup.objects.filter(pk=job.params.get("backup"), server=job.server).first(), job.status == "ok"
     if rec is None:
@@ -105,6 +105,9 @@ def finished(job, base):
             for model in (AccountOwner, Caretaker):
                 model.objects.filter(server=job.server, username=job.params["user"]).delete()
             p = rec.person
+            if p and p.own_pin and not p.accounts.exists():
+                ownpin.forget(p)
+                p.save(update_fields=["own_pin", "own_pin_at"])
             if p and not p.own_key and p.pub_key and not p.key_servers:  # the last account is gone: the PIN and the key end with it
                 persons.forget_key(p)
                 p.save()
@@ -214,7 +217,7 @@ def _secrets():
     for rec in KeyLine.objects.select_for_update():
         yield rec, "secret", keylines._aad(rec.fp)
     for rec in Person.objects.select_for_update():
-        for field in ("pin_second", "file_ppk", "file_openssh"):
+        for field in ("pin_second", "file_ppk", "file_openssh", "own_pin"):
             yield rec, field, persons.AAD
     for rec in Settings.objects.select_for_update():
         yield rec, "mail_password", mailer.AAD

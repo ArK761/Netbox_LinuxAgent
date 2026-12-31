@@ -185,7 +185,9 @@ def code_state(code):
     color, text = {"ready": ("green", _t("kód z mobilu", "code from the phone")), "open": ("blue", _t("čaká na prvé prihlásenie", "waits for the first login")),
                    "setup": ("orange", _t("čaká na telefonát", "waits for the call")), "broken": ("red", _t("ochrana nesedí", "protection is not right"))}[code["state"]]
     badge = format_html('<span class="badge text-bg-{}" title="{}">{}</span>', color, code.get("why", ""), text)
-    return badge + format_html(' <span class="badge text-bg-red">{}</span>', _t("blokovaný, 5 zlých kódov", "blocked, 5 wrong codes")) if code.get("blocked") else badge
+    if code["state"] == "ready" and "own" in code:
+        badge += format_html(" {}", _badge("green", "PIN") if code["own"] else _badge("orange", _t("PIN ešte nie je zvolený", "no PIN chosen yet")))
+    return badge + format_html(' <span class="badge text-bg-red">{}</span>', _t("blokovaný, 5 zlých pokusov", "blocked, 5 wrong tries")) if code.get("blocked") else badge
 
 
 @register.filter
@@ -207,15 +209,15 @@ def event(e):
         "settings": _t("Zmenené nastavenia", "Settings changed"),
         "no_update_ok": _t("NEAKTUALIZOVAŤ stále platí", "DO NOT UPDATE is still true"), "owner": _t("Určené, komu patrí účet alebo kľúč", "Owner of an account or key set"),
         "person_add": _t("Pridaná osoba", "Person added"), "person_edit": _t("Upravená osoba", "Person edited"), "person_mail": _t("Zmenený mail osoby", "Mail of a person changed"),
-        "person_pin": _t("Odoslaná prvá polovica PIN-u a nový kľúč", "First half of the PIN sent, new key made"), "person_key": _t("Odoslaný kľúč", "Key sent"),
-        "key_forgotten": _t("PIN a kľúč zahodené, posledný účet je zmazaný", "PIN and key forgotten, the last account is deleted"),
+        "person_pin": _t("Odoslaná prvá polovica aktivačného kódu a nový kľúč", "First half of the activation code sent, new key made"), "person_key": _t("Odoslaný kľúč", "Key sent"),
+        "key_forgotten": _t("Aktivačný kód a kľúč zahodené, posledný účet je zmazaný", "Activation code and key forgotten, the last account is deleted"),
         "rekey": _t("Tajomstvá prešifrované novým kľúčom", "Secrets encrypted with the new key"),
         "login_hours": _t("Zmenené, ako dlho platí kód", "Changed how long a code is valid"),
-        "person_new_pin": _t("Odoslaná prvá polovica nového PIN-u, kľúč ostáva", "First half of a new PIN sent, the key stays"),
+        "person_new_pin": _t("Odoslaná prvá polovica nového aktivačného kódu, kľúč ostáva", "First half of a new activation code sent, the key stays"),
         "seen_code_on": _t("Osoba si nastavila kód z mobilu", "The code from the phone was set up"), "seen_code_blocked": _t("Päťkrát zlý kód z mobilu, prihlásenie blokované", "Five wrong codes, login blocked"),
         "seen_code_broken": _t("Ochrana prihlásenia na serveri nesedí", "Protection of the login on the server is not right"), "seen_code_gone": _t("Kód z mobilu na serveri zmizol", "Code from the phone gone from the server"),
         "code_mail_failed": _t("Mail o kóde z mobilu sa neposlal", "Mail about the code was not sent"),
-        "person_call": _t("Telefonát: overenie prvej polovice PIN-u", "Call: check of the first half of the PIN"), "person_verified": _t("Mail osoby je overený", "Mail of the person verified"),
+        "person_call": _t("Telefonát: overenie prvej polovice aktivačného kódu", "Call: check of the first half of the activation code"), "person_verified": _t("Mail osoby je overený", "Mail of the person verified"),
         "person_own_key": _t("Osoba dodala vlastný kľúč", "The person gave an own key"), "person_end": _t("Osoba ukončená", "Person ended"), "person_reopen": _t("Osoba znova otvorená", "Person opened again"),
         "person_texts": _t("Zmenené maily osobám", "Mails for persons changed"),
         "source_saved": _t("Zdroj balíkov uložený", "Source of packages saved"), "source_deleted": _t("Zdroj balíkov zmazaný z NetBoxu", "Source of packages deleted from NetBox"),
@@ -227,8 +229,8 @@ def event(e):
         "mail": _t("Nastavenie mailu", "Mail settings"),
         "root_viewers": _t("Určené, kto vidí heslo roota", "Who sees the password of root set"), "root_shown": _t("Heslo roota zobrazené", "Password of root shown"),
         "caretakers": _t("Určené, kto sa stará", "Who looks after it set"),
-        "critical_on": _t("Účet označený ako kritický", "Account marked as critical"), "critical_off": _t("Účet už nie je kritický", "Account is not critical any more"),
-        "critical_refused": _t("Kritický účet: PIN alebo 2FA nesedí", "Critical account: wrong PIN or 2FA"),
+        "critical_on": _t("Účet chránený pred vypnutím", "Account protected from switching off"), "critical_off": _t("Účet už nie je chránený", "Account is not protected any more"),
+        "critical_refused": _t("Chránený účet: PIN alebo 2FA nesedí", "Protected account: wrong PIN or 2FA"),
         "company_add": _t("Pridaná firma", "Company added"), "company_delete": _t("Firma odobratá", "Company removed"),
         "company_account": _t("Účet firmy", "Account of a company"), "company_dirs": _t("Strážené priečinky", "Watched directories"),
         "ev_login": _t("Prihlásenie", "Login"), "ev_logout": _t("Odhlásenie", "Logout"), "ev_login_failed": _t("Odmietnuté prihlásenie", "Login refused"),
@@ -242,7 +244,7 @@ def event(e):
         "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
         "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
         "seen_key_paused": _t("Na serveri je pozastavený SSH kľúč", "SSH key paused on the server"), "seen_key_resumed": _t("Na serveri je obnovený SSH kľúč", "SSH key resumed on the server"),
-        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_agent_changed": _t("Niekto zmenil súbor agenta", "Somebody changed the file of the agent"), "alarm_closed": _t("Zmena agenta vybavená", "Change of the agent closed"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
+        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_own_pin": _t("Človek si zvolil nový PIN", "The person chose a new PIN"), "own_pin_reset": _t("Reset PIN", "Reset PIN"), "seen_agent_changed": _t("Niekto zmenil súbor agenta", "Somebody changed the file of the agent"), "alarm_closed": _t("Zmena agenta vybavená", "Change of the agent closed"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
         "seen_restored": _t("Server bol obnovený zo starej zálohy", "The server was restored from an old copy"), "restored_closed": _t("Obnova servera vybavená", "Restore of the server closed"),
         "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
         "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),
@@ -267,7 +269,7 @@ def strength(key):
 
 @register.filter
 def person_state(p):
-    return _badge(*{"new": ("secondary", _t("PIN ešte neodoslaný", "PIN not sent yet")), "waiting": ("blue", _t("čaká na telefonát", "waiting for the call")),
+    return _badge(*{"new": ("secondary", _t("Aktivačný kód ešte neodoslaný", "Activation code not sent yet")), "waiting": ("blue", _t("čaká na telefonát", "waiting for the call")),
                     "expired": ("orange", _t("PIN už neplatí", "PIN not valid any more")), "verified": ("green", _t("mail overený", "mail verified")),
                     "ended": ("red", _t("ukončená", "ended"))}[p.state])
 

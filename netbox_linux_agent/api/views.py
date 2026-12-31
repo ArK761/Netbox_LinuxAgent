@@ -12,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, guard, keylines, logins, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, ownpin, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -190,10 +190,18 @@ class CheckinView(AgentView):
             "notice": st.notice(srv),
             "guard": True,  # the report about a changed file is saved
             "nobody": srv.testing and srv.accounts_on,  # the message for who has no account there; for now only test servers (owner)
+            "own_pin": ownpin.on(srv), "pins": ownpin.exchange(srv, data.get("pins")),
             "token": srv.next_token or None,  # a new token made in NetBox: the agent saves it and uses it
             "job": {"id": job.pk, "action": job.action, "packages": job.packages, "params": keylines.params(job),
                     **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None,
         })
+
+
+class PinsView(AgentView):
+    """The own PINs right now: somebody has just chosen one, or stands at the door with one chosen elsewhere a while ago."""
+
+    def post(self, request):
+        return JsonResponse(ownpin.exchange(self.server, read_json(request, MAX_ENROLL)))
 
 
 class InventoryView(AgentView):

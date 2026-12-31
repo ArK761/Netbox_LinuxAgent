@@ -1699,7 +1699,7 @@ class Persons(Base):
         Server.objects.update(critical=["admin"])
         self.assertEqual(self.client.post(page, good).status_code, 404)
         self.srv.refresh_from_db()
-        self.assertIn("critical", views.queue(self.srv, "user_delete", [], None, {"user": "admin"}, confirmed=True)[1])
+        self.assertIn("protected", views.queue(self.srv, "user_delete", [], None, {"user": "admin"}, confirmed=True)[1])
         Server.objects.update(critical=[])
         self.srv.refresh_from_db()
         for action in ("user_delete", "backup_open", "backup_restore", "backup_delete"):
@@ -2257,7 +2257,7 @@ class Persons(Base):
         seen("ready", 1700000000, blocked=True)
         self.assertEqual(AuditEvent.objects.filter(code="seen_code_blocked").count(), 1)
         self.assertEqual((self.sent[-1][0], "WAS IT NOT YOU?" in self.sent[-1][2], "web1" in self.sent[-1][2]), (p.email, True, False))
-        self.assertContains(self.client.get(p.get_absolute_url()), "blocked, 5 wrong codes")
+        self.assertContains(self.client.get(p.get_absolute_url()), "blocked, 5 wrong tries")
         self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="login_unblock"')
         self.at("login_unblock", account=p.accounts.get().pk)
         got = job()
@@ -2318,6 +2318,84 @@ class Persons(Base):
         self.assertNotEqual(new, key)
         got = job()
         self.assertEqual((got["action"], got["params"]["key"]), ("login_on", new))
+
+    def test_own_pin(self):
+        """The PIN in the head (0.9.39): one account = one PIN on all test servers, NetBox carries only the encrypted slow hash."""
+        from netbox_user_pin import crypto
+
+        p, other_key = self.person(), "o" * 43
+        user = {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [{"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False, "fp": "SHA256:x"}], "code": {"state": "ready", "since": 1, "blocked": False, "own": False}, "last_login": 1}
+        other = Server.objects.create(name="web2", key_hash=hash_key(other_key))
+        Server.objects.update(status="approved", testing=True, accounts_on=True, allow_accounts=True, agent_version=__version__, users=[user, {**user, "name": "eva2"}])
+        for s in (self.srv, other):
+            AccountOwner.objects.create(server=s, username=p.login, person=p)
+        one, two, now = "a" * 32 + "$" + "1" * 64, "b" * 32 + "$" + "2" * 64, int(timezone.now().timestamp())
+        ask = lambda have, new=None, key=None: self.agent("pins/", {"have": have, "new": new or {}}, key)  # noqa: E731
+        self.assertEqual(ask({p.login: 0})["pins"], {})
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "no PIN chosen yet")
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), "days without a login")
+        # what is no PIN, or of an account that is not of a person here, is not taken
+        for bad in ("739164", one + "x", "", None, 5):
+            self.assertEqual(ask({p.login: 0}, {p.login: {"hash": bad, "at": now}})["pins"], {})
+        self.assertEqual(ask({"eva2": 0}, {"eva2": {"hash": one, "at": now}, "root": {"hash": one, "at": now}})["pins"], {})
+        # a clock that goes ahead does not win for ever
+        self.assertLessEqual(ask({p.login: 0}, {p.login: {"hash": one, "at": now + 99999}})["pins"][p.login]["at"], int(timezone.now().timestamp()))
+        p.refresh_from_db()
+        self.assertNotIn(one, p.own_pin)
+        self.assertEqual(crypto.decrypt(p.own_pin, persons.AAD), one)
+        self.assertEqual(ask({p.login: 0}, key=other_key)["pins"][p.login]["hash"], one)  # the other server gets it
+        self.assertEqual(ask({p.login: p.own_pin_at}, key=other_key)["pins"], {})  # once
+        self.assertEqual(ask({p.login: 5}, {p.login: {"hash": two, "at": 5}}, other_key)["pins"][p.login]["hash"], one)  # an older one loses
+        with self.assertRaises(AssertionError):
+            self.agent("pins/", {}, "x" * 43)
+        r = self.agent("checkin/", {"version": __version__, "allow_accounts": True, "pins": {"have": {p.login: 0}, "new": {}}})
+        self.assertEqual((r["own_pin"], r["pins"]["pins"][p.login]["hash"]), (True, one))
+        self.assertLessEqual(r["pins"]["since"], now)
+        for text in [str(e.detail) for e in AuditEvent.objects.all()] + [str(j.params) for j in Job.objects.all()]:
+            self.assertNotIn("1" * 64, text)
+        # Reset PIN: only with the PIN of the administrator, the key stays, the servers forget it
+        self.assertContains(self.client.get(self.url("access", self.srv.pk)), 'value="own_reset"')
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value="wrong"):
+            self.do(p, "own_reset")
+        self.assertTrue(p.own_pin)
+        n = len(self.sent)
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value=""):
+            r = self.do(p, "own_reset")
+        self.assertEqual((p.own_pin, len(self.sent)), ("", n + 1))
+        self.assertIn("STAY", self.sent[-1][2])
+        for s, k in ((self.srv, None), (other, other_key)):
+            self.assertEqual(ask({p.login: p.own_pin_at - 1}, key=k)["pins"], {p.login: {"hash": "", "at": p.own_pin_at}})
+        # not on a server that is no test one, not for who has left
+        ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})
+        Server.objects.filter(pk=other.pk).update(testing=False)
+        self.assertEqual(ask({p.login: 0}, key=other_key), {})
+        p.refresh_from_db()
+        self.assertTrue(p.own_pin)
+        persons.end(p)
+        self.assertEqual((p.own_pin, ask({p.login: 0})["pins"]), ("", {}))
+
+    def test_buttons_of_a_person(self):
+        """A person has no "protect" and no "who is responsible" (owner, 0.9.39), a service has; where she belongs is read from the contacts."""
+        p, url = self.person(), self.url("access", self.srv.pk)
+        user = {"name": p.login, "uid": 1001, "level": "user", "human": True, "login": True, "local": True, "password": "locked", "keys": [{"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": False, "fp": "SHA256:x"}], "code": {"state": "ready", "since": 1, "blocked": False}}
+        Server.objects.update(testing=True, accounts_on=True, allow_accounts=True, agent_version=__version__, users=[user])
+        page = lambda: self.client.get(url).content.decode()  # noqa: E731
+        for word in ("key_add/?server=", "Protect from switching off", "Who is responsible"):
+            self.assertIn(word, page())
+        AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        for word in ("key_add/?server=", "Protect from switching off", "Who is responsible"):
+            self.assertNotIn(word, page())
+        self.assertIn("in the contacts without a group", page())
+        top = ContactGroup.objects.create(name="Firm", slug="firm")
+        low = ContactGroup.objects.create(name="<Net>", slug="net", parent=ContactGroup.objects.create(name="IT", slug="it", parent=top))
+        self.contact.groups.set([low, ContactGroup.objects.create(name="Shift", slug="shift")])
+        self.assertIn("Firm / IT / &lt;Net&gt;; Shift", page())
+        Person.objects.filter(pk=p.pk).update(contact=None, email="nobody@firma.sk")
+        self.assertIn("not in the contacts", page())
+        Server.objects.update(critical=[p.login])
+        self.assertIn("Cancel the protection", page())  # the protection is not lost, only it can be cancelled
+        Server.objects.update(critical=[], users=[{**user, "keys": []}])
+        self.assertIn("key_add/?server=", page())
 
     def test_audit_of_a_server(self):
         """The small audit: only this server, only for the administrator."""

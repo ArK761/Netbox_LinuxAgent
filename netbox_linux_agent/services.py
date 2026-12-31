@@ -41,7 +41,7 @@ def _code(value):
     """Login with a code from the phone (logins.py)."""
     if not isinstance(value, dict) or value.get("state") not in ("setup", "open", "ready", "broken"):
         return {}
-    return {"code": {"state": value["state"], "since": _i(value.get("since")), "blocked": value.get("blocked") is True, "why": _s(value.get("why")), "cal": _s(value.get("cal"), 32)}}
+    return {"code": {"state": value["state"], "since": _i(value.get("since")), "blocked": value.get("blocked") is True, "why": _s(value.get("why")), **({"own": value["own"]} if type(value.get("own")) is bool else {}), "cal": _s(value.get("cal"), 32)}}
 
 
 LEVELS = ("root", "admin", "root_group", "limited", "user")

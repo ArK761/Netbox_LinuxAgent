@@ -22,7 +22,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, persons, restored, rootpw, times
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ownpin, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
@@ -143,11 +143,11 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if (params or {}).get("user") in now.critical:
             if action == "key_remove":
-                return None, t("Účet je kritický, kľúč sa dá iba pozastaviť.", "The account is critical, the key can only be paused.")
+                return None, t("Účet je chránený, kľúč sa dá iba pozastaviť.", "The account is protected, the key can only be paused.")
             if action == "user_delete":
-                return None, t("Účet je kritický, zmazať sa nedá.", "The account is critical, it cannot be deleted.")
+                return None, t("Účet je chránený, zmazať sa nedá.", "The account is protected, it cannot be deleted.")
             if action in Job.STOP_ACTIONS and not confirmed:
-                return None, t("Účet je kritický, treba PIN a 2FA.", "The account is critical, PIN and 2FA are needed.")
+                return None, t("Účet je chránený, treba PIN a 2FA.", "The account is protected, PIN and 2FA are needed.")
         if action in ("user_delete", "backup_open", "backup_restore", "backup_delete") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
@@ -1115,9 +1115,9 @@ class AccessView(AccountBase):
                 try:
                     persons.one_pin(p, "2fa", [srv.cover] if srv.cover else [])
                 except (ValueError, mailer.MailError) as e:
-                    return t(f"Starý kód končí, ale mail s novým PIN-om neodišiel: {e}", f"The old code ends, but the mail with the new PIN was not sent: {e}")
-                messages.success(request, t("Starý kód prestane platiť do minúty a človeku ide mail s novým jednorazovým PIN-om. Potom daj Zavolať mu.",
-                                            "The old code ends within a minute and a mail with a new PIN for one use goes out. Then choose Call."))
+                    return t(f"Starý kód končí, ale mail s novým aktivačným kódom neodišiel: {e}", f"The old code ends, but the mail with the new activation code was not sent: {e}")
+                messages.success(request, t("Starý kód prestane platiť do minúty a človeku ide mail s novým aktivačným kódom. Potom daj Zavolať mu.",
+                                            "The old code ends within a minute and a mail with a new activation code goes out. Then choose Call."))
             return why
         if p.ended:
             return t("prístup tohto človeka je ukončený", "the access of this person has ended")
@@ -1339,7 +1339,7 @@ def tell(request, what, extra=()):
 @method_decorator([never_cache, sensitive_post_parameters("half", "pin")], name="dispatch")
 class PersonView(AccountBase):
     """Everything about one person; the actions are fixed buttons."""
-    ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "call", "end", "reopen")
+    ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "own_reset", "call", "end", "reopen")
     CALL = "linux_agent_call"  # the first half matched: the second one is shown for a while
 
     @staticmethod
@@ -1396,9 +1396,21 @@ class PersonView(AccountBase):
                 if srv.isdecimal():  # back to where the button was
                     return redirect("plugins:netbox_linux_agent:access", pk=int(srv))
             else:
-                messages.success(request, t("Konto je resetované, odišli tri maily: čo zmazať, prvá polovica PIN-u a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu PIN-u.",
-                                            "The account is reset, three mails were sent: what to delete, the first half of the PIN and the key. Within a minute it waits for the call, then check the first half of the PIN here."))
+                messages.success(request, t("Konto je resetované, odišli tri maily: čo zmazať, prvá polovica aktivačného kódu a kľúč. Do minúty bude účet čakať na telefonát, potom tu over prvú polovicu aktivačného kódu.",
+                                            "The account is reset, three mails were sent: what to delete, the first half of the activation code and the key. Within a minute it waits for the call, then check the first half of the activation code here."))
             return redirect(reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request) + "#la-top")
+        if do == "own_reset":
+            p, srv = get_object_or_404(Person, pk=pk, ended=None), request.GET.get("server", "")
+            if why := accounts.confirm(request, second=False):
+                audit.log("critical_refused", None, request, f"reset PIN {p.login}", ok=False)
+                messages.error(request, why)
+            else:
+                audit.log("own_pin_reset", None, request, p.login)
+                messages.success(request, t("PIN do minúty prestane platiť. Nový si človek zvolí pri najbližšom prihlásení, kľúč aj kód z mobilu ostávajú.",
+                                            "The PIN ends within a minute. The person chooses a new one at the next login, the key and the code from the phone stay."))
+                if why := ownpin.reset(p):
+                    messages.warning(request, t(f"Mail človeku neodišiel, povedz mu to: {why}", f"The mail was not sent, tell the person: {why}"))
+            return redirect(at_account(int(srv), p.login) if srv.isdecimal() else reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request))
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
             if p.ended and do != "reopen":
@@ -1407,11 +1419,11 @@ class PersonView(AccountBase):
                 if do == "new_pin" and p.pub_key:
                     persons.send_pin(p, keep=True)
                     audit.log("person_new_pin", None, request, p.login)
-                    messages.success(request, t("Prvá polovica nového PIN-u je odoslaná. Kľúč ostáva ten istý.", "The first half of the new PIN was sent. The key stays the same."))
+                    messages.success(request, t("Prvá polovica nového aktivačného kódu je odoslaná. Kľúč ostáva ten istý.", "The first half of the new activation code was sent. The key stays the same."))
                 elif do == "send_pin":
                     persons.send_pin(p)
                     audit.log("person_pin", None, request, p.login)
-                    messages.success(request, t("Prvá polovica PIN-u je odoslaná. Vznikol nový kľúč.", "The first half of the PIN was sent. A new key was made."))
+                    messages.success(request, t("Prvá polovica aktivačného kódu je odoslaná. Vznikol nový kľúč.", "The first half of the activation code was sent. A new key was made."))
                 elif do == "send_key":
                     persons.send_key(p)
                     audit.log("person_key", None, request, f"{p.login} {p.fp}")
@@ -1462,6 +1474,7 @@ class PersonView(AccountBase):
                     if why := queue(a.server, "login_reset", [], request, {"user": a.username}, line=True)[1]:
                         raise ValueError(f"{a.server.name}: {why}")
                 p = Person.objects.select_for_update().get(pk=p.pk)
+                ownpin.forget(p)
                 p.verified = None  # the call verifies it again, as with a new account; send_pin saves it
                 persons.send_reset(p, sorted({a.server.cover for a in where if a.server.cover}))
                 persons.send_pin(p, kind="reset")

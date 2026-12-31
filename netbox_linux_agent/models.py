@@ -375,6 +375,8 @@ class Person(models.Model):
     # key: the private one only as files locked with the whole PIN, encrypted once more here
     pub_key = models.TextField(blank=True, default="")
     own_key = models.BooleanField(default=False)  # the person made it, NetBox has only the public one
+    own_pin = models.TextField(blank=True, default="")  # the PIN the person has in the head: its slow hash, encrypted (ownpin.py)
+    own_pin_at = models.PositiveBigIntegerField(default=0)  # when it was chosen or cancelled, 0 = never
     file_ppk = models.TextField(blank=True, default="")
     file_openssh = models.TextField(blank=True, default="")
     key_sent = models.DateTimeField(null=True, blank=True)

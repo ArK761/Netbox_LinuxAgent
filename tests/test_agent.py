@@ -438,6 +438,264 @@ class LoginCode(unittest.TestCase):
             self.assertEqual(nla.login_states()["eva"]["state"], "open")
 
 
+class OwnPin(unittest.TestCase):
+    """The PIN of a person (0.9.39)."""
+
+    def setUp(self):
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.salt = "ab" * 16
+        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
+            self.enterContext(mock.patch.object(nla, name, value))
+
+    def own(self, pin, at=100, sent=True):
+        return {"hash": self.salt + "$" + nla.pin_hash(pin, self.salt), "at": at, "sent": sent}
+
+    def test_choice(self):
+        why = lambda pin: nla.own_why(pin, self.own("739164"), [self.own("208467")["hash"]])  # noqa: E731
+        for pin in ("12345", "1234567", "", "12345a", "739 16", "७३९१६४"):
+            self.assertEqual(why(pin), "six", pin)
+        for pin in ("111111", "123456", "890123", "654321", "121212", "123123"):
+            self.assertEqual(why(pin), "easy", pin)
+        for pin in ("739164", "208467"):
+            self.assertEqual(why(pin), "used", pin)
+        for pin in ("739165", "039164", "731164"):
+            self.assertEqual(why(pin), "near", pin)
+        self.assertEqual(why("520874"), "")
+
+    def test_pam(self):
+        """No deny in sshd but behind the google module: the credentials are set in another process, where nothing of pam_exec jumps."""
+        text = nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 12, "sshd")
+        self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12, "sshd"), text)
+        self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12), nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 12))  # and back
+        rows = [x for x in text.split(nla.PAM_BEGIN)[1].split(nla.PAM_END)[0].splitlines() if x]
+        self.assertEqual([x.split("--login-")[1] if "--login-" in x else re.search(r"pam_(\w+)\.so", x)[1] for x in rows], ["succeed_if", "gate", "known", "google_authenticator", "bad", "deny", "own", "good", "permit"])
+        self.assertIn("success=%d " % (len(rows) - 1), rows[0])  # everybody else jumps exactly over the block
+        self.assertIn("notingroup nb-ssh", rows[0])
+        self.assertIn("pam_deny.so", rows[4])  # a wrong code falls here, a right one jumps over it
+        self.assertIn("success=2 ", rows[2])
+        self.assertNotIn("grace_period", new)
+        self.assertIn(" grace_period=43200 [", nla.pam_text(self.PAM, "JAVOR", "sk", 12))
+        with self.assertRaises(ValueError):
+            nla.pam_text("auth required pam_unix.so\n", "JAVOR", "sk")
+
+    CAL = {"id": "ab" * 8, "rule": "Po–Pi 08:00 – 14:30, okrem sviatkov", "names": {"2026-12-24": "sviatok: Štedrý deň", "2026-12-26": ""}, "format": "eu", "contact": "0900", "since": 0, "until": 0, "offset": 60}
+
+    def test_calendar_words(self):
+        day = 1798095600  # 24.12.2026 08:00 in Bratislava
+        cal, w = {**self.CAL, "windows": [[day - 86400, day - 86400 + 23400, 60], [day + 4 * 86400, day + 4 * 86400 + 23400, 60]]}, nla.WORDS["sk"]
+        self.assertEqual([nla.time_say(day + 48720, {**cal, "format": f}, w) for f in ("eu", "us")], ["stvrtok 24.12.2026 21:32", "stvrtok 12/24/2026 9:32 PM"])
+        self.assertEqual([nla.time_say(day + x, {**cal, "format": "us"}, w, False) for x in (-8 * 3600, 4 * 3600)], ["12:00 AM", "12:00 PM"])
+        self.assertEqual([nla.time_why(cal, day + x, w) for x in (3600, 2 * 86400, 86400)], ["sviatok: Štedrý deň", w["t_day"], w["t_hours"]])
+        self.assertEqual((nla.time_why({**cal, "until": day}, day + 5, w), nla.time_why({**cal, "since": day}, day - 5, w)), (w["t_until"], w["t_since"]))
+        self.assertEqual((bool(nla.time_open(cal, day - 86400)), nla.time_open(cal, day - 86400 + 23400)), (True, None))
+        self.assertEqual(nla.time_cut(cal, day), day - 86400 + 23400 + 1800)
+        with mock.patch.object(nla.time, "time", return_value=day + 3600):
+            text = nla.time_text("eva", cal, w)
+        for part in ("eva", "ZATVORENE", "Najblizsie", "pondelok 28.12.2026 08:00 - 14:30", "0900"):
+            self.assertIn(part, text)
+
+    def test_calendar(self):
+        now = int(time.time())
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1}, new={"ready": 0}))
+        done = []
+        with mock.patch.object(nla, "login_user", side_effect=lambda p: {"name": p["user"]}), mock.patch.object(nla, "time_hold", side_effect=lambda n, c: done.append((n, c)) or nla.login_state(lambda st: st["users"][n].update(held=2 if c else 0))), \
+                mock.patch.object(nla, "ssh_sessions", return_value=[7]), mock.patch.object(nla, "started", return_value=now - 9000), mock.patch.object(nla, "tell_sessions") as said, mock.patch.object(nla, "disconnect", return_value="") as out, \
+                mock.patch.object(nla, "write_root_hint"), mock.patch.object(nla, "log"):
+            def put(*windows, user="eva", **more):
+                return nla.login_time({"user": user, "time": {**self.CAL, "windows": [[now + a, now + b, 60] for a, b in windows], **more}})[0]
+            self.assertEqual((put((-60, 60)), done, said.call_count), ("ok", [], 0))
+            self.assertEqual(nla.login_states()["eva"]["cal"], "ab" * 8)
+            self.assertEqual((put((900, 1000)), done, said.call_count, out.call_count), ("ok", [("eva", True)], 1, 0))  # closed in the middle of the work: 30 minutes
+            nla.time_tick()
+            self.assertEqual((said.call_count, len(done)), (1, 1))  # nothing twice
+            put((-9000, 60))
+            self.assertEqual((done[1:], said.call_count), ([("eva", False)], 2))  # longer again, and told so
+            put((-9000, -1700))
+            self.assertEqual((said.call_count, out.call_count), (3, 0))
+            put((-9000, -1801))
+            nla.TIME_TOLD.clear()
+            nla.login_state(lambda st: None)
+            cal = nla.times()["eva"]
+            nla.time_save("eva", {**cal, "cut": 0})
+            nla.time_tick()
+            self.assertEqual(out.call_count, 1)
+            with mock.patch.object(nla, "started", return_value=now + 5):  # it came after the end: only the window with the reason
+                nla.time_tick()
+            self.assertEqual(out.call_count, 1)
+            put((900, 1000), user="new")
+            self.assertNotIn("new", [n for n, _ in done])  # before the first login it is in the window anyway
+            for service, last, want in (("sshd", -60, 1), ("sudo-i", -60, 0), ("sudo-i", -1900, 1)):  # PAM looks at the clock itself
+                nla.time_save("eva", {**cal, "cut": 0, "windows": [[now - 9000, now + last, 60]]})
+                with mock.patch.dict(os.environ, PAM_USER="eva", PAM_SERVICE=service), mock.patch("builtins.print"):
+                    self.assertEqual((nla.login_check("gate"), nla.login_check("good")), (want, want), service)
+            for bad in ({"windows": [[5, 4, 0]]}, {"windows": [[1, 5, 0], [4, 9, 0]]}, {"windows": [["1", 5, 0]]}, {"windows": None}, {"names": []}, {"id": "../x"}):
+                self.assertEqual(nla.login_time({"user": "eva", "time": {**self.CAL, "windows": [], **bad}})[0], "failed", bad)
+            self.assertEqual(nla.login_time({"user": "nobody", "time": None})[0], "failed")
+            done.clear()
+            self.assertEqual((nla.login_time({"user": "eva", "time": None})[0], done, "eva" in nla.times()), ("ok", [("eva", False)], False))
+
+    def test_blocked_window(self):
+        """Blocked = the key opens only the window with the reason, in colours only on a terminal; it opens by itself or by NetBox."""
+        now, done = int(time.time()), []
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1, "blocked": now + 700}))
+        hold = mock.patch.object(nla, "time_hold", side_effect=lambda n, c: done.append((n, c)) or nla.login_state(lambda st: st["users"][n].update(held=2 if c else 0)))
+        with hold, mock.patch.object(nla, "write_root_hint"), mock.patch.object(nla, "ssh_sessions", return_value=[]):
+            nla.time_tick()
+            nla.time_tick()
+            self.assertEqual(done, [("eva", True)])
+            with mock.patch.object(nla, "login_user", side_effect=lambda p: {"name": p["user"]}):
+                self.assertEqual(nla.login_unblock({"user": "eva"})[0], "ok")
+            self.assertEqual(done[1:], [("eva", False)])
+        for lang in nla.WORDS:
+            with mock.patch.object(nla.sys, "stdout", mock.Mock(isatty=lambda: False)):
+                text = nla.blocked_text("eva", now + 700, {**self.CAL, "windows": []}, nla.WORDS[lang])
+            self.assertTrue("12 min" in text and "eva" in text and "0900" in text and "\033" not in text)
+            self.assertEqual(len({len(x) for x in text.strip().splitlines()}), 1)  # the right side is straight
+        with mock.patch.object(nla.sys, "stdout", mock.Mock(isatty=lambda: True)):
+            text = nla.blocked_text("eva", now + 700, None, nla.WORDS["sk"])
+        self.assertTrue(text.startswith("\n\033[31m\u2554") and "\033[32m" in text)
+        self.assertEqual(nla.notice_frame("A\nbb").count("\033[31m"), 0)  # the notice after the login stays green
+
+    def test_block(self):
+        def do(what, name="eva"):
+            with mock.patch.dict(os.environ, PAM_USER=name), mock.patch("builtins.print") as p:
+                return nla.login_check(what), p.call_count
+        nla.login_state(lambda st: st["users"].update(eva={"ready": 1}, new={"ready": 0}))
+        self.assertEqual((do("gate"), do("gate", "new"), do("gate", "nobody"), do("good")), ((0, 0), (1, 0), (1, 0), (0, 0)))
+        for _ in range(4):
+            do("bad")
+        self.assertEqual((do("gate"), do("good"), do("gate")), ((0, 1), (0, 0), (0, 0)))  # a right one starts from zero
+        for _ in range(5):
+            do("bad")
+        self.assertTrue(nla.login_states()["eva"]["blocked"])
+        self.assertEqual((do("good")[0], do("gate")), (1, (1, 1)))  # a right code does not help now, no code is asked
+        self.assertEqual(do("gate"), (1, 0))  # ssh tries it again by itself, said once
+        with mock.patch.object(nla, "disconnect") as out:
+            for service, kicked in (("sshd", 0), ("sudo-i", 1)):  # with a stolen key nobody throws the owner out; at sudo she is inside already
+                nla.login_state(lambda st: st["users"]["eva"].update(blocked=0, tries=0))
+                with mock.patch.dict(os.environ, PAM_SERVICE=service, PAM_TTY="/dev/pts/x"):
+                    for _ in range(5):
+                        self.assertEqual(out.call_count, 0)
+                        do("bad")
+                self.assertEqual((out.call_count, nla.login_states()["eva"]["blocked"]), (kicked, True))
+        with mock.patch.object(nla, "login_user", return_value={"name": "eva"}):
+            self.assertEqual(nla.login_unblock({"user": "eva"})[0], "ok")
+        self.assertFalse(nla.login_states()["eva"]["blocked"])
+        nla.login_state(lambda st: st["users"]["eva"].update(row="JAVOR 29.12. 23h05"))  # which row of the phone, before every question
+        self.assertEqual((do("gate"), do("good")[0]), ((0, 1), 0))
+        self.assertEqual(os.stat(os.path.join(self.dir.name, "login.json")).st_mode & 0o777, 0o600)
+
+    def test_bad_requests(self):
+        good = {"cover": "JAVOR", "lang": "sk", "login_hours": 12, "root_hours": 4, "user": "eva"}
+        self.assertEqual(nla.login_settings(good), ("JAVOR", "sk", 12, 4))
+        for wrong in ({"cover": "x]\nauth"}, {"lang": "de"}, {"login_hours": "12\n"}, {"login_hours": True}, {"root_hours": 25}, {"root_hours": -1}, {"root_hours": None}, {"user": "../x"}, {"user": "root"}):
+            self.assertEqual(nla.login_on({**good, **wrong}, True, None)[0], "failed", wrong)
+        self.assertEqual(nla.login_set(good, True, None), ("failed", "nobody has a login with a code here, nothing done"))
+        self.assertEqual(nla.login_root({"user": "root", "on": True})[0], "failed")
+        with mock.patch.object(nla, "login_user", return_value={"name": "eva"}):
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": "plain"})[0], "failed")
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": "0" * 32 + "$" + "0" * 64})[0], "failed")  # no code is set up there
+            for on in (True, "yes", None):  # root only with a code
+                self.assertEqual(nla.login_root({"user": "eva", "on": on})[0], "failed")
+            nla.login_state(lambda st: st["users"].update(eva={"ready": 0}))
+            self.assertEqual(nla.login_pin({"user": "eva", "pin": ""})[0], "ok")
+            self.assertEqual(nla.login_states()["eva"]["state"], "open")
+
+
+class OwnPin(unittest.TestCase):
+    """The PIN of a person (0.9.39)."""
+
+    def setUp(self):
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.salt = "ab" * 16
+        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
+            self.enterContext(mock.patch.object(nla, name, value))
+
+    def own(self, pin, at=100, sent=True):
+        return {"hash": self.salt + "$" + nla.pin_hash(pin, self.salt), "at": at, "sent": sent}
+
+    def test_choice(self):
+        why = lambda pin: nla.own_why(pin, self.own("739164"), [self.own("208467")["hash"]])  # noqa: E731
+        for pin in ("12345", "1234567", "", "12345a", "739 16", "७३९१६४"):
+            self.assertEqual(why(pin), "six", pin)
+        for pin in ("111111", "123456", "890123", "654321", "121212", "123123"):
+            self.assertEqual(why(pin), "easy", pin)
+        for pin in ("739164", "208467"):
+            self.assertEqual(why(pin), "used", pin)
+        for pin in ("739165", "039164", "731164"):
+            self.assertEqual(why(pin), "near", pin)
+        self.assertEqual(why("520874"), "")
+
+    def test_pam(self):
+        """No deny in sshd but behind the google module: the credentials are set in another process, where nothing of pam_exec jumps."""
+        text = nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 12, "sshd")
+        self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12, "sshd"), text)
+        self.assertEqual(nla.pam_text(text, "JAVOR", "sk", 12), nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 12))  # and back
+        rows = [x for x in text.split(nla.PAM_BEGIN)[1].split(nla.PAM_END)[0].splitlines() if x]
+        self.assertEqual([re.search(r"--login-(\w+)|pam_(\w+)\.so", x)[0] for x in rows], ["pam_succeed_if.so", "--login-gate", "--login-known", "pam_google_authenticator.so", "--login-bad", "pam_deny.so", "--login-own", "--login-good", "pam_permit.so"]
+                         if "pam_exec" not in rows[1].split("--")[0] else [("pam_exec.so" if "pam_exec" in x else re.search(r"pam_\w+\.so", x)[0]) for x in rows])
+        self.assertIn("success=%d " % (len(rows) - 1), rows[0])
+        self.assertIn("--login-good", rows[2 + 1 + int(re.search(r"success=(\d)", rows[2])[1])])
+        self.assertIn("--login-own", rows[3 + 1 + int(re.search(r"success=(\d)", rows[3])[1])])
+        self.assertTrue(rows[6].startswith("auth requisite"))
+        self.assertNotIn("grace_period", text)
+        sudo = nla.pam_text(LoginCode.PAM, "JAVOR", "sk", 0, "sudo")
+        self.assertNotIn("google", sudo)
+        self.assertNotIn("--login-known", sudo)
+
+    def test_check(self):
+        nla.login_state(lambda st: st.update(own_pin=True, login_hours=12, users={"eva": {"ready": 1, "own": self.own("739164")}, "adam": {"ready": 1}}))
+        st = nla.login_state()
+        eva, adam = st["users"]["eva"], st["users"]["adam"]
+        with mock.patch.dict(os.environ, {"PAM_RHOST": "192.0.2.7"}):
+            for sudo in (True, False):
+                self.assertFalse(nla.own_check("eva", eva, st, "739165", sudo))
+                self.assertFalse(nla.own_check("eva", eva, st, "", sudo))
+            self.assertFalse(nla.login_known("eva", nla.login_state()["users"]["eva"], st))
+            self.assertTrue(nla.own_check("eva", eva, st, "739164", True))
+            self.assertFalse(nla.login_known("eva", nla.login_state()["users"]["eva"], st))  # sudo is no login
+            self.assertTrue(nla.own_check("eva", eva, st, "739164", False))
+            now = nla.login_state()["users"]["eva"]
+            self.assertTrue(nla.login_known("eva", now, st))
+            self.assertFalse(nla.login_known("eva", now, dict(st, login_hours=0)))
+            self.assertFalse(nla.login_known("eva", dict(now, own=None), st))
+            self.assertFalse(nla.own_check("adam", adam, st, "", True))  # without a PIN never root
+            self.assertTrue(nla.own_check("adam", adam, st, "", False))  # the code was right, the window comes
+            self.assertFalse(nla.login_known("adam", nla.login_state()["users"]["adam"], st))
+        with mock.patch.dict(os.environ, {"PAM_RHOST": "192.0.2.8"}):
+            self.assertFalse(nla.login_known("eva", now, st))
+
+    def test_from_netbox(self):
+        nla.login_state(lambda st: st.update(own_pin=True, users={"eva": {"ready": 1, "own": self.own("739164", 100, False), "seen": {"192.0.2.7": 5}}}))
+        have, new = nla.Agent.own_have()
+        self.assertEqual((have, list(new), new["eva"]["at"]), ({"eva": 100}, ["eva"], 100))
+        take = lambda pins, have=have, **kw: nla.Agent.own_take(have, {"pins": pins, "since": 1000, "every": 60, **kw})  # noqa: E731
+        for bad in ({"hash": "x", "at": 200}, {"hash": self.own("1")["hash"], "at": "200"}, {"hash": self.own("1")["hash"] + "\n", "at": 200}, {"at": 200}, "x", None):
+            take({"eva": bad, "nobody": {"hash": "", "at": 5}})
+        self.assertEqual(nla.login_state()["users"]["eva"]["own"]["at"], 100)
+        self.assertNotIn("nobody", nla.login_state()["users"])
+        self.assertTrue(nla.own_old({"at": 999}))
+        self.assertFalse(nla.own_old({"at": 1000}))
+        os.utime(nla.OWN_FILE, (1, 1))  # NetBox does not answer: nobody is asked for a change
+        self.assertFalse(nla.own_old({"at": 999}))
+        other = self.own("208467")["hash"]
+        take({"eva": {"hash": other, "at": 200}}, have={"eva": 50})  # chosen here while it was asked
+        self.assertEqual(nla.login_state()["users"]["eva"]["own"]["at"], 100)
+        take({"eva": {"hash": other, "at": 200}})
+        u = nla.login_state()["users"]["eva"]
+        self.assertEqual((u["own"], len(u["recent"]), nla.Agent.own_have()), ({"hash": other, "at": 200, "sent": True}, 1, ({"eva": 200}, {})))
+        nla.forget_sudo.assert_not_called()
+        take({"eva": {"hash": "", "at": 300}}, have={"eva": 200})
+        u = nla.login_state()["users"]["eva"]
+        self.assertEqual((u["own"], "seen" in u, nla.Agent.own_have()[0]), (None, False, {"eva": 300}))
+        nla.forget_sudo.assert_called_once_with("eva")
+
+    def test_own_window_is_no_sudo(self):
+        line = "eva : TTY=pts/0 ; PWD=/home/eva ; USER=root ; COMMAND=%s --login-newpin"
+        self.assertIsNone(nla.sudo_event(line % os.path.realpath(nla.__file__)))
+        self.assertEqual(nla.sudo_event(line % "/home/eva/netbox-linux-agent")["kind"], "sudo")
+
+
 class DeleteUser(unittest.TestCase):
     """What may never be deleted with userdel -r."""
 
@@ -1303,7 +1561,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.37", "e5998460e5cd9e96f228dbbe09228ada82d9fff411c2552148ea3a616002fa3b"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.39", "5a1000e7cbf6de7cf176d2506555af82087c991eb2323bbd0af5c06b2e453946"))
 
 
 class RequirementsFile(unittest.TestCase):

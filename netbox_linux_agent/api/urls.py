@@ -8,6 +8,7 @@ urlpatterns = [  # used only by the agent, access = key of the server
     path("agent/enroll/", views.EnrollView.as_view(), name="agent_enroll"),
     path("agent/self/", views.SelfView.as_view(), name="agent_self"),
     path("agent/checkin/", views.CheckinView.as_view(), name="agent_checkin"),
+    path("agent/pins/", views.PinsView.as_view(), name="agent_pins"),
     path("agent/inventory/", views.InventoryView.as_view(), name="agent_inventory"),
     path("agent/events/", views.EventsView.as_view()),
     path("agent/job/<int:pk>/", views.JobView.as_view(), name="agent_job"),

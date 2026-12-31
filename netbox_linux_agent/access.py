@@ -1,12 +1,15 @@
 """Tab Access of one server, the only one about people and accounts (0.9.30): who gets there and what she may do. A person is chosen from the contact groups of NetBox, she gets her own account,
 key and code from the phone. Two levels = two accounts, each with its own key
 and code: x-lu is ordinary and never gets root, x-la may become root (sudo -i asks for a new code)."""
+import time
+
 from . import accounts, companies, envelope, logins, mailer, rootpw, times
 from .i18n import t
 from .models import AccountOwner, AuditEvent, Job, RootPassword
 from .persons import bad_login
 
 
+IDLE = 30  # days without a login, then it is said
 ORDER = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
 
 
@@ -37,13 +40,16 @@ def root(server):
 def rows(server, users=None):
     """People with an account here; services are not people."""
     users, res = users or {u["name"]: u for u in server.users}, []
-    for a in AccountOwner.objects.filter(server=server, service=False).select_related("person").order_by("person__name", "username"):
+    owners = AccountOwner.objects.filter(server=server, service=False).select_related("person").order_by("person__name", "username")
+    under, now = companies.under({a.person for a in owners}), time.time()
+    for a in owners:
         u = users.get(a.username)
         if u is None or not u["uid"]:
             continue
         code, p = u.get("code") or {}, a.person
         waits = code.get("state") in ("setup", "open")
-        res.append({"time": times.status(a), "again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
+        idle = int((now - u["last_login"]) // 86400) if u.get("last_login") else 0
+        res.append({"under": under.get(p.pk), "idle": idle if idle >= IDLE else 0, "time": times.status(a), "again": [x.server.name for x in logins.restartable(p)], "a": a, "p": p, "u": u, "code": code, "root": u["level"] == "admin", "never": p.kind == "lu" and a.username == p.login, "taken": p.kind == "la" and a.username == p.login and u["level"] != "admin", "why": "" if code else logins.why_not(server, p),
                     "delete": accounts.may_delete(server, u), "wrong": a.username == p.login and unused(p), "call": waits and not p.ended})
     return res
 

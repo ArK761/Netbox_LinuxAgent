@@ -41,6 +41,22 @@ def last_logins(persons):
     return {p: max(x) for p, x in res.items()}
 
 
+def under(persons):
+    """{person: ["Firm / Section / Department", ...]} from the contact groups of NetBox, all levels; a person made from a user is found by the mail.
+    A person who is in no contacts is missing here. Nothing is copied, whoever is moved in the contacts is moved here too."""
+    from tenancy.models import Contact
+
+    persons, paths, res = list(persons), group_paths(), {}
+    mails = {}
+    for c in Contact.objects.filter(Q(pk__in=[p.contact_id for p in persons if p.contact_id]) | Q(email__in=[p.email for p in persons if not p.contact_id])).prefetch_related("groups"):
+        mails[c.pk] = mails[c.email.lower()] = sorted(paths[g.pk] for g in c.groups.all() if g.pk in paths)
+    for p in persons:
+        found = mails.get(p.contact_id or p.email.lower())
+        if found is not None:
+            res[p.pk] = found
+    return res
+
+
 def clean_dirs(text):
     """Directories, one on a line. ValueError = why not."""
     dirs = []

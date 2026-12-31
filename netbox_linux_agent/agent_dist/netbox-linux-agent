@@ -7,6 +7,7 @@ Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and d
 """
 import argparse
 import base64
+import concurrent.futures
 import fcntl
 import getpass
 import glob
@@ -38,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.37"
+VERSION = "0.9.39"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -820,7 +821,7 @@ def users():
         if u.pw_name in codes:
             why = login_good(u.pw_name)
             rows[-1].update(shell=login_state()["users"][u.pw_name].get("shell") or u.pw_shell, code=dict(codes[u.pw_name], **({"state": "broken", "why": why} if why else {})))
-            rows[-1]["sudo"] = [x for x in rows[-1]["sudo"] if "--login-window" not in x]  # the rule of the window is no right
+            rows[-1]["sudo"] = [x for x in rows[-1]["sudo"] if "--login-" not in x]  # the rules of the windows are no right
             rows[-1]["level"] = level_of(u.pw_uid, groups, rows[-1]["sudo"])
     return rows
 
@@ -1915,15 +1916,21 @@ LOGIN_NAME = r"^[a-z_][a-z0-9_.-]{0,31}\Z"
 LOGIN_TRIES, LOGIN_BLOCK = 5, 900
 WORDS = {  # what the person reads in the window, without diacritics
     "sk": {"hello": "Prve prihlasenie na server %s, ucet %s\nTeraz si nastavite kod z mobilu. Potom vas server odpoji a prihlasite sa este raz.", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
-           "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely PIN (16 znakov spolu, pri pisani ho nevidno, plati iba teraz): ",
-           "badpin": "Nespravny PIN.", "scan": "1. V mobile vymazte stare riadky %s, ak tam nejake su. Uz neplatia.\n2. V aplikacii Google alebo Microsoft Authenticator naskenujte tento QR kod.\n   Pribudne riadok %s:", "row": "Riadok v mobile: %s",
+           "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely aktivacny kod (16 znakov spolu, pri pisani ho nevidno, plati iba teraz): ",
+           "badpin": "Nespravny aktivacny kod.", "scan": "1. V mobile vymazte stare riadky %s, ak tam nejake su. Uz neplatia.\n2. V aplikacii Google alebo Microsoft Authenticator naskenujte tento QR kod.\n   Pribudne riadok %s:", "row": "Riadok v mobile: %s",
            "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "3. Napiste 6 cislic z riadku %s: ",
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
-                   "  1. ten isty prikaz alebo PuTTY\n  2. NOVYCH 6 cislic z riadku %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  PIN bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
-            "ask": "Kod z mobilu - %s: ",
-           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych kodov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "pat zlych kodov z mobilu", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
-           "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi.",
+                   "  1. ten isty prikaz alebo PuTTY\n  2. %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  Aktivacny kod bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
+            "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "vas PIN a hned za nim NOVYCH 6 cislic z riadku %s",
+           "own_ask": "PIN a hned za nim kod z mobilu (12 cislic spolu) - %s: ", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
+           "own_only": "Vlastny PIN este nemate. Napiste iba 6 cislic z mobilu, PIN si zvolite hned potom.", "own_none": "Este nemate vlastny PIN. Odhlaste sa a prihlaste znova, server si ho vypyta.",
+           "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
+           "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni spolu s kodom z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\n",
+           "own_was": "Vas doterajsi PIN: ", "own_new": "Novy PIN (pri pisani ho nevidno): ", "own_again": "Este raz ten isty: ", "own_diff": "Nie su rovnake, skuste to znova.", "own_done": "HOTOVO, PIN plati.",
+           "own_why": {"six": "Treba presne 6 cislic.", "easy": "Prilis jednoduchy (111111, 123456, 121212, 123123). Zvolte iny.", "used": "Tento PIN ste uz mali. Zvolte iny.", "near": "Prilis podobny poslednemu, zmente aspon dve cislice."},
+           "wrong": "Posledny kod bol nespravny alebo uz pouzity. Pockajte na dalsi.", "kicked": "Pat zlych pokusov: server vas odpaja a ucet je na 15 minut zablokovany.", "blocked": "Ucet je zablokovany na 15 minut. Poziadajte spravcu o odblokovanie.", "b_head": "Ucet %s je ZABLOKOVANY.", "b_five": "patkrat zly PIN alebo kod", "b_wait": "Odblokuje sa", "b_in": "samo o %d min", "b_call": "Nechcete cakat? Poziadajte spravcu o odblokovanie", "b_not": "Neboli ste to vy? Povedzte to spravcovi, niekto ma vas kluc.",
+           "root_own": "  Do roota:  sudo -i\n  (vas PIN; nie su root)", "root": "  Do roota:  sudo -i\n  (6 cislic z mobilu, riadok %s; nie su root)", "failed": "Nepodarilo sa to ulozit. Zavolajte spravcovi.",
            "t_head": "PRIHLASENIE ODMIETNUTE", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
            "t_hours": "mimo nastavenych hodin", "t_day": "dnes nie je pracovny den", "t_since": "pristup sa este nezacal", "t_until": "pristup sa skoncil", "t_none": "nie je naplanovane",
            "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
@@ -1931,15 +1938,21 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_end": "CAS PODLA KALENDARA SKONCIL. Ulozte si pracu, server vas odpoji o %s. Potrebujete dlhsie? Volajte spravcu%s.", "t_cut": "Cas podla kalendara skoncil, server vas odpaja.", "t_more": "Pristup je predlzeny do %s.",
            "days": ("pondelok", "utorok", "streda", "stvrtok", "piatok", "sobota", "nedela")},
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
-           "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole PIN (16 characters together, not shown, only this once): ",
-           "badpin": "Wrong PIN.", "scan": "1. Delete the old rows %s in the phone, if there are any. They do not work any more.\n2. Scan this QR code with Google or Microsoft Authenticator.\n   You get the row %s:", "row": "Row in the phone: %s",
+           "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole activation code (16 characters together, not shown, only this once): ",
+           "badpin": "Wrong activation code.", "scan": "1. Delete the old rows %s in the phone, if there are any. They do not work any more.\n2. Scan this QR code with Google or Microsoft Authenticator.\n   You get the row %s:", "row": "Row in the phone: %s",
            "typed": "If it cannot be scanned, type this key into the application: %s", "code": "3. Type the 6 digits of the row %s: ",
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
-                   "  1. the same command or PuTTY\n  2. NEW 6 digits of the row %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The PIN was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
-            "ask": "Code from the phone - %s: ",
-           "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong codes: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five wrong codes from the phone", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
-           "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator.",
+                   "  1. the same command or PuTTY\n  2. %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The activation code was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
+            "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "your PIN and right after it NEW 6 digits of the row %s",
+           "own_ask": "PIN and right after it the code from the phone (12 digits together) - %s: ", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
+           "own_only": "You have no own PIN yet. Type only the 6 digits from the phone, you choose the PIN right after that.", "own_none": "You have no own PIN yet. Log out and log in again, the server asks for it.",
+           "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
+           "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login together with the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\n",
+           "own_was": "Your PIN until now: ", "own_new": "New PIN (not shown): ", "own_again": "The same once more: ", "own_diff": "They are not the same, try again.", "own_done": "DONE, the PIN is valid.",
+           "own_why": {"six": "Exactly 6 digits are needed.", "easy": "Too simple (111111, 123456, 121212, 123123). Choose another one.", "used": "You have had this PIN already. Choose another one.", "near": "Too similar to the last one, change two digits at least."},
+           "wrong": "The last code was wrong or already used. Wait for the next one.", "kicked": "Five wrong tries: the server disconnects you and the account is blocked for 15 minutes.", "blocked": "The account is blocked for 15 minutes. Ask the administrator to unblock it.", "b_head": "The account %s is BLOCKED.", "b_five": "five times a wrong PIN or code", "b_wait": "Unblocked", "b_in": "by itself in %d min", "b_call": "Do not want to wait? Ask the administrator to unblock it", "b_not": "Was it not you? Tell the administrator, somebody has your key.",
+           "root_own": "  To become root:  sudo -i\n  (your PIN; not su root)", "root": "  To become root:  sudo -i\n  (6 digits from the phone, row %s; not su root)", "failed": "It could not be saved. Call the administrator.",
            "t_head": "LOGIN REFUSED", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
            "t_hours": "outside the hours set", "t_day": "today is not a working day", "t_since": "the access has not started yet", "t_until": "the access has ended", "t_none": "nothing is planned",
            "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
@@ -1999,13 +2012,25 @@ def pam_modules():
     return ""
 
 
-def pam_text(old, cover, lang, hours=0):
+def pam_text(old, cover, lang, hours=0, own=""):
     """/etc/pam.d/sshd or sudo with our block in front of the usual password; everybody outside LOGIN_GROUP jumps over it."""
     clean = re.sub(re.escape(PAM_BEGIN) + ".*?" + re.escape(PAM_END), "", old, flags=re.S)
     m = re.search(r"^@include[ \t]+common-auth[ \t]*$", clean, re.M)
     if not m:
         raise ValueError("a file in /etc/pam.d is not the usual one, nothing done")
     me = os.path.realpath(__file__)
+    jump, gate = "auth [success=%d default=ignore] pam_succeed_if.so quiet user notingroup " + LOGIN_GROUP, "auth requisite pam_exec.so quiet stdout %s --login-gate" % me
+    pin = ["auth requisite pam_exec.so quiet expose_authtok %s --login-own" % me] if own == "sshd" else [  # sudo asks again only after an answer of pam_deny
+        "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok %s --login-own" % me, "auth requisite pam_deny.so"]
+    pin += ["auth requisite pam_exec.so quiet %s --login-good" % me, "auth sufficient pam_permit.so"]
+    # a deny may stand only behind the google module: sshd sets the credentials in another process, where pam_exec answers "ignore" and no jump happens
+    if own:  # sshd: a remembered login jumps to good, otherwise the PIN and the code are typed at once and the module hands the PIN over; sudo: only the PIN
+        code = ["auth [success=4 default=ignore] pam_exec.so quiet %s --login-known" % me,
+                "auth [success=2 default=ignore] pam_google_authenticator.so secret=%s/${USER} user=root forward_pass [authtok_prompt=%s]" % (login_dir(), WORDS[lang]["own_ask"] % cover),
+                "auth optional pam_exec.so quiet %s --login-bad" % me, "auth requisite pam_deny.so"] if own == "sshd" else []
+        rows = [gate] + code + pin
+        block = PAM_BEGIN + "".join(x + "\n" for x in [jump % len(rows)] + rows) + PAM_END
+        return clean[:m.start()] + block + clean[m.start():]
     block = PAM_BEGIN + "".join(x + "\n" for x in (
         "auth [success=6 default=ignore] pam_succeed_if.so quiet user notingroup " + LOGIN_GROUP,
         "auth requisite pam_exec.so quiet stdout %s --login-gate" % me,
@@ -2053,6 +2078,8 @@ def login_good(user):
         for p in SUDO_PAM:
             if os.path.exists(p) and PAM_BEGIN not in read(p):
                 return "the code is missing in " + p
+    if login_state().get("own_pin") and any(os.path.exists(p) and "--login-own" not in read(p) for p in (LOGIN_PAM,) + SUDO_PAM):
+        return "the PIN is missing in /etc/pam.d"
     return ""
 
 
@@ -2062,7 +2089,7 @@ def login_states():
     for name, u in login_state()["users"].items():
         pin = u.get("pin") or {}
         state = "ready" if u.get("ready") else "open" if pin.get("until", 0) > now and pin.get("tries", 0) < LOGIN_TRIES else "setup"
-        res[name] = {"state": state, "since": int(u.get("ready") or 0), "blocked": u.get("blocked", 0) > now, "cal": (cals.get(name) or {}).get("id", "")}
+        res[name] = {"state": state, **({"own": bool(u.get("own"))} if login_state().get("own_pin") else {}), "since": int(u.get("ready") or 0), "blocked": u.get("blocked", 0) > now, "cal": (cals.get(name) or {}).get("id", "")}
     return res
 
 
@@ -2101,12 +2128,13 @@ def login_settings(params):
     return (cover, lang) + tuple(hours)
 
 
-def login_server(cover, lang, login_hours, root_hours, may_install, progress):
-    """The server part. Checked by sshd itself; when anything differs for root, all files are put back."""
+def login_server(cover, lang, login_hours, root_hours, may_install, progress, own=None):
+    """own = sudo and sshd ask for the own PIN too, None = as it is now. The server part. Checked by sshd itself; when anything differs for root, all files are put back."""
     if manager() != "apt" or openssh_version() < (8, 7):
         raise ValueError("this system cannot do it yet (Debian 12, 13 and Ubuntu 22.04, 24.04 can), nothing done")
     if not next((x for x in read("/etc/shadow", 1 << 20).splitlines() if re.match(r"^root:[^!*:]", x)), ""):
         raise ValueError("root has no password for an emergency, make the envelope first, nothing done")
+    own = bool(login_state().get("own_pin")) if own is None else own
     before = dict(sshd_for("root"))
     if not sshd_config() or not before:
         raise ValueError("there is no sshd or its configuration is wrong, nothing done")
@@ -2123,9 +2151,11 @@ def login_server(cover, lang, login_hours, root_hours, may_install, progress):
     rule = ("# netbox-linux-agent: the window of the first login; how long sudo remembers a code, in all windows of the person\n"
             "%%%s ALL=(root) NOPASSWD: %s --login-window\nDefaults:%%%s timestamp_timeout=%d, timestamp_type=global\n") % (
         SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP, root_hours * 60)
+    if own:
+        rule += '%%%s ALL=(root) NOPASSWD: %s --login-newpin\nDefaults:%%%s passprompt="%s", passprompt_override\n' % (LOGIN_GROUP, os.path.realpath(__file__), LOGIN_GROUP, WORDS[lang]["own_sudo"])
     pams = [LOGIN_PAM] + [p for p in SUDO_PAM if os.path.exists(p)]
     old = {p: read(p, 1 << 20) for p in pams + [LOGIN_SSHD, LOGIN_SUDO]}
-    new = {p: (pam_text(old[p], cover, lang, login_hours if p == LOGIN_PAM else 0), 0o644) for p in pams}
+    new = {p: (pam_text(old[p], cover, lang, login_hours if p == LOGIN_PAM else 0, ("sshd" if p == LOGIN_PAM else "sudo") if own else ""), 0o644) for p in pams}
     test = os.path.join(STATE_DIR, "sudoers.test")
     write_private(test, rule, 0o440)
     if run(["visudo", "-c", "-f", test])[0]:
@@ -2170,6 +2200,8 @@ def to_window(user):
     def change(st):
         old = st["users"].get(user, {})
         st["users"][user] = {"shell": old.get("shell") or shell, "ready": 0, "pin": None, "tries": 0, "blocked": 0}
+        if old.get("own"):  # the own PIN is of the person, not of the phone; "Reset PIN" and "Reset konta" end it in NetBox
+            st["users"][user].update(own=old["own"], recent=old.get("recent", []))
     login_state(change)
     if not (in_group(user, SETUP_GROUP, True) and in_group(user, LOGIN_GROUP, True)) or run(["usermod", "-s", "/bin/sh", user])[0]:
         raise ValueError("%s could not be put into the groups of the login" % user)
@@ -2224,10 +2256,10 @@ def login_root(params):
             raise ValueError("the group %s of %s could not be changed" % (group, name))
         if not on:
             forget_sudo(name)
-            left = [x for x in parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]) if "--login-window" not in x]
+            left = [x for x in parse_sudo(run(["sudo", "-n", "-l", "-U", name], 20)[1]) if "--login-" not in x]
             if left:
                 return "failed", "%s is out of the group %s, but another rule of sudo stays: %s" % (name, group, "; ".join(left)[:300])
-        return "ok", "%s: %s" % (name, "may become root with sudo -i and a code from the phone" if on else "may not become root any more; what already runs as root goes on")
+        return "ok", "%s: %s" % (name, "may become root with sudo -i and " + ("the own PIN" if login_state().get("own_pin") else "a code from the phone") if on else "may not become root any more; what already runs as root goes on")
     except (ValueError, OSError, KeyError) as e:
         return "failed", str(e)
 
@@ -2326,7 +2358,7 @@ def login_check(what):
     if not u or not u.get("ready"):
         return 1
     blocked, cal = u.get("blocked", 0) > now, times().get(name)
-    if cal and what != "bad" and not time_open(cal, now) and (now >= time_cut(cal, now) or not os.environ.get("PAM_SERVICE", "").startswith("sudo")):
+    if cal and what not in ("bad", "miss") and not time_open(cal, now) and (now >= time_cut(cal, now) or not os.environ.get("PAM_SERVICE", "").startswith("sudo")):
         print(words["t_closed"] % name)  # sudo still works in the last 30 minutes
         return 1
     if what == "gate":
@@ -2335,29 +2367,206 @@ def login_check(what):
                 login_state(lambda st: st["users"][name].update(told=int(now)))
                 print(words["blocked"])
             return 1
+        own = st.get("own_pin")
+        if own:
+            if not u.get("own") or own_old(u["own"]):  # maybe it was chosen on another server a while ago
+                u = own_sync().get(name) or u
+            if os.environ.get("PAM_SERVICE", "").startswith("sudo"):
+                if not u.get("own") or own_old(u["own"]):
+                    print(words["own_old" if u.get("own") else "own_none"])
+                    return 1
+                if 0 <= now - u.get("last", 0) < 120:
+                    print(words["own_bad"])
+                return 0
+            if login_known(name, u, st):
+                return 0
+            if not u.get("own"):
+                print(words["own_only"])
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
-            print(words["wrong"])
+            print(words["own_wrong" if own else "wrong"])
         return 0
+    if what == "known":
+        return 0 if not blocked and login_known(name, u, st) else 1
     if blocked:
         return 1
+    if what == "own":
+        typed = re.sub(r"\s", "", sys.stdin.buffer.read(300).split(b"\0")[0].decode("ascii", "replace"))
+        if own_check(name, u, st, typed, os.environ.get("PAM_SERVICE", "").startswith("sudo")):
+            return 0
+        login_check("miss")
+        return 1
+    if what == "bad" and st.get("own_pin"):  # a wrong PIN takes this long too, so nobody learns which of the two was wrong
+        pin_hash("000000", "00" * 16)
 
     def change(data):
         x = data["users"][name]
         x["tries"], x["last"] = (0, 0) if what == "good" else (x.get("tries", 0) + 1, int(now))
         if x["tries"] >= LOGIN_TRIES:
             x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
-    st = login_state(change if what == "bad" or u.get("tries") else None)
+    st = login_state(change if what != "good" or u.get("tries") else None)
     if what == "good" and st["users"][name].get("blocked", 0) > now:  # blocked meanwhile by other connections opened at once
         return 1
-    if what == "bad" and st["users"][name].get("blocked", 0) > now:
+    if what != "good" and st["users"][name].get("blocked", 0) > now:
         try:
             time_hold(name, True)
         except (ValueError, OSError, KeyError) as e:  # the gate refuses it anyway, the agent tries it again in a few seconds
             log("blocked: %s: %s" % (name, e))
         if os.environ.get("PAM_SERVICE", "").startswith("sudo"):
             kick_out(name, words)  # somebody sits at an open connection and guesses the code to become root (owner, 0.9.26)
+    return 0
+
+
+# ---------------------------------------------------------------- the own PIN of a person (owner, 0.9.39)
+# 6 digits only in the head, for the case of a stolen phone and key together. One account = one PIN on all servers: NetBox carries its slow
+# hash. sudo asks only for the PIN, the login asks for it together with the code. A new one every day; while NetBox does not answer the last
+# one goes on, otherwise every server would have another one.
+
+OWN_FILE = "/run/netbox-linux-agent.pins"  # {"since": the last midnight by NetBox, "every": seconds between two contacts}, its time = the last contact
+
+
+def own_old(own):
+    """Is it from yesterday or older? Never while NetBox does not answer."""
+    try:
+        data = json.loads(read(OWN_FILE) or "{}")
+        return time.time() - os.stat(OWN_FILE).st_mtime < max(600, 3 * int(data.get("every", 0))) and own["at"] < int(data.get("since", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def own_sync(timeout=4):
+    """What another server or NetBox knows newer, right now. The users after it."""
+    try:
+        Agent(load_conf()).own_pins(timeout)
+    except (Exception, SystemExit):  # noqa: BLE001 - nobody waits for NetBox at a login
+        pass
+    return login_state()["users"]
+
+
+def own_right(typed, own):
+    salt, _, good = own["hash"].partition("$")
+    return hmac.compare_digest(pin_hash(typed, salt), good)
+
+
+def my_sshd(name):
+    """[pid, start] of the connection this process belongs to, [] = none. The one of root, a person cannot make such a process."""
+    pid = os.getppid()
+    for _ in range(20):
+        stat = read("/proc/%d/stat" % pid).rpartition(")")[2].split()
+        if pid <= 1 or len(stat) < 20:
+            return []
+        try:
+            if os.stat("/proc/%d" % pid).st_uid == 0 and re.match(r"sshd(-session|-auth)?: %s \[priv\]" % re.escape(name), read("/proc/%d/cmdline" % pid)):
+                return [pid, stat[19]]
+        except OSError:
+            return []
+        pid = int(stat[1])
+    return []
+
+
+def login_known(name, u, st):
+    """This address has logged in with the PIN and the code in the last hours (chosen in NetBox)."""
+    at = (u.get("seen") or {}).get(os.environ.get("PAM_RHOST", ""), 0)
+    return bool(st.get("own_pin") and u.get("own") and at and 0 <= time.time() - at < st.get("login_hours", 0) * 3600)
+
+
+def own_check(name, u, st, typed, sudo):
+    """The PIN after the right code (sshd) or alone (sudo)."""
+    if not st.get("own_pin"):  # the server is just changing over
+        return False if sudo else not typed
+    if not u.get("own"):  # not chosen yet: the window right after the login wants it
+        good = not sudo
+    else:
+        good = own_right(typed, u["own"])
+    if good and not sudo:
+        now, here, ip = int(time.time()), my_sshd(name), os.environ.get("PAM_RHOST", "")
+
+        def change(data):
+            x = data["users"][name]
+            x["proved"] = here and here + [now]  # this very connection has just shown it, so the window does not ask again
+            if x.get("own") and ip:
+                seen = dict(x.get("seen") or {}, **{ip: now})
+                x["seen"] = dict(sorted(seen.items(), key=lambda i: i[1])[-20:])
+        login_state(change)
+    return good
+
+
+def own_easy(pin):
+    steps = {(int(b) - int(a)) % 10 for a, b in zip(pin, pin[1:])}
+    return steps <= {0} or steps <= {1} or steps <= {9} or pin[:3] == pin[3:] or pin[:2] * 3 == pin
+
+
+def own_why(pin, own, recent):
+    """"" or why this PIN cannot be chosen (a key of WORDS["own_why"]). The last PIN is not known here, only its hash, so its neighbours are tried."""
+    if not re.match(r"^[0-9]{6}\Z", pin):
+        return "six"
+    if own_easy(pin):
+        return "easy"
+    if any(own_right(pin, {"hash": h}) for h in ([own["hash"]] if own else []) + recent):
+        return "used"
+    near = [pin[:i] + d + pin[i + 1:] for i in range(6) for d in "0123456789" if d != pin[i]] if own else []
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        return "near" if any(list(pool.map(lambda x: own_right(x, own), near))) else ""
+
+
+def own_choose(name, w):
+    """Asked until it is good, twice the same. Saved here and at once carried by NetBox to the other servers."""
+    print("\n" + w["own_head"])
+    while True:
+        u = login_state()["users"][name]
+        own, recent = u.get("own"), u.get("recent", [])
+        pin = re.sub(r"\s", "", getpass.getpass(w["own_new"]))
+        why = own_why(pin, own, recent)
+        if why:
+            print(w["own_why"][why])
+        elif re.sub(r"\s", "", getpass.getpass(w["own_again"])) != pin:
+            print(w["own_diff"])
+        else:
+            break
+    salt = secrets.token_hex(16)
+    new = {"hash": salt + "$" + pin_hash(pin, salt), "at": max(int(time.time()), (own or {}).get("at", 0) + 1, u.get("own_at", 0) + 1), "sent": False}
+
+    def change(data):
+        data["users"][name].update(own=new, recent=(([own["hash"]] if own else []) + recent)[:5])
+    login_state(change)
+    own_sync(8)
+    print("\n" + w["own_done"] + "\n")
+
+
+def own_window():
+    """After the first login of the day (/etc/profile.d) or by hand. Runs as root through one rule of sudo, takes nothing from the command line.
+    3 = the person did not finish it, the login ends."""
+    for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(s, signal.SIG_IGN)
+    signal.alarm(300)
+    name, st = os.environ.get("SUDO_USER", ""), login_state()
+    u, w = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"])
+    if not st.get("own_pin") or not u or not u.get("ready") or u.get("held") or name not in members(LOGIN_GROUP) or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return 0
+    if not u.get("own") or own_old(u["own"]):
+        u = own_sync().get(name) or u
+    if u.get("own") and not own_old(u["own"]):
+        return 0
+    here = my_sshd(name)
+    if not here or here != (u.get("proved") or [])[:2] or time.time() - u["proved"][2] > 300:  # the server remembered the login, so whoever sits here has shown only the key
+        if not u.get("own"):
+            print(w["own_none"])
+            return 0
+        while True:
+            typed = re.sub(r"\s", "", getpass.getpass(w["own_was"]))
+            u = login_state()["users"].get(name) or {}
+            if u.get("blocked", 0) > time.time() or not u.get("own"):
+                return 3
+            if own_right(typed, u["own"]):
+                break
+            os.environ.update(PAM_USER=name, PAM_SERVICE="sudo")
+            login_check("miss")  # counted like every other try, the fifth one disconnects
+            print(w["own_bad"])
+        if login_state()["users"][name].get("blocked", 0) > time.time():  # blocked meanwhile by other windows
+            return 3
+        login_state(lambda data: data["users"][name].update(tries=0, last=0))
+    own_choose(name, w)
     return 0
 
 
@@ -2651,6 +2860,8 @@ def login_window():
     def ready(data):
         data["users"][name].update(ready=int(time.time()), pin=None, tries=0, blocked=0, row=row)
     login_state(ready)
+    if st.get("own_pin") and not (own_sync().get(name) or {}).get("own"):
+        own_choose(name, w)
     return login_finish(name, w)
 
 
@@ -2662,7 +2873,7 @@ def login_finish(name, w):
         in_group(name, SETUP_GROUP, True)
         print(w["failed"])
         return 1
-    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % (st["users"][name].get("row") or st.get("cover", "")), "=" * 66))
+    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % (w["step_own" if st.get("own_pin") and st["users"][name].get("own") else "step"] % (st["users"][name].get("row") or st.get("cover", ""))), "=" * 66))
     signal.alarm(120)  # everything is saved already, this is only the time to read it: PuTTY closes its window at once
     try:
         input(w["enter"])
@@ -2759,6 +2970,8 @@ def sudo_event(text):
     if not p:
         return None
     user, refused, target, cmd = p
+    if not refused and target == "root" and cmd.strip() in [os.path.realpath(__file__) + x for x in (" --login-window", " --login-newpin")]:
+        return None  # our own window, the person did nothing
     ev = {"user": user, "target": target}
     words = cmd.split(None, 3)
     shell = words[0].rsplit("/", 1)[-1] in SHELLS if words else False
@@ -3437,6 +3650,64 @@ class Agent:
         with self.http.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
+    def own_pins(self, timeout=10, answer=None):
+        """The own PINs of the persons, both ways. answer = it came with the check-in; have = what was asked with."""
+        have, new = self.own_have()
+        if answer is None:
+            answer = self.post("pins/", {"have": have, "new": new}, timeout)
+        self.own_take(have, answer)
+
+    @staticmethod
+    def own_have():
+        """({account: time of its PIN}, {account: PIN that NetBox does not know yet})"""
+        users_ = login_state()["users"]
+        return ({n: (u.get("own") or {}).get("at", 0) or u.get("own_at", 0) for n, u in users_.items()},
+                {n: {"hash": u["own"]["hash"], "at": u["own"]["at"]} for n, u in users_.items() if u.get("own") and not u["own"].get("sent")})
+
+    @staticmethod
+    def own_take(have, answer):
+        pins, since, every, ended = answer.get("pins"), answer.get("since"), answer.get("every"), []
+        if not isinstance(pins, dict) or type(since) is not int or type(every) is not int:  # NetBox has it switched off
+            return
+        good = {n: p for n, p in pins.items() if isinstance(p, dict) and type(p.get("at")) is int and p["at"] > 0 and re.match(r"^([0-9a-f]{32}\$[0-9a-f]{64})?\Z", str(p.get("hash")))}
+
+        def change(data):
+            for n, p in good.items():
+                u = data["users"].get(n)
+                own = (u or {}).get("own")
+                if u is None or ((own or {}).get("at", 0) or u.get("own_at", 0)) != have.get(n):  # chosen here just now
+                    continue
+                if own and own["hash"] != p["hash"]:
+                    u["recent"] = ([own["hash"]] + u.get("recent", []))[:5]
+                u["own"] = {"hash": p["hash"], "at": p["at"], "sent": True} if p["hash"] else None
+                u["own_at"] = p["at"]
+                if own and not p["hash"]:  # "Reset PIN"
+                    u.pop("seen", None)
+                    ended.append(n)
+        if good:
+            login_state(change)
+        write_private(OWN_FILE, json.dumps({"since": since, "every": every}))
+        for n in ended:
+            forget_sudo(n)
+
+    own_tried = 0
+
+    def own_switch(self, on):
+        """NetBox says whether this server asks for own PINs; the files of sshd and sudo are changed like at the first person."""
+        st = login_state()
+        if bool(st.get("own_pin")) == on or time.time() - self.own_tried < 3600:
+            return
+        self.own_tried = time.time()
+        if st["users"] and "root_hours" in st:
+            try:
+                login_server(st["cover"], st["lang"], st["login_hours"], st["root_hours"], False, lambda *a: None, own=on)
+            except (ValueError, OSError, KeyError) as e:
+                log("own PIN: %s" % e)
+                return
+        login_state(lambda data: data.update(own_pin=on))
+        self.own_tried = 0
+        write_root_hint()
+
     began, reached = 0, True
 
     def starting(self):
@@ -3668,6 +3939,8 @@ class Agent:
         if isinstance(ans.get("nobody"), bool):  # not from an older NetBox
             NOBODY.want = ans["nobody"] and not yes(self.conf["FORBID_ACCOUNTS"])
             NOBODY.look()
+        if isinstance(ans.get("own_pin"), bool):  # not from an older NetBox
+            self.own_switch(ans["own_pin"] and not yes(self.conf["FORBID_ACCOUNTS"]))
         codes = login_states()  # somebody has just finished the first login, or is blocked: NetBox knows it in a minute
         if ans.get("inventory") or self.fresh or codes != self.codes or NOBODY.state != self.nobody or self.packages_changed():
             self.send_inventory()
@@ -3778,10 +4051,13 @@ class Agent:
             stamp = {}
         GUARD.look()
         said = GUARD.report
-        ans = self.post("checkin/", {"stamp": stamp, "version": VERSION, "sha256": GUARD.sha, **({"guard": said} if said else {}), "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
+        have, new = self.own_have()
+        ans = self.post("checkin/", {"stamp": stamp, "pins": {"have": have, "new": new}, "version": VERSION, "sha256": GUARD.sha, **({"guard": said} if said else {}), "allow_updates": yes(self.conf["ALLOW_UPDATES"]),
                                       "allow_self_update": yes(self.conf["ALLOW_SELF_UPDATE"]),
                                       "allow_accounts": not yes(self.conf["FORBID_ACCOUNTS"])}, 10 if self.starting() else 60)
         self.reached = True
+        if isinstance(ans.get("pins"), dict):
+            self.own_take(have, ans["pins"])
         if said and ans.get("guard") is True:
             GUARD.told(said)
         if isinstance(ans.get("stamp"), dict):
@@ -3835,7 +4111,10 @@ def write_root_hint():
         return
     text = ("# netbox-linux-agent: only a text after the login\n"
             "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) case \" $(id -nG 2>/dev/null) \" in *\" sudo \"*|*\" wheel \"*)\n"
-            "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
+            "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root_own"] if st.get("own_pin") else WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
+    if st.get("own_pin"):  # the PIN of the day; when the agent is broken the login goes on, only sudo refuses
+        text = ("# netbox-linux-agent: the PIN of the day and a text after the login\n"
+                "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) sudo -n %s --login-newpin; [ $? != 3 ] || exit ;; esac ;; esac\n") % (LOGIN_GROUP, os.path.realpath(__file__)) + text.partition("\n")[2]
     words = WORDS.get(st.get("lang"), WORDS["sk"])
     for name, cal in sorted(times().items()):  # whose account is bound to the calendar reads it after every login
         window = time_open(cal, now)
@@ -3910,13 +4189,19 @@ def main():
     ap.add_argument("--set-url", metavar="URL", help="save the NetBox address")
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     ap.add_argument("--login-window", action="store_true", help=argparse.SUPPRESS)  # the first login of a person (sshd)
-    for x in ("gate", "bad", "good"):  # called by PAM
+    ap.add_argument("--login-newpin", action="store_true", help=argparse.SUPPRESS)  # the own PIN of a person
+    for x in ("gate", "known", "own", "bad", "good"):  # called by PAM
         ap.add_argument("--login-" + x, action="store_const", const=x, dest="login", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("run as root (sudo)")
     if a.login:
         raise SystemExit(login_check(a.login))
+    if a.login_newpin:
+        try:
+            raise SystemExit(own_window())
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit(3)
     if a.login_window:
         try:
             raise SystemExit(login_window())

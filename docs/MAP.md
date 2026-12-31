@@ -40,6 +40,7 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 | `persons.py` | človek, PIN, kľúč, texty mailov a príkazy pre Linux (`setup_commands`), login z mailu, zakázané mená | keyfiles, mailer, UserPIN | `forms.PersonForm`, `Person.key_name` |
 | `logins.py` | kód z mobilu (2FA), krycie meno servera | audit, mailer | agent `login_*` |
 | `accounts.py` | brána (správca + PIN + 2FA), `confirm()`, sila kľúčov | UserPIN | každá stránka s účtami |
+| `ownpin.py` | vlastný PIN človeka: šifrovaný odtlačok, roznesenie na servery, Reset PIN | persons, UserPIN crypto | agent `own_*`, `api PinsView` |
 | `backups.py` | zmazanie účtu, zálohy, maily o tom, prešifrovanie | UserPIN crypto, persons | agent `user_delete`, `backup_*` |
 | `envelope.py`, `rootpw.py` | obálka a heslo roota | UserPIN crypto, mailer | agent `root_password` |
 | `keylines.py` | prenos kľúča medzi servermi, iba šifrovane | UserPIN crypto | agent `ssh_keys` |
@@ -80,25 +81,27 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
 | 1 | správca | server má označenie TESTOVACÍ, zmeny účtov, Obálku a nového agenta | `logins.why_not` |
 | 2 | správca | Prístup → Pridať človeka → skupina → Vybrať | `companies.people_tree` |
 | 3 | správca | login z interného čísla alebo mailu, vyberie úroveň → **súhrn** (nič sa neuloží) → Potvrdiť a vytvoriť | `AccessView.post` (`sure`), `login` (`access.target`: -la alebo -lu), `make` |
-| 4 | NetBox | dva maily: polovica PIN-u, kľúč v dvoch tvaroch | `persons.send_pin`, `send_key` |
+| 4 | NetBox | dva maily: polovica aktivačného kódu, kľúč v dvoch tvaroch | `persons.send_pin`, `send_key` |
 | 5 | agent | `user_add` s `login`: účet bez hesla, kľúč, okno | `add_user`, `login_on` |
 | 6 | správca | zavolá, zadá prvú polovicu, server povolí 24 h, ukáže sa druhá | `PersonView.allow`, `login_pin` |
-| 7 | človek | PuTTY alebo ssh s kľúčom → server raz vypýta PIN → QR → kód → odpojí ho → prihlási sa znova | agent `login_window` |
-| 8 | človek | `sudo -i` + kód (nápoveda po prihlásení, iba kto do roota smie) | PAM blok v sudo, sudo-i; `write_root_hint` |
+| 7 | človek | PuTTY alebo ssh s kľúčom → server raz vypýta aktivačný kód → QR → kód z mobilu → zvolí si vlastný PIN → odpojí ho → prihlási sa znova (PIN a hneď za ním kód) | agent `login_window` |
+| 8 | človek | `sudo -i` + **PIN** (nápoveda po prihlásení, iba kto do roota smie) | PAM blok v sudo, sudo-i; `write_root_hint` |
 
 Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` hotové, `broken` niekto zmenil ochranu.
 
 ## Dohodnuté s majiteľom, nemeniť bez opýtania
 
-- **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka, systémové zbalené. Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a kritický sa potvrdia v riadku, pri kritickom účte s PIN + 2FA (`data-ask-pin="2"`).
+- **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka, systémové zbalené. Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a ochrana sa potvrdia v riadku, pri chránenom účte s PIN + 2FA (`data-ask-pin="2"`).
 - **Root a obálka**: funkčná = zelený odkaz na záložku Obálka, inak výstraha (nemá obálku, alebo prečo nie je v poriadku). Záložka Obálka sa nemení. Ďalší účet s uid 0 má červenú výstrahu.
 - **Nového agenta NetBox sám nehľadá** (rozhodnuté po 0.9.31): iba tlačidlo Servery → Skontrolovať novú verziu agenta, potom pri serveri Aktualizovať agenta.
 - **Šípka Späť** (0.9.36): každá stránka otvorená z účtu ju má vľavo hore nad nadpisom (`base.html`, premenná `back`) a vráti sa na ten istý rozbalený účet (`at_account`). Nová podstránka vždy pošle `back`. Osoba vie, odkiaľ prišla, z `?at=číslo servera`; bez neho sa vráti do Prístupov.
 - **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
-- **PIN je na jedno použitie** (0.9.23). Súbor s kľúčom nemá heslo. PIN pýta iba server v okne prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový PIN bez nového kľúča robí `persons.one_pin`.
-- Potom už stačí **kľúč + kód z mobilu**. Kód sa z toho istého miesta pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy. Prvé prihlásenie po nastavení ho pýta vždy.
+- **Aktivačný kód** (do 0.9.38 sa volal PIN) je na jedno použitie (0.9.23), 16 znakov, polovica mailom a polovica telefonátom. Pýta ho iba okno prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový bez nového kľúča robí `persons.one_pin`. V kóde sa polia volajú ďalej `pin_*`.
+- **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prihlásenie = kľúč + PIN + kód z mobilu, `sudo -i` = iba PIN. Z toho istého miesta si to server pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy.
+- **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Ochrana a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; čo už bolo nastavené, ostáva a dá sa zrušiť. **Služby a root**: Pridať kľúč, **Chrániť pred vypnutím** (do 0.9.38 „Kritický“, v kóde `critical`) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
+- **Patrí pod** (0.9.39): pod menom človeka je Firma / Úsek / Oddelenie zo skupín kontaktov NetBoxu, všetky úrovne (`companies.under`). Nič sa neukladá: kto sa presunie v kontaktoch, presunie sa aj tu. Kto v kontaktoch nie je, má to napísané, nič sa neháda.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
-- **Päť zlých kódov pri `sudo`** (aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
+- **Päť zlých pokusov pri `sudo`** (PIN, aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
 - **Zablokovaný sa na kód vôbec nepýta** (0.9.31): kľúč otvorí iba okno (`blocked_text`, `time_hold`, ten istý stav `held` ako kalendár) s dôvodom, za koľko minút sa odblokuje a že má požiadať správcu. Otvorí ho `time_tick` sám alebo hneď `login_unblock`. Kým okno nie je nastavené, odmietne ho už PAM („gate“ vráti 1).
 - **Farby rámčekov** (`notice_frame`): odmietnuté prihlásenie = červený okraj, zelené vnútro; uvítanie po prihlásení = zelené; hláška pre root pred prihlásením bez farieb, ssh ich tam nepustí.
 - Päť zlých kódov zablokuje účet na 15 minút, nie adresu. Správca ho odblokuje hneď: záložka Prístup → Odblokovať (`login_unblock`, 0.9.25), kód, kľúč aj PIN ostávajú.
@@ -112,23 +115,25 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 | Prípad | Riešenie |
 |---|---|
-| človek chce aj druhý druh účtu | druhý riadok `Person` s rovnakým mailom (`Person.twins`), `kind` la/lu, vlastný PIN a kľúč; mail, meno, telefón a koniec platia pre oba |
+| človek chce aj druhý druh účtu | druhý riadok `Person` s rovnakým mailom (`Person.twins`), `kind` la/lu, vlastný aktivačný kód, PIN a kľúč; mail, meno, telefón a koniec platia pre oba |
 | `-lu` a root | nikdy: tlačidlo nie je, `AccessView.change` odmietne |
 | zlý login pred účtom | políčko Login vo formulári |
-| zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový PIN a kľúč |
+| zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový aktivačný kód a kľúč |
 | zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
-| PIN vypršal, päť zlých pokusov, stratený kľúč | Nový PIN a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| aktivačný kód vypršal, päť zlých pokusov pri telefonáte, stratený kľúč | Nový aktivačný kód a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
 | „ma teraz podla kalendara ZATVORENE“ | Prístup → Kalendár → Otvoriť hneď na 1–8 h, alebo Vypnúť kalendár |
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
-| stratený mobil | Reset 2FA (hneď odíde mail s novým PIN-om), Zavolať mu |
-| nový účet po zmazanom | nový PIN a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
+| stratený mobil | Reset 2FA (hneď odíde mail s novým aktivačným kódom), vlastný PIN ostáva,, Zavolať mu |
+| zabudnutý PIN | Reset PIN (0.9.39). Najprv spoznať hlas alebo osobne, mail je aj v ukradnutom mobile |
+| `sudo -i` hovorí, že PIN je zo včera | okno ostalo otvorené cez polnoc: odhlásiť a prihlásiť, alebo `sudo netbox-linux-agent --login-newpin` |
+| nový účet po zmazanom | nový aktivačný kód a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
 | `ssh root@server` sa pýta na heslo, ktoré nikdy nezoberie | Prístup → riadok root → prepínač **Hláška pre root** (0.9.30, agent `root_ssh`, `ROOT_SAYS`): rámček PROTECTED SERVER, vždy po anglicky, a na heslo sa nepýta. Bez farieb, ssh ich pred prihlásením vypíše ako text; bez mena servera, vidí to hocikto. Nový text si agent po aktualizácii vymení sám (`root_says_again`). `no` ostáva `no`, cudzí Banner sa neprepíše. Hlášku vidí aj ten, kto ide na root kľúčom |
 | účet treba preč | Zmazať účet (0.9.7), dá sa obnoviť zo zálohy |
 | odchod človeka | Ukončiť prístup. **POZOR: pozastaví všetky jeho kľúče, aj ten na roote. Nikdy, kým je to jediná cesta na server** |
 
 ## Reset konta
 
-Tlačidlo na záložke Prístup aj na stránke človeka → PIN správcu (`data-ask-pin` v `base.html`, `accounts.confirm(second=False)`) → `PersonView.restart`: `login_reset` (starý kód končí) → `send_reset` (mail: staré neplatí, čo zmazať; musí ísť pred novým kľúčom, súbor má rovnaké meno) → `send_pin` + `send_key` → `login_on` s novým kľúčom → `key_remove` **všetkých** kľúčov, ktoré na účte boli. Mail človeka treba znova overiť telefonátom. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Reset 2FA mení iba kód, „Nový PIN a kľúč“ iba PIN a kľúč.
+Tlačidlo na záložke Prístup aj na stránke človeka → PIN správcu (`data-ask-pin` v `base.html`, `accounts.confirm(second=False)`) → `PersonView.restart`: `login_reset` (starý kód končí) → `send_reset` (mail: staré neplatí, čo zmazať; musí ísť pred novým kľúčom, súbor má rovnaké meno) → `send_pin` + `send_key` → `login_on` s novým kľúčom → `key_remove` **všetkých** kľúčov, ktoré na účte boli. Mail človeka treba znova overiť telefonátom. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Zruší aj vlastný PIN. Reset 2FA mení iba kód z mobilu, Reset PIN iba PIN, „Nový aktivačný kód a kľúč“ iba tie dva.
 
 ## Maily človeku podľa akcie
 
@@ -136,17 +141,41 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 
 | Akcia | Mail | Kód |
 |---|---|---|
-| nový účet | (1/2) polovica PIN-u, (2/2) kľúč a postup | `send_pin` „new“, `send_key` |
-| účet na ďalšom serveri | jeden mail s PIN-om, kľúč ostáva | `one_pin` „server“ |
-| Reset 2FA | jeden mail „Reset 2FA“: starý kód neplatí, PIN, postup. Vždy nový PIN | `one_pin` „2fa“ |
-| Reset konta | (1/3) čo zmazať, (2/3) polovica PIN-u, (3/3) kľúč | `send_reset`, `send_pin` „reset“, `send_key` |
-| Nový PIN (nestihol to) | jeden mail s PIN-om, kľúč ostáva | `send_pin` „again“ |
+| nový účet | (1/2) polovica aktivačného kódu, (2/2) kľúč a postup | `send_pin` „new“, `send_key` |
+| účet na ďalšom serveri | jeden mail s aktivačným kódom, kľúč ostáva | `one_pin` „server“ |
+| Reset 2FA | jeden mail „Reset 2FA“: starý kód neplatí, aktivačný kód, postup. Vždy nový | `one_pin` „2fa“ |
+| Reset konta | (1/3) čo zmazať, (2/3) polovica aktivačného kódu, (3/3) kľúč | `send_reset`, `send_pin` „reset“, `send_key` |
+| Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
+| Nový aktivačný kód (nestihol to) | jeden mail s aktivačným kódom, kľúč ostáva | `send_pin` „again“ |
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
-| päť zlých kódov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
+| päť zlých pokusov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
 | odblokovanie, zablokovanie a povolenie účtu alebo kľúča, dať a zobrať root, zmazanie účtu * | jedna veta | `logins.told_owner` |
 
 | Kalendár: pravidlo, dni, predĺženie, vypnutie * | jedna veta a čo platí; obnova po 30 dňoch nič neposiela | `logins.told_owner`, `params.mail` |
 \* vypína sa v Linux Agent → Mail (`Settings.mail_owner`). Vlastný text správcu (Texty mailov) platí iba pre nový účet a mail s kľúčom.
+
+## Vlastný PIN človeka (0.9.39, iba testovacie servery)
+
+Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu spolu s kľúčom. Rozhodol majiteľ. NetBox: `ownpin.py`, `Person.own_pin`, `own_pin_at`; agent: časť „the own PIN of a person“.
+
+| Kedy | Čo sa pýta |
+|---|---|
+| prihlásenie | PIN a hneď za ním kód z mobilu, 12 číslic spolu; kým si server miesto pamätá (12 h), nič |
+| `sudo -i` | iba PIN; pamätá sa 4 h |
+| prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN |
+| prvé prihlásenie vôbec | po QR kóde alebo po kóde z mobilu si ho zvolí |
+
+- 6 číslic. Zakázané: rovnaké, rad, opakovanie, posledných šesť použitých a líšiaci sa iba jednou číslicou od posledného (`own_why`).
+- **Jeden účet = jeden PIN na všetkých serveroch.** Server pošle nový odtlačok hneď (`agent/pins/`), ostatné ho dostanú pri kontakte, a keď človek stojí pri dverách so starým, server sa NetBoxu opýta vtedy. Novší čas vyhráva, čas určuje NetBox. `-la` a `-lu` sú dva účty, teda dva PIN-y.
+- **NetBox nejde = nič sa nemení a zmena sa nepýta** (`own_old`, podľa posledného kontaktu), inak by mal každý server iný PIN. Deň sa počíta podľa polnoci NetBoxu.
+- **NetBox PIN nevidí.** Šesť číslic sa z odtlačku dá uhádnuť, preto je iba šifrovaný (`backups._secrets`), nikdy v úlohe, audite ani maile. Kto je root na serveri, k odtlačku sa dostane; PIN preto nikdy nestačí sám, vždy k nemu treba kľúč a mobil.
+- Zlý PIN a zlý kód majú pri prihlásení rovnakú hlášku. Päť zlých pokusov dokopy = 15 minút.
+- **Reset PIN**: PIN správcu, mail človeku, servery PIN zahodia do minúty a človek si zvolí nový. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
+- Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
+- **PAM v sshd:** za našimi krokmi okrem Google nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
+- Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
+- WinSCP a prenos súborov okno neukážu, PIN zo včera tam ide ďalej. Mail „zmeň si PIN“ majiteľ iba zvažoval, **nie je spravený**.
+- „bez prihlásenia dní: 30“ a viac pri účte (`access.IDLE`), nič sa samo nevypína.
 
 ## Kalendár účtu (0.9.29, iba testovacie servery)
 
@@ -180,27 +209,8 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 ## Čo ešte chýba
 
 
-- **Dve vydania** (rozhodol majiteľ): 1. opravy, hláška, inštalačka, stráženie agenta = **hotové v 0.9.37**; 2. vlastný PIN
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
-- **ÚLOHA: vlastný PIN človeka** (majiteľ). Tretia poistka popri kľúči a kóde z mobilu: nosí ho iba v hlave, pre prípad ukradnutého mobilu spolu s kľúčom
-  - 6 číslic. Zakázané: rovnaké číslice (111111), rad (123456, 654321), opakovanie (121212, 123123), posledné použité a taký, čo sa od včerajšieho skoro nelíši
-  - zvolí si ho pri prvom prihlásení hneď po overení kódu z mobilu, zadá ho dvakrát; píše to mail aj okno na serveri
-  - **mení sa každý deň** (rozhodol majiteľ: papierik prestane platiť). Pri prvom prihlásení dňa starý PIN platí iba na zmenu. To isté po dlhšej neprítomnosti, aj po týždni
-  - server má iba pomalý odtlačok; zlý PIN a zlý kód majú rovnakú hlášku; 5 zlých = 15 minút
-  - Reset PIN v NetBoxe, overenie človeka v tej chvíli ako pri Reset 2FA. Pozor: v ukradnutom mobile je aj pošta, preto spoznať hlas alebo osobne
-  - dnešný PIN z mailu a telefonátu premenovať na aktivačný kód, aby sa to neplietlo
-  - **jeden účet = jeden PIN na všetkých serveroch.** Zmení sa raz, NetBox roznesie odtlačok na ostatné
-  - **keď NetBox nejde, PIN platí všade ďalej:** server vtedy zmenu nepýta, inak by mal každý server iný PIN. Zmena sa vypýta, keď NetBox zase ide
-  - dlhá neprítomnosť, aj 30 dní: prihlási sa starým PIN-om a kódom a hneď si zvolí nový; správca v NetBoxe vidí, kto sa 30 dní neprihlásil
-  - WinSCP a iný prenos súborov okno neukáže (server to pozná, spojenie nemá obrazovku). Keď treba zmenu PIN-u, človeku raz za deň príde z NetBoxu mail, že si ho má najprv zmeniť cez PuTTY alebo ssh
-- **KOLÍZIE pred vlastným PIN-om** (skontrolované pred prvým vydaním, vyriešiť pred druhým):
-  - *kód sa z toho istého miesta pamätá 12 hodín* × *PIN chráni pri ukradnutom kľúči*: v tých hodinách by sa nepýtal ani PIN, stačil by kľúč. **Musí rozhodnúť majiteľ**
-  - *PIN je na jedno použitie, potom stačí kľúč a kód* × *PIN každý deň*: nové platí, staré vety v tejto mape, v mailoch a v okne prepísať; prvý sa volá aktivačný kód
-  - *NetBox PIN nevidí* × *NetBox roznáša odtlačok*: 6 číslic sa z odtlačku dá uhádnuť, preto odtlačok iba šifrovane (`backups._secrets`), nikdy v `Job.params` ani v audite
-  - okno na serveri ukazuje naraz iba jednu vec, poradie: zablokovaný → zatvorený kalendár → zmena PIN-u
-  - človek s `-la` aj `-lu` má dva účty, teda dva PIN-y (jeden účet = jeden PIN)
-  - Reset 2FA nechá PIN a vypýta si ho; Reset konta zruší aj PIN; zmazanie účtu ho zmaže
-  - vyriešiť: či PIN pýta aj `sudo -i`
+- vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích; mail raz za deň tomu, kto chodí iba cez WinSCP (iba zvažované)
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom

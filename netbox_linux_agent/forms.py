@@ -268,7 +268,7 @@ class PersonForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         for name, text, hint in (
                 ("name", t("Meno", "Name"), ""), ("login", t("Login na Linuxe", "Login on Linux"), t("Rovnaký na všetkých serveroch.", "The same on all servers.")),
-                ("email", "Mail", ""), ("phone", t("Telefón", "Phone"), t("Na toto číslo sa bude volať pri odovzdaní PIN-u.", "This number is called when the PIN is handed over."))):
+                ("email", "Mail", ""), ("phone", t("Telefón", "Phone"), t("Na toto číslo sa bude volať pri odovzdaní aktivačného kódu.", "This number is called when the activation code is handed over."))):
             self.fields[name].label, self.fields[name].help_text = text, hint
         if self.instance.pk:
             del self.fields["email"]  # it has its own page, it must be verified
@@ -336,8 +336,8 @@ class PersonMailForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.person = person
         self.fields["email"].label = t("Nový mail", "New mail")
-        self.fields["email"].help_text = t("Osoba, jej účty a história ostanú. Mail treba nanovo overiť: potom pošli nový PIN, vznikne s ním nový kľúč. Na starý mail príde upozornenie.",
-                                           "The person, the accounts and the history stay. The mail must be verified again: then send a new PIN, a new key is made with it. The old address gets a notice.")
+        self.fields["email"].help_text = t("Osoba, jej účty a história ostanú. Mail treba nanovo overiť: potom pošli nový aktivačný kód, vznikne s ním nový kľúč. Na starý mail príde upozornenie.",
+                                           "The person, the accounts and the history stay. The mail must be verified again: then send a new activation code, a new key is made with it. The old address gets a notice.")
 
     def clean_email(self):
         value = check_email(self.cleaned_data["email"], self.person)
@@ -551,7 +551,7 @@ class PersonTextsForm(forms.ModelForm):
         self.initial["pin_text"], self.initial["key_text"] = self.instance.pin_text or pin_text(), self.instance.key_text or key_text()
         for name, text, hint in (
                 ("admin_contact", t("Kontakt na správcu", "Contact of the administrator"), t("Meno a telefón, bude v mailoch.", "Name and phone, written in the mails.")),
-                ("pin_text", t("Mail s prvou polovicou PIN-u", "Mail with the first half of the PIN"), "{meno} {pin} {kontakt}"),
+                ("pin_text", t("Mail s prvou polovicou aktivačného kódu", "Mail with the first half of the activation code"), "{meno} {pin} {kontakt}"),
                 ("key_text", t("Mail s kľúčom", "Mail with the key"), "{meno} {subor} {login} {prikaz} {kontakt}"),
                 ("keep_days", t("Po koľkých dňoch zmazať údaje ukončenej osoby", "Delete the data of an ended person after (days)"), t("Audit ostáva.", "The audit log stays."))):
             self.fields[name].label, self.fields[name].help_text = text, hint

@@ -60,7 +60,7 @@ def why_not(server, person, key=True):
     if root.get("password") != "set" and not RootPassword.objects.filter(server=server).exclude(secret="").exists():
         return t("root nemá heslo na núdzu, najprv sprav Obálku", "root has no password for an emergency, make the envelope first")
     if key and not person.pub_key:
-        return t("osoba ešte nemá kľúč, najprv jej pošli PIN alebo vlož vlastný kľúč", "the person has no key yet, send the PIN first or enter an own key")
+        return t("osoba ešte nemá kľúč, najprv jej pošli aktivačný kód alebo vlož vlastný kľúč", "the person has no key yet, send the activation code first or enter an own key")
     if server.active_job:
         return t("beží úloha", "a job is running")
     return ""
