@@ -188,7 +188,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - server má iba pomalý odtlačok; zlý PIN a zlý kód majú rovnakú hlášku; 5 zlých = 15 minút
   - Reset PIN v NetBoxe, overenie človeka v tej chvíli ako pri Reset 2FA. Pozor: v ukradnutom mobile je aj pošta, preto spoznať hlas alebo osobne
   - dnešný PIN z mailu a telefonátu premenovať na aktivačný kód, aby sa to neplietlo
-  - otvorené: jeden PIN pre všetky servery alebo každý server vlastný; WinSCP nevie ukázať okno na zmenu; ako dlho neprítomný smie sám zmeniť starý PIN
+  - **jeden účet = jeden PIN na všetkých serveroch.** Zmení sa raz, NetBox roznesie odtlačok na ostatné
+  - **keď NetBox nejde, PIN platí všade ďalej:** server vtedy zmenu nepýta, inak by mal každý server iný PIN. Zmena sa vypýta, keď NetBox zase ide
+  - dlhá neprítomnosť, aj 30 dní: prihlási sa starým PIN-om a kódom a hneď si zvolí nový; správca v NetBoxe vidí, kto sa 30 dní neprihlásil
+  - WinSCP a iný prenos súborov okno neukáže (server to pozná, spojenie nemá obrazovku). Keď treba zmenu PIN-u, človeku raz za deň príde z NetBoxu mail, že si ho má najprv zmeniť cez PuTTY alebo ssh
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
