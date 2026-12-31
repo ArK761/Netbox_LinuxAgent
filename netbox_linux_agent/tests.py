@@ -1045,7 +1045,8 @@ class Accounts(Base):
         send = lambda **kw: self.agent("inventory/", {**INV, "users": [root, apt, operator, db, {**www, **kw}]})  # noqa: E731
         page = lambda: self.client.get(reverse("plugins:netbox_linux_agent:ops", args=[self.srv.pk])).content.decode()  # noqa: E731
         send()
-        self.assertIn("are all right", page())
+        self.assertIn("are all right, checked: 4", page())  # folded: everybody who was looked at
+        self.assertIn("<strong>www-data</strong>", page())
         html = self.client.get(reverse("plugins:netbox_linux_agent:access", args=[self.srv.pk])).content.decode()
         self.assertNotIn("www-data", html)
         self.assertIn('id="acc-postgres"', html)  # can log in: it can be marked with the hammer
@@ -1067,6 +1068,7 @@ class Accounts(Base):
         self.assertIn('id="la-found"', page())
         ignore("password:set", "key:SHA256:x")
         self.assertNotIn('id="la-found"', page())
+        self.assertIn(">ignored</span>", page())
         send(password="set", keys=[key])
         self.assertNotIn('id="la-found"', page())
         send(password="set", keys=[key, {**key, "fp": "SHA256:y"}])
@@ -1103,36 +1105,66 @@ class Accounts(Base):
         self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=["sys_fix"])).status_code, 404)
 
     def test_caretakers(self):
+        """A department with ALL its people, nobody without a department; one main person, others solve and add (owner, 0.9.54)."""
         self.on()
         self.client.force_login(self.admin)
         it = ContactGroup.objects.create(name="IT", slug="it")
         apps, net = (ContactGroup.objects.create(name=n, slug=n.lower(), parent=it) for n in ("Apps", "Net"))
-        jano, fero = Contact.objects.create(name="Jano", phone="0911"), Contact.objects.create(name="Fero")
-        url, page = (reverse("plugins:netbox_linux_agent:" + n, args=a) for n, a in (("caretakers", [self.srv.pk]), ("important", [])))
-        self.assertEqual(self.client.get(url + "?user=nobody").status_code, 404)
-        self.assertContains(self.client.get(url + "?user=eva"), "IT / Net")
-        self.assertContains(self.client.get(page), "Nothing yet")
-        self.client.post(url + "?user=eva", {"groups": [apps.pk, net.pk], "contacts": [jano.pk, fero.pk]})
-        self.assertRedirects(self.client.post(url + "?user=eva&next=" + page, {"groups": [apps.pk], "contacts": [jano.pk, fero.pk]}), page)
-        self.assertEqual(Caretaker.objects.count(), 3)
-        self.assertEqual((Job.objects.count(), Person.objects.count()), (0, 0))  # an information only
-        for where in (page, page + f"?group={it.pk}", page + f"?group={apps.pk}", page + "?q=jano", reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "users"])):
-            self.assertContains(self.client.get(where, follow=True), "IT / Apps")
-        for where in (page + f"?group={net.pk}", page + "?q=zzz"):
-            self.assertContains(self.client.get(where), "Nothing yet")
-        self.assertContains(self.client.get(page), "0911")
-        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:audit")), "eva: IT / Apps, Fero, Jano")
-        # a contact with the whole path of the departments, everywhere where it is said who is responsible (owner, 0.9.52)
-        jano.groups.set([net])
+        people = [Contact.objects.create(name=f"Man{i}", phone=f"0911{i}") for i in range(10)]
+        for x in people:
+            x.groups.set([net])
+        lost, low = Contact.objects.create(name="Lost"), Contact.objects.create(name="<Low>")
+        low.groups.set([apps])
+        url, page, ops_ = (reverse("plugins:netbox_linux_agent:" + n, args=a) for n, a in (("caretakers", [self.srv.pk]), ("important", []), ("ops", [self.srv.pk])))
         Server.objects.update(frozen={"eva": {}})
-        ops_ = reverse("plugins:netbox_linux_agent:ops", args=[self.srv.pk])
-        for where in (page, ops_):
-            self.assertContains(self.client.get(where), 'IT / Net /</span> Jano')
+        self.assertEqual(self.client.get(url + "?user=nobody").status_code, 404)
+        url += "?user=eva"
+        html = lambda x=url: self.client.get(x, follow=True).content.decode()  # noqa: E731
+        self.assertIn("IT / Net", html())
+        self.assertNotIn("Man1", html())  # nobody without a department
+        self.assertRedirects(self.client.post(url, {"groups": [net.pk]}), url)
+        self.assertEqual([html().count(f"<strong>Man{i}</strong>") for i in range(10)], [1] * 10)
+        self.assertNotIn("Lost", html())
+        self.assertNotIn("Low", html())
+        for bad in (lost.pk, low.pk, "x", "", 999999):
+            self.assertEqual(self.client.post(url, {"main": bad}).status_code, 404)
+        self.assertEqual(self.client.post(url, {"groups": ["999999"]}).status_code, 404)
+        self.assertIn("not set", html(ops_))
+        self.client.post(url, {"main": people[1].pk})
+        self.client.post(url, {"main": people[2].pk})  # only one is the main one
+        self.client.post(url, {"works": people[3].pk})
+        self.client.post(url, {"works": people[4].pk})
+        self.client.post(url, {"works": people[4].pk})  # the second click takes it away
+        self.assertEqual([*Caretaker.objects.exclude(contact=None).values_list("contact__name", "role")], [("Man2", "main"), ("Man3", "works")])
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:audit")), "eva: IT / Net; main: Man2; solves and adds: Man3")
+        self.assertEqual((Job.objects.count(), Person.objects.count()), (0, 0))  # an information only
+        for where in (page, ops_, page + f"?group={it.pk}", page + f"?group={net.pk}", page + "?q=man7"):
+            text = html(where)
+            self.assertLess(text.index("Man2 · 09112"), text.index("Man3 · 09113"))
+            self.assertLess(text.index("Man3 · 09113"), text.index("Others: 8"))
+            self.assertIn("Man9", text)
+            self.assertNotIn("Lost", text)
+        for where in (page + f"?group={apps.pk}", page + "?q=zzz"):
+            self.assertContains(self.client.get(where), "Nothing yet")
         Server.objects.update(frozen={})
-        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:access", args=[self.srv.pk])), 'IT / Net /</span> Jano')
-        fero.delete()
-        self.client.post(url + "?user=eva", {})
+        self.assertIn("IT / Net</span> · Man2", html(reverse("plugins:netbox_linux_agent:access", args=[self.srv.pk])))
+        self.client.post(url, {"groups": [it.pk]})  # the department above: also the people under it, the roles stay
+        self.assertIn("&lt;Low&gt;", html())
+        self.assertEqual(Caretaker.objects.count(), 3)
+        # who leaves the department in the contacts leaves it here
+        people[2].groups.clear()
+        Server.objects.update(frozen={"eva": {}})
+        self.assertNotIn("Man2", html(ops_))
+        self.assertIn("not set", html(ops_))
+        self.client.post(url, {"groups": [apps.pk]})
+        self.assertEqual(Caretaker.objects.count(), 1)  # the roles of the other department are gone
+        self.client.post(url, {})
         self.assertEqual(Caretaker.objects.count(), 0)
+        # chosen by name before, without a department in the contacts: shown as soon as the person has one
+        Caretaker.objects.create(server=self.srv, username="eva", contact=lost, role="works")
+        self.assertNotIn("Lost", html(ops_))
+        lost.groups.set([apps])
+        self.assertIn("IT / Apps /</span> Lost", html(ops_))
 
     def test_new_key_has_an_owner(self):
         self.on()

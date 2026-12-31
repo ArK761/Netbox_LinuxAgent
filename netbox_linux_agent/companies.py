@@ -157,9 +157,54 @@ def people_tree(user, q="", group="", with_contacts=True):
 
 
 def caretakers(**where):
-    """{(server, account): [{"name", "email", "phone", "under": "Firm / Department"}]}, departments first"""
-    paths, res = group_paths(), {}
-    for c in Caretaker.objects.filter(**where).select_related("contact").prefetch_related("contact__groups").order_by("contact__name", "pk"):
-        row = {"name": c.contact.name, "under": "; ".join(sorted(paths[g.pk] for g in c.contact.groups.all() if g.pk in paths)), "email": c.contact.email, "phone": c.contact.phone} if c.contact else {"name": paths.get(c.group_id, "?"), "group": c.group_id}
-        res.setdefault((c.server_id, c.username), []).append(row)
-    return {k: sorted(v, key=lambda x: "group" not in x) for k, v in res.items()}
+    """{(server, account): {"pks", "groups": ["Firm / Department"], "main": person or None, "works": [...], "others": [...]}}, everybody who is in the chosen
+    contact groups or under them (owner, 0.9.54). Whoever joins or leaves the department in the contacts of NetBox does it here too; nobody without a department is here."""
+    from tenancy.models import Contact, ContactGroup
+
+    parents, paths, rows = dict(ContactGroup.objects.values_list("pk", "parent")), group_paths(), {}
+    for c in Caretaker.objects.filter(**where):
+        row = rows.setdefault((c.server_id, c.username), {"pks": set(), "roles": {}})
+        if c.group_id:
+            row["pks"].add(c.group_id)
+        else:
+            row["roles"][c.contact_id] = c.role
+
+    def up(pk):
+        seen = set()
+        while pk in parents and pk not in seen:
+            seen.add(pk)
+            pk = parents[pk]
+        return seen
+
+    above = {pk: up(pk) for pk in parents}
+    chosen = {pk for row in rows.values() for pk in row["pks"]}
+    contacts = Contact.objects.filter(Q(groups__in=[pk for pk, x in above.items() if x & chosen]) | Q(pk__in={pk for row in rows.values() for pk in row["roles"]}))
+    everybody = [(c, [g.pk for g in c.groups.all()]) for c in contacts.distinct().prefetch_related("groups").order_by("name", "pk")]
+    res = {}
+    for key, row in rows.items():
+        care = {"pks": row["pks"], "groups": sorted(paths[pk] for pk in row["pks"] if pk in paths), "main": None, "works": [], "others": []}
+        for c, groups in everybody:
+            # chosen by name before 0.9.54 and in no chosen department: with the department where the person is
+            mine = [g for g in groups if above.get(g, set()) & row["pks"]] if row["pks"] else groups if c.pk in row["roles"] else []
+            if not mine:
+                continue
+            person = {"pk": c.pk, "name": c.name, "email": c.email, "phone": c.phone, "under": "; ".join(sorted(paths[g] for g in mine)), "role": row["roles"].get(c.pk, "")}
+            if person["role"] == "main":
+                care["main"] = person
+            else:
+                care["works" if person["role"] else "others"].append(person)
+        if care["groups"] or care["main"] or care["works"]:
+            res[key] = care
+    return res
+
+
+def care_people(care):
+    """All of them by the name."""
+    return sorted([*([care["main"]] if care["main"] else []), *care["works"], *care["others"]], key=lambda p: (p["name"].lower(), p["pk"])) if care else []
+
+
+def care_text(care):
+    """One line for the audit."""
+    if not care:
+        return "—"
+    return "; ".join([*care["groups"], *([t("hlavný", "main") + ": " + care["main"]["name"]] if care["main"] else []), *([t("rieši a pridáva", "solves and adds") + ": " + ", ".join(p["name"] for p in care["works"])] if care["works"] else [])])

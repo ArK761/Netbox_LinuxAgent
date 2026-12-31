@@ -608,12 +608,13 @@ class SourceOnServer(models.Model):
 
 
 class Caretaker(models.Model):
-    """Who looks after an account on a server (and its programs): people and departments = contacts and contact groups. An information only,
+    """Who looks after an account on a server (and its programs): a department = contact group, or what one person of it does (role). An information only,
     it gives no access."""
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="caretakers")
     username = models.CharField(max_length=200)
     contact = models.ForeignKey("tenancy.Contact", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
     group = models.ForeignKey("tenancy.ContactGroup", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    role = models.CharField(max_length=10, blank=True, default="", choices=[(x, x) for x in ("main", "works")])  # only with a contact; main = is called first, one for an account
 
     class Meta:
         ordering = ("pk",)

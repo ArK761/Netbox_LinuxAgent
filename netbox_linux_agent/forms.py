@@ -528,23 +528,16 @@ class MailForm(forms.ModelForm):
 
 
 class CaretakerForm(forms.Form):
-    """People and departments that look after an account."""
+    """Departments that look after an account; their people are shown under it (CaretakersView)."""
     groups = forms.ModelMultipleChoiceField(queryset=None, required=False)
-    contacts = forms.ModelMultipleChoiceField(queryset=None, required=False)
 
     def __init__(self, *args, user, **kwargs):
-        from tenancy.models import Contact, ContactGroup
+        from tenancy.models import ContactGroup
 
         super().__init__(*args, **kwargs)
         self.fields["groups"].queryset = ContactGroup.objects.restrict(user, "view")
-        self.fields["contacts"].queryset = Contact.objects.restrict(user, "view").order_by("name", "pk")
         paths = group_paths()
         self.fields["groups"].label_from_instance = lambda g: paths.get(g.pk, g.name)
-        self.fields["contacts"].label_from_instance = lambda c: f"{c.name} ({c.email})" if c.email else c.name
-        self.fields["groups"].label, self.fields["contacts"].label = t("Firmy a oddelenia", "Companies and departments"), t("Ľudia", "People")
-        self.fields["groups"].help_text = t("Skupiny kontaktov z NetBoxu, aj viac naraz.", "Contact groups of NetBox, more of them too.")
-        self.fields["contacts"].help_text = t("Kontakty z NetBoxu, aj viac naraz. Je to iba informácia, prístup na server tým nikto nedostane.",
-                                              "Contacts of NetBox, more of them too. An information only, nobody gets access to the server by it.")
 
 
 class PersonTextsForm(forms.ModelForm):

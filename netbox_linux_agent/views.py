@@ -635,32 +635,54 @@ class AccountOnServer(AccountBase):
 
 
 class CaretakersView(AccountOnServer):
-    """Who looks after the account: people and departments."""
+    """Who looks after the account: departments, and who of their people is the main one or solves and adds things (owner, 0.9.54). Every click is saved at once."""
 
     def rows(self):
         return Caretaker.objects.filter(server=self.srv, username=self.user)
 
-    def get(self, request, pk):
-        now = list(self.rows())
-        return self.page(request, CaretakerForm(user=request.user, initial={"groups": [c.group_id for c in now if c.group_id], "contacts": [c.contact_id for c in now if c.contact_id]}))
+    def care(self):
+        return companies.caretakers(server=self.srv, username=self.user).get((self.srv.pk, self.user))
 
-    def page(self, request, form):
-        return render(request, TPL + "form.html", {"form": form, "srv": self.srv, "title": t("Kto sa stará", "Who looks after") + f": {self.srv.name} / {self.user}", "back": self.back()})
+    def people(self, request, care):
+        """Only whom this administrator may see in NetBox."""
+        from tenancy.models import Contact
+
+        people = companies.care_people(care)
+        seen = set(Contact.objects.restrict(request.user, "view").filter(pk__in=[p["pk"] for p in people]).values_list("pk", flat=True))
+        return [p for p in people if p["pk"] in seen]
+
+    def get(self, request, pk):
+        care = self.care()
+        form = CaretakerForm(user=request.user)
+        chosen = care["pks"] if care else set()
+        return render(request, TPL + "caretakers.html", {"server": self.srv, "user": self.user, "back": self.back(), "care": care, "people": self.people(request, care),
+                                                         "groups": sorted(((g.pk, form.fields["groups"].label_from_instance(g), g.pk in chosen) for g in form.fields["groups"].queryset), key=lambda x: x[1].lower())})
 
     def post(self, request, pk):
-        form = CaretakerForm(request.POST, user=request.user)
-        if not form.is_valid():
-            return self.page(request, form)
         with transaction.atomic():
             Server.objects.select_for_update().get(pk=self.srv.pk)
-            for name, field in (("groups", "group"), ("contacts", "contact")):
+            role = next((x for x in ("main", "works") if x in request.POST), "")
+            if role:
+                p = next((p for p in self.people(request, self.care()) if str(p["pk"]) == request.POST[role]), None)
+                if p is None:
+                    raise Http404
+                if role == "main":  # only one
+                    self.rows().filter(role="main").delete()
+                self.rows().filter(contact=p["pk"]).delete()
+                if p["role"] != role:  # the second click takes it away
+                    Caretaker.objects.create(server=self.srv, username=self.user, contact_id=p["pk"], role=role)
+            else:
+                form = CaretakerForm(request.POST, user=request.user)
+                if not form.is_valid():
+                    raise Http404
                 # what this administrator may not see in NetBox stays as it is
-                self.rows().filter(**{f"{field}__in": form.fields[name].queryset}).delete()
-                Caretaker.objects.bulk_create([Caretaker(server=self.srv, username=self.user, **{field: x}) for x in form.cleaned_data[name]])
-        names = ", ".join(x["name"] for x in companies.caretakers(server=self.srv, username=self.user).get((self.srv.pk, self.user), []))
-        audit.log("caretakers", self.srv, request, f"{self.user}: {names or '—'}")
-        messages.success(request, t("Uložené.", "Saved."))
-        return redirect(self.back())
+                self.rows().filter(group__in=form.fields["groups"].queryset).delete()
+                Caretaker.objects.bulk_create([Caretaker(server=self.srv, username=self.user, group=g) for g in form.cleaned_data["groups"]])
+                care = self.care() if self.rows().exclude(group=None).exists() else None
+                stay = [p["pk"] for p in companies.care_people(care) if p["role"]]
+                self.rows().filter(group=None).exclude(contact__in=stay).delete()  # their department is gone from here
+            audit.log("caretakers", self.srv, request, f"{self.user}: {companies.care_text(self.care())}")
+        return redirect(request.get_full_path())
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
@@ -760,10 +782,10 @@ class ImportantView(AccountBase):
         for srv in Server.objects.filter(status="approved").order_by("name"):
             there = {u["name"] for u in srv.users}
             for name in sorted(set(srv.frozen) | {u for s, u in who if s == srv.pk} | {u for s, u in company if s == srv.pk}):
-                row = {"server": srv, "user": name, "frozen": name in srv.frozen, "who": who.get((srv.pk, name), []), "company": company.get((srv.pk, name)), "gone": name not in there}
-                if inside is not None and not inside & {x.get("group") for x in row["who"]}:
+                row = {"server": srv, "user": name, "frozen": name in srv.frozen, "who": who.get((srv.pk, name)), "company": company.get((srv.pk, name)), "gone": name not in there}
+                if inside is not None and not inside & (row["who"]["pks"] if row["who"] else set()):
                     continue
-                if q and q not in " ".join([srv.name, name, str(row["company"] or ""), *(x["name"] for x in row["who"])]).lower():
+                if q and q not in " ".join([srv.name, name, str(row["company"] or ""), *(row["who"]["groups"] if row["who"] else []), *(x["name"] for x in companies.care_people(row["who"]))]).lower():
                     continue
                 rows.append(row)
         return render(request, TPL + "important.html", {"rows": rows, "q": request.GET.get("q", ""), "group": group, "groups": sorted(paths.items(), key=lambda x: x[1].lower())})
@@ -775,7 +797,7 @@ class OpsView(AccountBase):
 
     def get(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
-        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "no_fix": ops.why_no_fix(srv), "old": ops.old_agent(srv)})
+        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "checked": ops.checked(srv), "no_fix": ops.why_no_fix(srv), "old": ops.old_agent(srv)})
 
     @staticmethod
     def rows(srv):

@@ -23,7 +23,7 @@
 | Tlačidlá na stránke servera (iba POST) | `…/run/`, `…/restored/`, `…/alarm/`, `…/kernel/`, `…/still-no-update/` | RunView, RestoredView, AlarmView, KernelView, ServerNoUpdateView | server_overview, server_base | restored, guard |
 | Účty bez správy (iba na čítanie) | `servers/<pk>/users/`, zapnutie `…/accounts/` | ServerView, AccountsHereView | server_users, accounts_here | accounts |
 | **Prevádzkové účty** (záložka s kladivkom, 0.9.51) | `servers/<pk>/ops/` | OpsView | server_ops → `_account_more` | ops |
-| Kto zodpovedá | `servers/<pk>/caretakers/` | CaretakersView | form | companies, accounts |
+| Kto zodpovedá | `servers/<pk>/caretakers/` | CaretakersView | caretakers, _care | companies, accounts |
 | Kalendár účtu | `servers/<pk>/calendar/<id>/` | CalendarView | calendar | times |
 | **Správa účtov** (na ktorých serveroch) | `account-servers/` | AccountSwitchView | account_switch | accounts |
 | Hľadať balíčky | `packages/` | PackagesView | packages | |
@@ -102,11 +102,12 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 ## Dohodnuté s majiteľom, nemeniť bez opýtania
 
 - **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka. Prevádzkové a systémové tam od 0.9.51 nie sú (pozri nižšie). Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a Prevádzkový sa potvrdia v riadku.
-- **Prevádzkové účty, záložka s kladivkom** (majiteľ, 0.9.51, `ops.py`; nahradilo „Chrániť pred vypnutím“). Účet programu, bez ktorého program nejde, označí správca v Prístupe tlačidlom **Prevádzkový**. Je zamrazený: `queue()` odmietne každú akciu s účtom (okrem práce so zálohou zmazaného, `ops.FREE`). Späť iba **Odomknúť** s PIN + 2FA. Na serveri sa nič nemení. Kto zodpovedá ostáva meniteľné a píše sa celou cestou z kontaktov NetBoxu: organizácia / oddelenie / meno (majiteľ, 0.9.52, `_care.html`; platí všade, kde je napísané, kto zodpovedá alebo sa stará).
+- **Prevádzkové účty, záložka s kladivkom** (majiteľ, 0.9.51, `ops.py`; nahradilo „Chrániť pred vypnutím“). Účet programu, bez ktorého program nejde, označí správca v Prístupe tlačidlom **Prevádzkový**. Je zamrazený: `queue()` odmietne každú akciu s účtom (okrem práce so zálohou zmazaného, `ops.FREE`). Späť iba **Odomknúť** s PIN + 2FA. Na serveri sa nič nemení. Kto zodpovedá ostáva meniteľné.
+  - **Kto zodpovedá** (majiteľ, 0.9.54, `companies.caretakers`, `_care.html`): vyberie sa oddelenie z kontaktov NetBoxu a ukážu sa **všetci** jeho ľudia, aj z pododdelení. Bez oddelenia nikto. **Hlavný** (poruchy, iba jeden) a **Rieši a pridáva** (aj viac) = `Caretaker.role`; každý klik sa uloží hneď. Kto v kontaktoch odíde z oddelenia, zmizne aj tu. Všade sa píše celá cesta organizácia / oddelenie
   - `Server.frozen` = účet → kto, kedy, ako vyzeral (`ops.state`). Pri každom inventári `ops.seen` porovná; keď ho niekto zmenil na serveri, je tam červené upozornenie, čo sa zmenilo, a zápis v audite. Nový stav sa berie za správny, až keď ho správca odomkne a znova označí
   - nedá sa zamraziť root (má obálku) ani účet človeka; zamrazený účet sa dá prideliť osobe iba ako služba. Účty firiem sa zamrazia samy
   - jediná výnimka: Ukončiť osobu pozastaví jej kľúč aj na zamrazenom účte (`ended=True`), za cudziu zmenu sa to neráta (`left`)
-- **Systémové účty** (majiteľ, 0.9.51) nevidno nikde. Agent pošle, čo o nich hovorí distribúcia (`base` z passwd.master, `system`, deň hesla `pw_day`), a záložka s kladivkom ukáže iba, čo nesedí (`ops.findings`): heslo alebo prázdne heslo, dá sa ním prihlásiť, SSH kľúč, práva správcu, iné číslo. Hash neopustí server. **Ignorovať** platí iba na to, čo bolo vidno (`Server.ignored`); nová vec, alebo tá istá po náprave, sa ukáže znova. Účet z balíka, ktorý má shell normálne (napríklad databáza), nález nie je a ostáva v Prístupe, aby sa dal zamraziť
+- **Systémové účty** (majiteľ, 0.9.51) nie sú v Prístupe. Agent pošle, čo o nich hovorí distribúcia (`base` z passwd.master, `system`, deň hesla `pw_day`), a záložka s kladivkom ukáže iba, čo nesedí (`ops.findings`): heslo alebo prázdne heslo, dá sa ním prihlásiť, SSH kľúč, práva správcu, iné číslo. Hash neopustí server. **Ignorovať** platí iba na to, čo bolo vidno (`Server.ignored`); nová vec, alebo tá istá po náprave, sa ukáže znova. Kto bol skontrolovaný (aj `www-data`), je na záložke zbalené v riadku „skontrolované: N“ (majiteľ, 0.9.54: chcel vidieť, že sa na Apache naozaj pozrelo). Účet z balíka, ktorý má shell normálne (napríklad databáza), nález nie je a ostáva v Prístupe, aby sa dal zamraziť
   - **Opraviť** (majiteľ, 0.9.53, iba testovacie servery, agent `sys_fix`): opraví iba to, čo správca na stránke videl a čo tam ešte je: vypne heslo, vráti shell z distribúcie, pozastaví kľúč, odoberie z `ADMIN_GROUPS`, odpojí SSH. Nikdy účet človeka, roota ani posledného správcu. Číslo účtu nemení (stratil by súbory), práva zo sudoers ohlási ako nehotové. Do priečinka `.ssh` píše ako root, iba keď doň nikto iný písať nemôže (`keys_as`)
 - **Root a obálka**: funkčná = zelený odkaz na záložku Obálka, inak výstraha (nemá obálku, alebo prečo nie je v poriadku). Záložka Obálka sa nemení. Ďalší účet s uid 0 má červenú výstrahu.
 - **Nového agenta NetBox sám nehľadá** (rozhodnuté po 0.9.31): iba tlačidlo Servery → Skontrolovať novú verziu agenta, potom pri serveri Aktualizovať agenta.
@@ -262,10 +263,6 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
-- **ÚLOHA: Kto zodpovedá, ľudia iba cez oddelenie** (majiteľ, po 0.9.53; v kóde ešte nie je)
-  - majiteľ: po výbere oddelenia ukázať **všetkých** jeho ľudí (keď ich je 10, tak 10); bez vybraného oddelenia žiadnych ľudí; človek, ktorý nie je v žiadnom oddelení, sa neponúka
-  - majiteľ: dá sa určiť priorita: jeden je hlavný a rieši poruchy, iný rieši a pridáva veci
-  - návrh, čaká na potvrdenie: samostatné pole Ľudia zmizne; pri každom človeku na jeden klik **Hlavný (poruchy)**, **Rieši a pridáva** alebo nič; pri účte najprv hlavný, potom ten, čo rieši, ostatní z oddelenia na rozbalenie. Kto pribudne do oddelenia v kontaktoch, pribudne aj tu
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
   - majiteľ chce: `-lu` nič nevie a nič nevidí; iný účet (meno je ľubovoľné, „administrator“ bol iba príklad) môže cez sudo robiť aj veci roota, ale iba tie, čo sa mu nastavia v NetBoxe; dá sa určiť, kto doň smie
   - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)
