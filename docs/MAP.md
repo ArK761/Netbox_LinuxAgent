@@ -262,6 +262,10 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
+- **ÚLOHA: Kto zodpovedá, ľudia iba cez oddelenie** (majiteľ, po 0.9.53; v kóde ešte nie je)
+  - majiteľ: po výbere oddelenia ukázať **všetkých** jeho ľudí (keď ich je 10, tak 10); bez vybraného oddelenia žiadnych ľudí; človek, ktorý nie je v žiadnom oddelení, sa neponúka
+  - majiteľ: dá sa určiť priorita: jeden je hlavný a rieši poruchy, iný rieši a pridáva veci
+  - návrh, čaká na potvrdenie: samostatné pole Ľudia zmizne; pri každom človeku na jeden klik **Hlavný (poruchy)**, **Rieši a pridáva** alebo nič; pri účte najprv hlavný, potom ten, čo rieši, ostatní z oddelenia na rozbalenie. Kto pribudne do oddelenia v kontaktoch, pribudne aj tu
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
   - majiteľ chce: `-lu` nič nevie a nič nevidí; iný účet (meno je ľubovoľné, „administrator“ bol iba príklad) môže cez sudo robiť aj veci roota, ale iba tie, čo sa mu nastavia v NetBoxe; dá sa určiť, kto doň smie
   - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)
