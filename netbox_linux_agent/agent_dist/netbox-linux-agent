@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.57"
+VERSION = "0.9.58"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -2107,7 +2107,7 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "NOVYCH 6 cislic z riadku %s, potom sa server opyta na vas PIN",
            "own_ask": "Kod z mobilu je spravny.\nTeraz VAS PIN, 6 cislic (pri pisani ho nevidno). Napiste ho sem:", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
            "own_none": "Nemate PIN: este ste si ho nezvolili alebo ho spravca zrusil.\nOdhlaste sa a prihlaste znova, server si ho vypyta.",
-           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_cut": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), server vas odpaja.\r\nPrihlaste sa znova cez PuTTY alebo ssh a zvolte si novy PIN.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.",
+           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN)\nPreto sa server pyta znova. Kluc aj kod z mobilu platia dalej.\n\n1. Napiste kod z mobilu\n2. Zvolte si novy PIN\n\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_cut": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), server vas odpaja.\r\nPrihlaste sa znova cez PuTTY alebo ssh a zvolte si novy PIN.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.",
            "own_today": "Dnes este nemate novy PIN, zvolite si ho hned po prihlaseni.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_door": "NEPUSTENE: najprv si zvolte novy PIN cez PuTTY alebo ssh. Potom spustite WinSCP.",
            "hello_again": "SPRAVCA RESETOVAL VASE PRIHLASENIE na server %s, ucet %s.\nStary kod z mobilu uz neplati, preto si ho teraz nastavite znova. Potom vas server odpoji a prihlasite sa este raz.",
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
@@ -2135,7 +2135,7 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "NEW 6 digits of the row %s, then the server asks for your PIN",
            "own_ask": "The code from the phone is right.\nNow YOUR PIN, 6 digits (not shown). Type it here:", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
            "own_none": "You have no PIN: you have not chosen it yet or the administrator cancelled it.\nLog out and log in again, the server asks for it.",
-           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_cut": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), the server disconnects you.\r\nLog in again with PuTTY or ssh and choose a new PIN.", "own_first": "First type the code from the phone, then you choose your own PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.",
+           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN)\nThat is why the server asks again.\nThe key and the code from the phone stay valid.\n\n1. Type the code from the phone\n2. Choose a new PIN\n\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_cut": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), the server disconnects you.\r\nLog in again with PuTTY or ssh and choose a new PIN.", "own_first": "First type the code from the phone, then you choose your own PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.",
            "own_today": "You have no new PIN for today yet, you choose it right after the login.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_door": "NOT LET IN: first choose a new PIN with PuTTY or ssh. Then start WinSCP.",
            "hello_again": "THE ADMINISTRATOR HAS RESET YOUR LOGIN to the server %s, account %s.\nThe old code from the phone is not valid any more, so you set it up again now. Then the server disconnects you and you log in once more.",
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
@@ -2599,7 +2599,7 @@ def login_check(what):
             if login_known(name, u, st):
                 return 0
             if not u.get("own"):  # why it asks again (owner, 0.9.41): who has not read the mail must learn it here
-                print(words["own_reset" if u.get("own_at") else "own_first"])
+                print(plain_frame(words["own_reset"]) if u.get("own_at") else words["own_first"])
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
@@ -4674,6 +4674,11 @@ def notice_frame(text, colour=True, border="32", inside=""):
     line = "\u2550" * (width + 4)
     body.insert(1, paint(border, "\u255f" + "\u2500" * (width + 4) + "\u2562"))
     return "\n".join(["", paint(border, "\u2554" + line + "\u2557"), *body, paint(border, "\u255a" + line + "\u255d"), "", ""])
+
+
+def plain_frame(text):
+    """The same frame before the code is typed (owner, 0.9.58): no colours, sshd does not let them through, and only ASCII, ssh without UTF-8 would print numbers."""
+    return notice_frame(text, False).translate({0x2551: "|", 0x2550: "=", 0x2500: "-", **dict.fromkeys((0x2554, 0x2557, 0x255a, 0x255d, 0x255f, 0x2562), "+")}).rstrip("\n")
 
 
 NOTICE_FILE = "/etc/motd.d/netbox-linux-agent"

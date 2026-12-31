@@ -1755,6 +1755,17 @@ class Menu(unittest.TestCase):
                 self.assertIn(x, block)
 
 
+class PlainFrame(unittest.TestCase):
+    def test_every_console_can_show_it(self):
+        """Before the code: no colours, only ASCII, no wider than a window of 80 characters (owner, 0.9.58)."""
+        for lang in ("sk", "en"):
+            text = nla.plain_frame(nla.WORDS[lang]["own_reset"])
+            self.assertRegex(text, r"\A[\n -~]+\Z")
+            rows = text.split("\n")
+            self.assertEqual((rows[0], len({len(x) for x in rows[1:]})), ("", 1))  # ssh writes the name of the account into the empty line
+            self.assertLessEqual(len(rows[1]), 80)
+
+
 class SameAsPlugin(unittest.TestCase):
     def test_services_nobody_may_touch(self):
         text = (ROOT / "ops.py").read_text()
@@ -1767,7 +1778,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.57", "14d304ca9e109e4f7e14ad2f822c920b8821e864e096ebf34aca18bf1bf8455c"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.58", "080177decc6b29f49a67d7cbdc61f4422936d6f53dfd4155add3e7932ffcd318"))
 
 
 class RequirementsFile(unittest.TestCase):
