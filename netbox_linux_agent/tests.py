@@ -1045,8 +1045,9 @@ class Accounts(Base):
         send = lambda **kw: self.agent("inventory/", {**INV, "users": [root, apt, operator, db, {**www, **kw}]})  # noqa: E731
         page = lambda: self.client.get(reverse("plugins:netbox_linux_agent:ops", args=[self.srv.pk])).content.decode()  # noqa: E731
         send()
-        self.assertIn("are all right, checked: 4", page())  # folded: everybody who was looked at
+        self.assertIn("are all right, checked: 4", page())  # everybody who was looked at, not folded
         self.assertIn("<strong>www-data</strong>", page())
+        self.assertNotIn("la-checked\" hidden", page())
         html = self.client.get(reverse("plugins:netbox_linux_agent:access", args=[self.srv.pk])).content.decode()
         self.assertNotIn("www-data", html)
         self.assertIn('id="acc-postgres"', html)  # can log in: it can be marked with the hammer
@@ -1130,6 +1131,8 @@ class Accounts(Base):
             self.assertEqual(self.client.post(url, {"main": bad}).status_code, 404)
         self.assertEqual(self.client.post(url, {"groups": ["999999"]}).status_code, 404)
         self.assertIn("not set", html(ops_))
+        self.assertIn("People:</strong>", html(ops_))
+        self.assertIn("Man5 · 09115", html(ops_))
         self.client.post(url, {"main": people[1].pk})
         self.client.post(url, {"main": people[2].pk})  # only one is the main one
         self.client.post(url, {"works": people[3].pk})
@@ -1141,7 +1144,8 @@ class Accounts(Base):
         for where in (page, ops_, page + f"?group={it.pk}", page + f"?group={net.pk}", page + "?q=man7"):
             text = html(where)
             self.assertLess(text.index("Man2 · 09112"), text.index("Man3 · 09113"))
-            self.assertLess(text.index("Man3 · 09113"), text.index("Others: 8"))
+            self.assertLess(text.index("Man3 · 09113"), text.index("Others:</strong>"))
+            self.assertNotIn('data-more="care-', text)
             self.assertIn("Man9", text)
             self.assertNotIn("Lost", text)
         for where in (page + f"?group={apps.pk}", page + "?q=zzz"):

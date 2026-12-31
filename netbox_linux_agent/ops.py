@@ -120,7 +120,7 @@ def open_findings(server):
 
 
 def checked(server):
-    """Every account of the system that was looked at, folded on the page (owner, 0.9.54): [{user, state}], state = "", "bad" or "ignored"."""
+    """Every account of the system that was looked at, under the operational accounts (owner, 0.9.55): [{user, state}], state = "", "bad" or "ignored"."""
     wrong, shown = {r["user"]["name"] for r in findings(server)}, {r["user"]["name"] for r in open_findings(server)}
     return [{"user": u, "state": "bad" if u["name"] in shown else "ignored" if u["name"] in wrong else ""} for u in sorted(server.users, key=lambda u: u["name"]) if is_system(u) and u["name"] not in server.frozen]
 
