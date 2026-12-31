@@ -444,7 +444,7 @@ class OwnPin(unittest.TestCase):
     def setUp(self):
         self.dir = self.enterContext(tempfile.TemporaryDirectory())
         self.salt = "ab" * 16
-        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
+        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("in_group", mock.Mock(return_value=True)), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
             self.enterContext(mock.patch.object(nla, name, value))
 
     def own(self, pin, at=100, sent=True):
@@ -550,9 +550,55 @@ class OwnPin(unittest.TestCase):
         nla.Agent.own_told({"adam": 9})
         self.assertEqual(nla.Agent.own_late(), {})
 
+    def test_door(self):
+        """No PIN of today = only a terminal, where the window comes first (owner, 0.9.45: WinSCP got in with the code alone after "Reset PIN")."""
+        now, groups = int(time.time()), {nla.NEWPIN_GROUP: {"adam", "gone"}}
+        nla.write_private(nla.OWN_FILE, json.dumps({"since": now - 100, "every": 60}))
+
+        def in_group(name, group, on):
+            (groups[group].add if on else groups[group].discard)(name)
+            return True
+        users = {"none": {"ready": 1, "own": None}, "old": {"ready": 1, "own": self.own("739164", now - 200)}, "adam": {"ready": 1, "own": self.own("739164", now)}, "new": {"ready": 0}}
+        nla.login_state(lambda st: st.update(own_pin=True, users=users))
+        with mock.patch.object(nla, "in_group", side_effect=in_group), mock.patch.object(nla, "members", side_effect=lambda g: set(groups[g])), mock.patch.object(nla, "own_sync") as sync, \
+                mock.patch("builtins.print") as said, mock.patch.object(nla, "own_window", return_value=0) as window, mock.patch.object(nla.sys, "stdin") as i, mock.patch.object(nla.sys, "stdout") as o:
+            nla.own_gate()
+            self.assertEqual(groups[nla.NEWPIN_GROUP], {"none", "old", "gone"})
+            for tty in (False, True):
+                i.isatty.return_value = o.isatty.return_value = tty
+                for name, res in (("none", 1), ("old", 1), ("adam", 0), ("nobody", 1)):
+                    said.reset_mock()
+                    with mock.patch.dict(os.environ, {"SUDO_USER": name}):
+                        self.assertEqual(nla.own_door(), res, (name, tty))  # a window that ended without a new PIN opens nothing
+                    if not tty and name in ("none", "old"):
+                        self.assertIn("WinSCP", said.call_args[0][0])
+                        self.assertIn(name, nla.Agent.own_late())  # NetBox writes a mail
+            self.assertEqual((window.call_count, sync.call_count), (3, 2))
+            window.return_value = 3
+            with mock.patch.dict(os.environ, {"SUDO_USER": "old"}):
+                self.assertEqual(nla.own_door(), 1)
+                window.side_effect = lambda: nla.login_state(lambda st: st["users"]["old"].update(own=self.own("520874", now))) and 0
+                self.assertEqual(nla.own_door(), 0)
+            self.assertEqual(groups[nla.NEWPIN_GROUP], {"none", "gone"})
+            nla.login_state(lambda st: st.update(own_pin=False))  # the server is not a test server any more
+            nla.own_gate()
+            self.assertEqual(groups[nla.NEWPIN_GROUP], {"gone"})
+        text = nla.login_sshd_text(True)
+        self.assertEqual(re.findall("Match Group (.*)", text), [nla.SETUP_GROUP, nla.NEWPIN_GROUP, nla.LOGIN_GROUP])  # sshd takes the first value
+        self.assertEqual(text.count("DisableForwarding yes"), 2)
+        self.assertNotIn(nla.NEWPIN_GROUP, nla.login_sshd_text())
+
+    def test_new_pin_ends_the_memory(self):
+        now = int(time.time())
+        st = {"own_pin": True, "login_hours": 12}
+        with mock.patch.dict(os.environ, {"PAM_RHOST": "192.0.2.7"}):
+            for at, known in ((now - 50, True), (now - 10, False)):
+                self.assertEqual(nla.login_known("eva", {"own": self.own("1", at), "seen": {"192.0.2.7": now - 20}}, st), known)
+
     def test_own_window_is_no_sudo(self):
         line = "eva : TTY=pts/0 ; PWD=/home/eva ; USER=root ; COMMAND=%s --login-newpin"
         self.assertIsNone(nla.sudo_event(line % os.path.realpath(nla.__file__)))
+        self.assertIsNone(nla.sudo_event((line % os.path.realpath(nla.__file__)).replace("newpin", "door")))
         self.assertEqual(nla.sudo_event(line % "/home/eva/netbox-linux-agent")["kind"], "sudo")
 
 
@@ -1421,7 +1467,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.42", "8b531d0d8375c5184d8e943e69c80173ba5b1a6ced1b0f218d4a652a42621438"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.45", "7c353987a0ce9ca60c72ff6cd3b255199c00deee5e223fab74a2f37bbb2d5d2d"))
 
 
 class RequirementsFile(unittest.TestCase):

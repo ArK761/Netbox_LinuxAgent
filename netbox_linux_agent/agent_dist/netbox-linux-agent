@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.42"
+VERSION = "0.9.45"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -1880,7 +1880,7 @@ def backup_restore(path, key):
     Agent.save(os.path.join(STATE_DIR, "locked.json"), dict(lock_file(), **{name: ["", "set" if info["hash"] else "locked"]}))
     done = tar_from(path, key, ["-x", "-p", "--same-owner", "--acls", "--xattrs", "-C", "/"] + (info.get("members") or ["--exclude=account.json"]))
     text = ["the account %s (%d) is back and LOCKED, unlock it when you have checked it" % (name, uid)]
-    groups = [g for g in info["groups"] if g not in (name, LOGIN_GROUP, SETUP_GROUP)]
+    groups = [g for g in info["groups"] if g not in (name, LOGIN_GROUP, SETUP_GROUP, NEWPIN_GROUP)]
     if groups:
         text.append("it was in these groups, they are not given back: " + ", ".join(groups))
     return ("ok", "\n".join(text)) if done else ("failed", "\n".join(text + ["but not all files could be restored"]))
@@ -1906,7 +1906,7 @@ def unlock_user(name):
 # window (login_window) that may ask for the PIN, shows the QR code and wants the first code. Everything fails closed.
 # sudo asks the members for a new code too, they have no password. The server remembers a code for the hours chosen in NetBox.
 
-LOGIN_GROUP, SETUP_GROUP = "nb-ssh", "nb-ssh-zmena"
+LOGIN_GROUP, SETUP_GROUP, NEWPIN_GROUP = "nb-ssh", "nb-ssh-zmena", "nb-ssh-pin"  # the last one: no PIN of today, see own_door
 LOGIN_SSHD = "/etc/ssh/sshd_config.d/00-netbox-ssh.conf"
 LOGIN_SUDO = "/etc/sudoers.d/netbox-linux-agent"
 LOGIN_PAM = "/etc/pam.d/sshd"
@@ -1925,7 +1925,8 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "NOVYCH 6 cislic z riadku %s, potom sa server opyta na vas PIN",
            "own_ask": "Kod z mobilu je spravny.\nTeraz VAS PIN, 6 cislic (pri pisani ho nevidno). Napiste ho sem:", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
            "own_none": "Nemate PIN: este ste si ho nezvolili alebo ho spravca zrusil.\nOdhlaste sa a prihlaste znova, server si ho vypyta.",
-           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.",
+           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.",
+           "own_today": "Dnes este nemate novy PIN, zvolite si ho hned po prihlaseni.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_door": "NEPUSTENE: najprv si zvolte novy PIN cez PuTTY alebo ssh. Potom spustite WinSCP.",
            "hello_again": "SPRAVCA RESETOVAL VASE PRIHLASENIE na server %s, ucet %s.\nStary kod z mobilu uz neplati, preto si ho teraz nastavite znova. Potom vas server odpoji a prihlasite sa este raz.",
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
            "own_head": "VAS PIN NA DNES\n\nZvolte si novy PIN, 6 cislic. Server si ho vypyta pri sudo -i a pri prihlaseni po kode z mobilu.\nPlati dnes na vsetkych vasich serveroch. Majte ho iba v hlave, nikam ho nepiste.\nWinSCP: novy PIN si vzdy zvolte najprv tu, az potom spustite WinSCP.\n",
@@ -1949,7 +1950,8 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "NEW 6 digits of the row %s, then the server asks for your PIN",
            "own_ask": "The code from the phone is right.\nNow YOUR PIN, 6 digits (not shown). Type it here:", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
            "own_none": "You have no PIN: you have not chosen it yet or the administrator cancelled it.\nLog out and log in again, the server asks for it.",
-           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.", "own_first": "First type the code from the phone, then you choose your own PIN.",
+           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_first": "First type the code from the phone, then you choose your own PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.",
+           "own_today": "You have no new PIN for today yet, you choose it right after the login.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_door": "NOT LET IN: first choose a new PIN with PuTTY or ssh. Then start WinSCP.",
            "hello_again": "THE ADMINISTRATOR HAS RESET YOUR LOGIN to the server %s, account %s.\nThe old code from the phone is not valid any more, so you set it up again now. Then the server disconnects you and you log in once more.",
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
            "own_head": "YOUR PIN FOR TODAY\n\nChoose a new PIN, 6 digits. The server asks for it at sudo -i and at the login after the code from the phone.\nToday it works on all your servers. Keep it only in your head, never write it down.\nWinSCP: always choose the new PIN here first, then start WinSCP.\n",
@@ -2049,13 +2051,17 @@ def pam_text(old, cover, lang, hours=0, own=""):
     return clean[:m.start()] + block + clean[m.start():]
 
 
-def login_sshd_text():
+def login_sshd_text(own=False):
+    # who has no PIN of today: own_door first, only then the shell or the program she wanted; and no tunnels (owner, 0.9.45)
+    door = ("Match Group %s\n  AuthenticationMethods publickey,keyboard-interactive\n  KbdInteractiveAuthentication yes\n  PasswordAuthentication no\n"
+            "  ForceCommand /bin/sh -c 'sudo -n %s --login-door || exit 1; [ -z \"$SSH_ORIGINAL_COMMAND\" ] || exec \"$SHELL\" -c \"$SSH_ORIGINAL_COMMAND\"; exec \"$SHELL\" -l'\n"
+            "  DisableForwarding yes\n  PermitUserRC no\n  MaxSessions 1\n") % (NEWPIN_GROUP, os.path.realpath(__file__)) if own else ""
     # the first value sshd finds is used, so the window comes first; a file with Match ends its Match itself
     return ("# netbox-linux-agent: login of the persons from NetBox, nobody else is concerned\n"
             "Match Group %s\n  AuthenticationMethods publickey\n  PasswordAuthentication no\n  ForceCommand sudo -n %s --login-window\n"
-            "  DisableForwarding yes\n  PermitUserRC no\n  MaxSessions 1\n"
+            "  DisableForwarding yes\n  PermitUserRC no\n  MaxSessions 1\n%s"
             "Match Group %s\n  AuthenticationMethods publickey,keyboard-interactive\n  KbdInteractiveAuthentication yes\n  PasswordAuthentication no\n"
-            "  AllowAgentForwarding no\n  PermitUserRC no\n  MaxSessions 1\n") % (SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP)
+            "  AllowAgentForwarding no\n  PermitUserRC no\n  MaxSessions 1\n") % (SETUP_GROUP, os.path.realpath(__file__), door, LOGIN_GROUP)
 
 
 def sshd_for(user):
@@ -2145,7 +2151,7 @@ def login_server(cover, lang, login_hours, root_hours, may_install, progress, ow
     if not sshd_config() or not before:
         raise ValueError("there is no sshd or its configuration is wrong, nothing done")
     login_packages(may_install, progress)
-    for g in (LOGIN_GROUP, SETUP_GROUP):
+    for g in (LOGIN_GROUP, SETUP_GROUP, NEWPIN_GROUP):
         try:
             grp.getgrnam(g)
         except KeyError:
@@ -2158,7 +2164,7 @@ def login_server(cover, lang, login_hours, root_hours, may_install, progress, ow
             "%%%s ALL=(root) NOPASSWD: %s --login-window\nDefaults:%%%s timestamp_timeout=%d, timestamp_type=global\n") % (
         SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP, root_hours * 60)
     if own:
-        rule += '%%%s ALL=(root) NOPASSWD: %s --login-newpin\nDefaults:%%%s passprompt="%s", passprompt_override\n' % (LOGIN_GROUP, os.path.realpath(__file__), LOGIN_GROUP, WORDS[lang]["own_sudo"])
+        rule += '%%%s ALL=(root) NOPASSWD: %s --login-newpin, %s --login-door\nDefaults:%%%s passprompt="%s", passprompt_override\n' % (LOGIN_GROUP, os.path.realpath(__file__), os.path.realpath(__file__), LOGIN_GROUP, WORDS[lang]["own_sudo"])
     pams = [LOGIN_PAM] + [p for p in SUDO_PAM if os.path.exists(p)]
     old = {p: read(p, 1 << 20) for p in pams + [LOGIN_SSHD, LOGIN_SUDO]}
     new = {p: (pam_text(old[p], cover, lang, login_hours if p == LOGIN_PAM else 0, ("sshd" if p == LOGIN_PAM else "sudo") if own else ""), 0o644) for p in pams}
@@ -2170,7 +2176,7 @@ def login_server(cover, lang, login_hours, root_hours, may_install, progress, ow
         keep = os.path.join(STATE_DIR, "pam-%s.before" % os.path.basename(p))
         if not os.path.exists(keep):
             write_private(keep, old[p])
-    new.update({LOGIN_SUDO: (rule, 0o440), LOGIN_SSHD: (login_sshd_text(), 0o644)})
+    new.update({LOGIN_SUDO: (rule, 0o440), LOGIN_SSHD: (login_sshd_text(own), 0o644)})
     if all(old[p] == new[p][0] for p in new):
         return
     try:
@@ -2378,18 +2384,20 @@ def login_check(what):
             return 1
         own = st.get("own_pin")
         if own:
-            if not u.get("own") or own_old(u["own"]):  # maybe it was chosen on another server a while ago
+            if own_stale(u):  # maybe it was chosen on another server a while ago
                 u = own_sync().get(name) or u
             if os.environ.get("PAM_SERVICE", "").startswith("sudo"):
-                if not u.get("own") or own_old(u["own"]):
+                if own_stale(u):
                     print(words["own_old" if u.get("own") else "own_none"])
                     return 1
                 if 0 <= now - u.get("last", 0) < 120:
                     print(words["own_bad"])
                 return 0
-            if login_known(name, u, st):
-                return 0
             if login_coded(name, u):
+                return 0
+            if u.get("own") and own_stale(u):
+                print(words["own_today"])
+            if login_known(name, u, st):
                 return 0
             if not u.get("own"):  # why it asks again (owner, 0.9.41): who has not read the mail must learn it here
                 print(words["own_reset" if u.get("own_at") else "own_first"])
@@ -2426,8 +2434,9 @@ def login_check(what):
     st = login_state(change if what != "good" or u.get("tries") else None)
     if what == "good" and st["users"][name].get("blocked", 0) > now:  # blocked meanwhile by other connections opened at once
         return 1
-    if what == "good" and st.get("own_pin") and not os.environ.get("PAM_SERVICE", "").startswith("sudo") and (not u.get("own") or own_old(u["own"])):
-        login_state(lambda st: st["users"][name].update(late=int(now)))  # the window for a new PIN comes in a moment, WinSCP never shows it
+    if what == "good" and st.get("own_pin") and not os.environ.get("PAM_SERVICE", "").startswith("sudo") and own_stale(u):
+        came = my_sshd(name) + [os.environ.get("PAM_RHOST", "")]
+        login_state(lambda st: st["users"][name].update(late=int(now), came=came))  # the window for a new PIN comes in a moment, WinSCP never shows it
     if what != "good" and st["users"][name].get("blocked", 0) > now:
         try:
             time_hold(name, True)
@@ -2453,6 +2462,20 @@ def own_old(own):
         return time.time() - os.stat(OWN_FILE).st_mtime < max(600, 3 * int(data.get("every", 0))) and own["at"] < int(data.get("since", 0))
     except (OSError, ValueError, TypeError, AttributeError):
         return False
+
+
+def own_stale(u):
+    """No PIN of today: cancelled, never chosen or from yesterday."""
+    return not u.get("own") or own_old(u["own"])
+
+
+def own_gate():
+    """Who has no PIN of today is in NEWPIN_GROUP, so sshd lets her only to own_door (owner, 0.9.45: WinSCP got in with the code alone)."""
+    st, there = login_state(), members(NEWPIN_GROUP)
+    for name, u in st["users"].items():
+        want = bool(st.get("own_pin") and u.get("ready") and own_stale(u))
+        if (name in there) != want and not in_group(name, NEWPIN_GROUP, want) and any(x.pw_name == name for x in pwd.getpwall()):
+            log("PIN of the day: the group of %s could not be changed" % name)
 
 
 def own_sync(timeout=4):
@@ -2486,9 +2509,9 @@ def my_sshd(name):
 
 
 def login_known(name, u, st):
-    """This address has logged in with the PIN and the code in the last hours (chosen in NetBox)."""
+    """This address has logged in with this very PIN and the code in the last hours (chosen in NetBox). A new PIN ends it, so it never goes over to the next day."""
     at = (u.get("seen") or {}).get(os.environ.get("PAM_RHOST", ""), 0)
-    return bool(st.get("own_pin") and u.get("own") and at and 0 <= time.time() - at < st.get("login_hours", 0) * 3600)
+    return bool(st.get("own_pin") and u.get("own") and at >= u["own"]["at"] and 0 <= time.time() - at < st.get("login_hours", 0) * 3600)
 
 
 def login_coded(name, u):
@@ -2571,9 +2594,9 @@ def own_window():
     if not st.get("own_pin") or not u or not u.get("ready") or u.get("held") or name not in members(LOGIN_GROUP) or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return 0
     login_state(lambda data: data["users"][name].pop("late", None))
-    if not u.get("own") or own_old(u["own"]):
+    if own_stale(u):
         u = own_sync().get(name) or u
-    if u.get("own") and not own_old(u["own"]):
+    if not own_stale(u):
         return 0
     here = my_sshd(name)
     if not here or here != (u.get("proved") or [])[:2] or time.time() - u["proved"][2] > 300:  # the server remembered the login, so whoever sits here has shown only the key
@@ -2594,6 +2617,38 @@ def own_window():
             return 3
         login_state(lambda data: data["users"][name].update(tries=0, last=0))
     own_choose(name, w)
+
+    def change(data):
+        x = data["users"][name]
+        ip = x["came"][2] if here and len(x.get("came") or []) == 3 and x["came"][:2] == here else ""
+        if ip and x.get("own"):  # she has just proved everything from this address: WinSCP from here goes on without questions
+            x["seen"] = dict(x.get("seen") or {}, **{ip: max(int(time.time()), x["own"]["at"])})
+    login_state(change)
+    return 0
+
+
+def own_door():
+    """The only thing sshd starts for an account without the PIN of today. 0 = she has it now and goes on to what she wanted. WinSCP and every
+    other program without a terminal cannot show the window, so they end here."""
+    name, st = os.environ.get("SUDO_USER", ""), login_state()
+    if name not in st["users"]:
+        return 1
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    if st.get("own_pin"):
+        if tty:
+            if own_window():
+                return 1
+        elif own_stale(st["users"][name]):
+            own_sync()  # maybe it was chosen on another server a while ago
+        if own_stale(login_state()["users"].get(name) or {}):
+            if not tty:
+                login_state(lambda data: data["users"][name].update(late=int(time.time()) - 61))  # NetBox writes a mail
+                print(WORDS.get(st.get("lang"), WORDS["sk"])["own_door"], file=sys.stderr)  # ssh and scp show it, sftp does not: it was above the code, and in the mail
+            return 1
+    login_state(lambda data: data["users"][name].pop("late", None))
+    in_group(name, NEWPIN_GROUP, False)
+    if tty:
+        print(read(NOTICE_FILE))  # sshd does not show it before a command of its own
     return 0
 
 
@@ -2764,6 +2819,7 @@ def time_tick():
                     tell_sessions(name, words["t_end"] % (time_say(cut, cal, words, False), ": " + cal["contact"] if cal.get("contact") else ""))
             except (ValueError, OSError, KeyError) as e:
                 log("calendar: %s: %s" % (name, e))
+        own_gate()
         write_root_hint()
 
 
@@ -2998,7 +3054,7 @@ def sudo_event(text):
     if not p:
         return None
     user, refused, target, cmd = p
-    if not refused and target == "root" and cmd.strip() in [os.path.realpath(__file__) + x for x in (" --login-window", " --login-newpin")]:
+    if not refused and target == "root" and cmd.strip() in [os.path.realpath(__file__) + x for x in (" --login-window", " --login-newpin", " --login-door")]:
         return None  # our own window, the person did nothing
     ev = {"user": user, "target": target}
     words = cmd.split(None, 3)
@@ -3729,6 +3785,7 @@ class Agent:
         if good:
             login_state(change)
         write_private(OWN_FILE, json.dumps({"since": since, "every": every}))
+        own_gate()
         for n in ended:
             forget_sudo(n)
 
@@ -3737,7 +3794,7 @@ class Agent:
     def own_switch(self, on):
         """NetBox says whether this server asks for own PINs; the files of sshd and sudo are changed like at the first person."""
         st = login_state()
-        if bool(st.get("own_pin")) == on and (not on or not st["users"] or "--login-ask" in read(LOGIN_PAM)) or time.time() - self.own_tried < 3600:
+        if bool(st.get("own_pin")) == on and (not on or not st["users"] or "--login-ask" in read(LOGIN_PAM) and "--login-door" in read(LOGIN_SSHD)) or time.time() - self.own_tried < 3600:
             return
         self.own_tried = time.time()
         if st["users"] and "root_hours" in st:
@@ -4124,10 +4181,13 @@ def notice_frame(text, colour=True, border="32", inside=""):
     return "\n".join(["", paint(border, "\u2554" + line + "\u2557"), *body, paint(border, "\u255a" + line + "\u255d"), "", ""])
 
 
+NOTICE_FILE = "/etc/motd.d/netbox-linux-agent"
+
+
 def write_notice(text):
     """The notice people see after they log in (pam_motd reads /etc/motd.d). Only this one file of the agent; "" = empty file, nothing is shown.
     /etc/motd, the text of the distribution and sshd are never touched."""
-    path = "/etc/motd.d/netbox-linux-agent"
+    path = NOTICE_FILE
     text = notice_frame(text)
     try:
         with open(path, encoding="utf-8") as f:
@@ -4233,6 +4293,7 @@ def main():
     ap.add_argument("--set", nargs=2, metavar=("NAME", "VALUE"), action="append", help="save a setting: " + ", ".join(DEFAULTS))
     ap.add_argument("--login-window", action="store_true", help=argparse.SUPPRESS)  # the first login of a person (sshd)
     ap.add_argument("--login-newpin", action="store_true", help=argparse.SUPPRESS)  # the own PIN of a person
+    ap.add_argument("--login-door", action="store_true", help=argparse.SUPPRESS)  # no PIN of today (sshd)
     for x in ("gate", "known", "coded", "ask", "own", "bad", "good"):  # called by PAM
         ap.add_argument("--login-" + x, action="store_const", const=x, dest="login", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -4245,6 +4306,11 @@ def main():
             raise SystemExit(own_window())
         except (EOFError, KeyboardInterrupt):
             raise SystemExit(3)
+    if a.login_door:
+        try:
+            raise SystemExit(own_door())
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit(1)
     if a.login_window:
         try:
             raise SystemExit(login_window())

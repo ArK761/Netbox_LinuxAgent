@@ -126,7 +126,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | stratil oba súbory s kľúčom | Nový kľúč (0.9.42). Najprv spoznať hlas alebo osobne. Ukradnutý počítač alebo mobil: Reset konta |
 | „ma teraz podla kalendara ZATVORENE“ | Prístup → Kalendár → Otvoriť hneď na 1–8 h, alebo Vypnúť kalendár |
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
-| stratený mobil | Reset 2FA (hneď odíde mail s novým aktivačným kódom), vlastný PIN ostáva,, Zavolať mu |
+| stratený mobil | Reset 2FA (hneď odíde mail s novým aktivačným kódom), vlastný PIN ostáva, Zavolať mu |
 | zabudnutý PIN | Reset PIN (0.9.39). Najprv spoznať hlas alebo osobne, mail je aj v ukradnutom mobile |
 | `sudo -i` hovorí, že PIN je zo včera | okno ostalo otvorené cez polnoc: odhlásiť a prihlásiť, alebo `sudo netbox-linux-agent --login-newpin` |
 | nový účet po zmazanom | nový aktivačný kód a kľúč (`Person.key_servers` prázdne), starý kľúč sa zahodí v `backups.finished` |
@@ -187,9 +187,9 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 
 | Kedy | Čo sa pýta |
 |---|---|
-| prihlásenie | najprv kód z mobilu, **potom zvlášť PIN**, nikdy nie naraz (majiteľ, 0.9.40). Zlý PIN: v tom istom spojení sa pýta už iba PIN. Kým si server miesto pamätá (12 h), nič |
+| prihlásenie | najprv kód z mobilu, **potom zvlášť PIN**, nikdy nie naraz (majiteľ, 0.9.40). Zlý PIN: v tom istom spojení sa pýta už iba PIN. Kým si server miesto pamätá (12 h, najviac do nového PIN-u), nič |
 | `sudo -i` | iba PIN; pamätá sa 4 h |
-| prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN |
+| prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN. **Iba cez PuTTY alebo ssh**, WinSCP dovtedy nepustí (0.9.45) |
 | prvé prihlásenie vôbec | po QR kóde alebo po kóde z mobilu si ho zvolí |
 
 - 6 číslic. Zakázané: rovnaké, rad, opakovanie, posledných šesť použitých a líšiaci sa iba jednou číslicou od posledného (`own_why`).
@@ -202,7 +202,12 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
 - Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
-- WinSCP a prenos súborov okno neukážu, PIN zo včera (aj žiadny, po Reset PIN) tam ide ďalej, nič sa neodmieta. Keď sa do minúty po prihlásení okno neotvorí (`late`), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
+- **Bez dnešného PIN-u sa nedostane dnu nič okrem okna na jeho zvolenie** (majiteľ, 0.9.45). Platí po Reset PIN, keď PIN nikdy nebol, aj keď je zo včera. Do 0.9.44 tu mapa protirečila sama sebe: prihlásenie malo chcieť PIN, ale WinSCP bez neho púšťal na kľúč a kód z mobilu.
+  - Kto nemá dnešný PIN, je v skupine `nb-ssh-pin` (`own_gate`, po každom kontakte s NetBoxom a každých 15 s). sshd mu spustí iba `own_door`: v termináli okno na nový PIN a hneď potom shell, bez terminálu (WinSCP, scp, príkaz) koniec. Tunely nejdú, kým sa neprihlási znova.
+  - Zapamätané miesto platí iba s PIN-om, s ktorým vzniklo (`login_known`), cez polnoc teda neprejde. Miesto, kde si človek nový PIN zvolil, sa zapamätá hneď, WinSCP odtiaľ ide bez otázok.
+  - Dôvod vidno nad otázkou na kód. Pri zapamätanom mieste sa WinSCP nič nepýta a iba skončí, dôvod je v maile.
+  - NetBox nejde: PIN zo včera platí ďalej aj pre WinSCP. Zrušený nie.
+- Keď sa cez WinSCP niekto pokúsi bez dnešného PIN-u (`late`), NetBox pošle mail „NIE cez WinSCP: najprv si zvoľte nový PIN“, najviac raz za deň, po každom Reset PIN znova (0.9.41). Pri nenastavenom kóde z mobilu WinSCP nepustí server vôbec (QR kód neukáže) a mail povie to isté o 2FA. Inak WinSCP kód aj PIN pýtať vie.
 - **Odznak PIN pri účte** ukazuje, čo vie NetBox (`logins.with_pin`), nie výpis zo servera, ten býva starší (0.9.43). Zelený PIN = zvolený, „PIN zrušený, nový si zvolí pri prihlásení“ = po Reset PIN alebo Reset konta, „PIN ešte nie je zvolený“ = nikdy ho nemal.
 - **Server vždy povie, prečo sa pýta** (majiteľ, 0.9.41): po Reset PIN „správca zrušil váš PIN“ nad otázkou na kód, po Reset 2FA a Reset konta „správca resetoval vaše prihlásenie“ v okne (`again`). Kto nečítal mail, musí to vedieť odtiaľ.
 - „bez prihlásenia dní: 30“ a viac pri účte (`access.IDLE`), nič sa samo nevypína.

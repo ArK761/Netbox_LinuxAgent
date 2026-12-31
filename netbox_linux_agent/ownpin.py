@@ -88,7 +88,7 @@ def _later(f, *args):
 def told(person, server):
     """The first PIN, also after "Reset PIN": where it is typed and how often (owner, 0.9.40). Not at the change of every day. Never the PIN itself."""
     def often(hours):
-        return (t(f"raz za {hours} h z toho istého počítača", f"once in {hours} h from the same computer"), t(f"raz za {hours} h", f"once in {hours} h")) if hours else (t("zakaždým", "every time"),) * 2
+        return (t(f"raz za {hours} h z toho istého počítača, inde po každom novom PIN-e", f"once in {hours} h from the same computer, elsewhere after every new PIN"), t(f"raz za {hours} h", f"once in {hours} h")) if hours else (t("zakaždým", "every time"),) * 2
 
     root, contact = person.kind != "lu", Settings.load().admin_contact or "—"
     sk_root, en_root = ("2. Pri príkaze sudo -i: iba PIN.\n", "2. At the command sudo -i: only the PIN.\n") if root else ("", "")
@@ -98,13 +98,13 @@ def told(person, server):
             f"Dobrý deň, {person.name},\n\nk účtu {person.login} máte nastavený vlastný PIN, 6 číslic. Nepozná ho nikto, ani správca, preto v tomto maile nie je.\n\n"
             f"KDE HO ZADÁVATE\n1. Pri prihlásení na server: najprv kód z mobilu, potom sa server opýta na PIN.\n{sk_root}Nikde inde. Nikomu ho nehovorte ani neposielajte, ani správcovi.\n\n"
             f"AKO ČASTO\n- prihlásenie: {login}\n{sudo}- každý deň si pri prvom prihlásení zvolíte nový PIN\n\n"
-            f"DOBRÉ VEDIEŤ\n- Jeden PIN platí pre tento účet na všetkých serveroch, ktoré PIN pýtajú. Zmeníte ho raz.\n- WinSCP: každý deň sa najprv prihláste cez PuTTY alebo ssh a zvoľte si PIN, až potom spustite WinSCP. Pýta sa rovnako: kód z mobilu, potom PIN. Zvoliť nový PIN sa v ňom nedá.\n"
+            f"DOBRÉ VEDIEŤ\n- Jeden PIN platí pre tento účet na všetkých serveroch, ktoré PIN pýtajú. Zmeníte ho raz.\n- WinSCP: každý deň sa najprv prihláste cez PuTTY alebo ssh a zvoľte si PIN, až potom spustite WinSCP. Bez dnešného PIN-u vás nepustí. Pýta sa rovnako: kód z mobilu, potom PIN. Zvoliť nový PIN sa v ňom nedá.\n"
             f"- Päť zlých pokusov = 15 minút počkať.\n- Zabudnutý PIN: zavolajte správcu, zruší ho a zvolíte si nový.\n\n"
             f"Ak ste si PIN nenastavili vy, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nyour own PIN of the account {person.login} is set, 6 digits. Nobody knows it, not even the administrator, so it is not in this mail.\n\n"
             f"WHERE YOU TYPE IT\n1. At the login to a server: first the code from the phone, then the server asks for the PIN.\n{en_root}Nowhere else. Do not tell or send it to anybody, not even to the administrator.\n\n"
             f"HOW OFTEN\n- login: {login}\n{sudo}- every day you choose a new PIN at the first login\n\n"
-            f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- WinSCP: every day log in with PuTTY or ssh first and choose the PIN, only then start WinSCP. It asks the same: the code from the phone, then the PIN. A new PIN cannot be chosen in it.\n"
+            f"GOOD TO KNOW\n- One PIN works for this account on all servers that ask for a PIN. You change it once.\n- WinSCP: every day log in with PuTTY or ssh first and choose the PIN, only then start WinSCP. Without the PIN of today it does not let you in. It asks the same: the code from the phone, then the PIN. A new PIN cannot be chosen in it.\n"
             f"- Five wrong tries = wait 15 minutes.\n- A forgotten PIN: call the administrator, who cancels it and you choose a new one.\n\n"
             f"If it was not you who set the PIN, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
@@ -126,10 +126,10 @@ def no_window(person, server, phone=False):
         do_sk, do_en = "Server vás sám vyzve, zvolíte si nový PIN, 6 číslic.", "The server asks you itself, you choose a new PIN, 6 digits."
     try:
         mailer.send(person.email, subject, t(
-            f"Dobrý deň, {person.name},\n\nprihlásili ste sa cez WinSCP alebo iný program na prenos súborov na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
+            f"Dobrý deň, {person.name},\n\nskúsili ste sa prihlásiť cez WinSCP alebo iný program na prenos súborov na server s krycím menom {server.cover or '—'}, ale {why_sk}.\n\n"
             f"ČO TREBA SPRAVIŤ\n1. Prihláste sa na ten istý server cez PuTTY alebo príkazom ssh -l {login} IP.\n2. {do_sk}\n3. Až potom spustite WinSCP. Kód z mobilu aj PIN v ňom fungujú.\n\n"
             f"Tento mail príde najviac raz za deň.\nAk ste sa neprihlásili vy, ihneď volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\nyou logged in with WinSCP or another program for the transfer of files to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
+            f"Hello {person.name},\n\nyou tried to log in with WinSCP or another program for the transfer of files to the server with the cover name {server.cover or '—'}, but {why_en}.\n\n"
             f"WHAT TO DO\n1. Log in to the same server with PuTTY or the command ssh -l {login} IP.\n2. {do_en}\n3. Only then start WinSCP. The code from the phone and the PIN work in it.\n\n"
             f"This mail comes once a day at most.\nIf it was not you who logged in, call the administrator at once: {contact}\n"), server=server, person=person)
     except mailer.MailError as e:
@@ -152,10 +152,10 @@ def reset(person):
     try:
         mailer.send(person.email, t(f"Reset PIN, účet {person.login}: zvolíte si nový", f"Reset of the PIN, account {person.login}: choose a new one"), t(
             f"Dobrý deň, {person.name},\n\nsprávca zrušil váš PIN k účtu {person.login}. Kľúč aj kód z mobilu OSTÁVAJÚ, nič s nimi nerobte.\n\n"
-            f"ČO TREBA SPRAVIŤ\n1. Počkajte minútu a prihláste sa ako vždy.\n2. Server si vypýta iba 6 číslic z mobilu.\n3. Hneď potom si zvolíte nový PIN, 6 číslic. Majte ho iba v hlave.\n\n"
+            f"ČO TREBA SPRAVIŤ\n1. Počkajte minútu a prihláste sa cez PuTTY alebo príkazom ssh -l {person.login} IP. NIE cez WinSCP, bez PIN-u vás nepustí.\n2. Server si vypýta iba 6 číslic z mobilu.\n3. Hneď potom si zvolíte nový PIN, 6 číslic. Majte ho iba v hlave.\n4. Až potom spustite WinSCP.\n\n"
             f"Ak ste o to nežiadali, ihneď volajte správcu: {contact}\n",
             f"Hello {person.name},\n\nthe administrator cancelled your PIN of the account {person.login}. The key and the code from the phone STAY, do nothing with them.\n\n"
-            f"WHAT TO DO\n1. Wait a minute and log in as always.\n2. The server asks only for the 6 digits from the phone.\n3. Right after that you choose a new PIN, 6 digits. Keep it only in your head.\n\n"
+            f"WHAT TO DO\n1. Wait a minute and log in with PuTTY or the command ssh -l {person.login} IP. NOT with WinSCP, it does not let you in without a PIN.\n2. The server asks only for the 6 digits from the phone.\n3. Right after that you choose a new PIN, 6 digits. Keep it only in your head.\n4. Only then start WinSCP.\n\n"
             f"If you did not ask for it, call the administrator at once: {contact}\n"), person=person)
     except mailer.MailError as e:
         audit.log("mail_failed", None, None, f"Reset PIN, {person.login}: {e}", ok=False, person=person)
