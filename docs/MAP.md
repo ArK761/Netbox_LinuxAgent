@@ -263,7 +263,7 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - systémové účty (`system` z `access.everybody`) v NetBoxe vôbec nevidno. Agent ich prezrie a vypíše iba to, čo nesedí: má heslo alebo prázdne heslo, dá sa ním prihlásiť, má SSH kľúč, má práva správcu, iné číslo účtu ako v distribúcii
   - hash zo shadow server nikdy neopustí, posiela sa iba stav. Správca nález vyrieši alebo dá Ignorovať; ignorovaný sa už neukáže, kým sa na účte nezmení niečo ďalšie
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
-  - majiteľ chce: `-lu` nič nevie a nič nevidí; „administrator“ sa tvári ako root, ale smie iba to, čo sa mu nastaví v NetBoxe, nesmie upravovať skripty; dá sa určiť, kto naň smie
+  - majiteľ chce: `-lu` nič nevie a nič nevidí; iný účet (meno je ľubovoľné, „administrator“ bol iba príklad) môže cez sudo robiť aj veci roota, ale iba tie, čo sa mu nastavia v NetBoxe; dá sa určiť, kto doň smie
   - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)
   - návrh: človek sa prihlási svojím účtom a namiesto shellu dostane ponuku: konzoly účtov, ktoré mu správca povolil, a povolené akcie (reštart služby, log). Koniec konzoly ho vráti do ponuky. Bez povolenej konzoly žiadny príkaz; WinSCP ani tunel. V audite meno človeka, účet, od kedy do kedy
   - konzola nikdy do roota, do účtu so sudo ani do účtu iného človeka. Zamrazený prevádzkový účet sa vstupom nemení. Pozor na skript, ktorý ten účet smie meniť a spúšťa ho root (cron, služba): to je cesta k rootovi, agent ju má nájsť a ukázať pred povolením
