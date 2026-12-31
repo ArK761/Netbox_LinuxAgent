@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.46"
+VERSION = "0.9.49"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -950,21 +950,24 @@ def started(pid):
         return 0
 
 
-def disconnect(name):
+def disconnect(name, but=None):
     """Closes the open ssh connections of the account (also with a root shell inside), so a stolen computer does not stay in (owner, 0.9.24).
-    Only connections: services, cron and what was left running in the background go on."""
-    first = ssh_sessions(name)
+    Only connections: services, cron and what was left running in the background go on. but = the connection that is just logging in."""
+    def there():
+        return [x for x in ssh_sessions(name) if x != but]
+
+    first = there()
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for pid in ssh_sessions(name):
+        for pid in there():
             try:
                 os.kill(pid, sig)
             except OSError:
                 pass
         for _ in range(20):
-            if not ssh_sessions(name):
+            if not there():
                 break
             time.sleep(0.1)
-    return "open connections closed: %d" % len(first) + (", SOME ARE STILL OPEN" if ssh_sessions(name) else "")
+    return "open connections closed: %d" % len(first) + (", SOME ARE STILL OPEN" if there() else "")
 
 
 def account_job(action, params):
@@ -1925,7 +1928,7 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Kod z mobilu - %s: ", "step": "NOVYCH 6 cislic z riadku %s", "step_own": "NOVYCH 6 cislic z riadku %s, potom sa server opyta na vas PIN",
            "own_ask": "Kod z mobilu je spravny.\nTeraz VAS PIN, 6 cislic (pri pisani ho nevidno). Napiste ho sem:", "own_sudo": "Vas PIN: ", "own_wrong": "PIN alebo kod z mobilu bol nespravny. Kazdy kod z mobilu plati iba raz, pockajte na dalsi.", "own_bad": "Nespravny PIN.",
            "own_none": "Nemate PIN: este ste si ho nezvolili alebo ho spravca zrusil.\nOdhlaste sa a prihlaste znova, server si ho vypyta.",
-           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.",
+           "own_reset": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), preto sa server pyta znova.\nKluc aj kod z mobilu platia dalej. Najprv napiste kod z mobilu, potom si zvolite novy PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_cut": "SPRAVCA ZRUSIL VAS PIN (Reset PIN), server vas odpaja.\r\nPrihlaste sa znova cez PuTTY alebo ssh a zvolte si novy PIN.", "own_first": "Najprv napiste kod z mobilu, potom si zvolite vlastny PIN.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.",
            "own_today": "Dnes este nemate novy PIN, zvolite si ho hned po prihlaseni.\nPouzite PuTTY alebo ssh, cez WinSCP to nejde.", "own_door": "NEPUSTENE: najprv si zvolte novy PIN cez PuTTY alebo ssh. Potom spustite WinSCP.",
            "hello_again": "SPRAVCA RESETOVAL VASE PRIHLASENIE na server %s, ucet %s.\nStary kod z mobilu uz neplati, preto si ho teraz nastavite znova. Potom vas server odpoji a prihlasite sa este raz.",
            "own_old": "Vas PIN je este zo vcera. Zvolte si dnesny tymto prikazom:\n\n  sudo netbox-linux-agent --login-newpin\n",
@@ -1950,7 +1953,7 @@ WORDS = {  # what the person reads in the window, without diacritics
             "ask": "Code from the phone - %s: ", "step": "NEW 6 digits of the row %s", "step_own": "NEW 6 digits of the row %s, then the server asks for your PIN",
            "own_ask": "The code from the phone is right.\nNow YOUR PIN, 6 digits (not shown). Type it here:", "own_sudo": "Your PIN: ", "own_wrong": "The PIN or the code was wrong. Every code from the phone works only once, wait for the next one.", "own_bad": "Wrong PIN.",
            "own_none": "You have no PIN: you have not chosen it yet or the administrator cancelled it.\nLog out and log in again, the server asks for it.",
-           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_first": "First type the code from the phone, then you choose your own PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.",
+           "own_reset": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), that is why the server asks again.\nThe key and the code from the phone stay valid. First type the code from the phone, then you choose a new PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_cut": "THE ADMINISTRATOR CANCELLED YOUR PIN (Reset PIN), the server disconnects you.\r\nLog in again with PuTTY or ssh and choose a new PIN.", "own_first": "First type the code from the phone, then you choose your own PIN.\nUse PuTTY or ssh, it cannot be done with WinSCP.",
            "own_today": "You have no new PIN for today yet, you choose it right after the login.\nUse PuTTY or ssh, it cannot be done with WinSCP.", "own_door": "NOT LET IN: first choose a new PIN with PuTTY or ssh. Then start WinSCP.",
            "hello_again": "THE ADMINISTRATOR HAS RESET YOUR LOGIN to the server %s, account %s.\nThe old code from the phone is not valid any more, so you set it up again now. Then the server disconnects you and you log in once more.",
            "own_old": "Your PIN is from yesterday. Choose the one for today with this command:\n\n  sudo netbox-linux-agent --login-newpin\n",
@@ -2451,7 +2454,7 @@ def login_check(what):
 
 # ---------------------------------------------------------------- the own PIN of a person (owner, 0.9.39)
 # 6 digits only in the head, for the case of a stolen phone and key together. One account = one PIN on all servers: NetBox carries its slow
-# hash. sudo asks only for the PIN, the login asks for it together with the code. A new one every day; while NetBox does not answer the last
+# hash. sudo asks only for the PIN, the login asks for it separately after the code. A new one every day; while NetBox does not answer the last
 # one goes on, otherwise every server would have another one.
 
 OWN_FILE = "/run/netbox-linux-agent.pins"  # {"since": the last midnight by NetBox, "every": seconds between two contacts}, its time = the last contact
@@ -2478,6 +2481,17 @@ def own_gate():
         want = bool(st.get("own_pin") and u.get("ready") and own_stale(u))
         if (name in there) != want and not in_group(name, NEWPIN_GROUP, want) and any(x.pw_name == name for x in pwd.getpwall()):
             log("PIN of the day: the group of %s could not be changed" % name)
+
+
+def own_cut(name):
+    """Reset PIN closes what is open (owner, 0.9.49): the one inside may be a thief. Who is just logging in stays, no PIN lets her only to the window."""
+    st = login_state()
+    try:
+        tell_sessions(name, WORDS.get(st.get("lang"), WORDS["sk"])["own_cut"])
+    except KeyError:
+        return  # there is no such account any more
+    time.sleep(0.5)  # sshd must send it before it ends
+    log("Reset PIN of %s: %s" % (name, disconnect(name, next(iter(my_sshd(name)), None) if os.environ.get("PAM_SERVICE") == "sshd" else None)))
 
 
 def own_sync(timeout=4):
@@ -3752,7 +3766,7 @@ class Agent:
 
     @staticmethod
     def own_late():
-        """{account: time} who logged in with an old PIN or none and no window came in a minute: WinSCP. NetBox writes a mail, once a day."""
+        """{account: time} who logged in with an old PIN or none and no window came in a minute: WinSCP. NetBox writes a mail."""
         return {n: u["late"] for n, u in login_state()["users"].items() if u.get("late") and u["late"] < time.time() - 60}
 
     @staticmethod
@@ -3781,15 +3795,16 @@ class Agent:
                     u["recent"] = ([own["hash"]] + u.get("recent", []))[:5]
                 u["own"] = {"hash": p["hash"], "at": p["at"], "sent": True} if p["hash"] else None
                 u["own_at"] = p["at"]
-                if own and not p["hash"]:  # "Reset PIN"
+                if (own or have.get(n)) and not p["hash"]:  # "Reset PIN"; a server that knew nothing about the PIN yet has nothing to end
                     u.pop("seen", None)
                     ended.append(n)
         if good:
             login_state(change)
         write_private(OWN_FILE, json.dumps({"since": since, "every": every}))
         own_gate()
-        for n in ended:
+        for n in ended:  # the last of all: in sudo it is the own connection that ends
             forget_sudo(n)
+            own_cut(n)
 
     own_tried = 0
 
@@ -4217,7 +4232,7 @@ def write_root_hint():
     text = ("# netbox-linux-agent: only a text after the login\n"
             "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) case \" $(id -nG 2>/dev/null) \" in *\" sudo \"*|*\" wheel \"*)\n"
             "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root_own"] if st.get("own_pin") else WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
-    if st.get("own_pin"):  # the PIN of the day; when the agent is broken the login goes on, only sudo refuses
+    if st.get("own_pin"):  # the PIN of the day; when it cannot be asked for here the login goes on, only sudo refuses
         text = ("# netbox-linux-agent: the PIN of the day and a text after the login\n"
                 "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) sudo -n %s --login-newpin; [ $? != 3 ] || exit ;; esac ;; esac\n") % (LOGIN_GROUP, os.path.realpath(__file__)) + text.partition("\n")[2]
     words = WORDS.get(st.get("lang"), WORDS["sk"])

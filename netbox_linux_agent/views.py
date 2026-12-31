@@ -1415,8 +1415,8 @@ class PersonView(AccountBase):
                 messages.error(request, why)
             else:
                 audit.log("own_pin_reset", None, request, p.login, person=p)
-                messages.success(request, t("PIN do minúty prestane platiť. Nový si človek zvolí pri najbližšom prihlásení, kľúč aj kód z mobilu ostávajú.",
-                                            "The PIN ends within a minute. The person chooses a new one at the next login, the key and the code from the phone stay."))
+                messages.success(request, t("PIN do minúty prestane platiť a otvorené spojenia sa odpoja. Nový si človek zvolí pri najbližšom prihlásení, kľúč aj kód z mobilu ostávajú.",
+                                            "The PIN ends within a minute and open connections are closed. The person chooses a new one at the next login, the key and the code from the phone stay."))
                 if why := ownpin.reset(p):
                     messages.warning(request, t(f"Mail človeku neodišiel, povedz mu to: {why}", f"The mail was not sent, tell the person: {why}"))
             return redirect(at_account(int(srv), p.login) if srv.isdecimal() else reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request))

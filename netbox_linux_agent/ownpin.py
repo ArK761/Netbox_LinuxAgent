@@ -155,10 +155,10 @@ def reset(person):
     contact = Settings.load().admin_contact or "—"
     try:
         mailer.send(person.email, t(f"Reset PIN, účet {person.login}: zvolíte si nový", f"Reset of the PIN, account {person.login}: choose a new one"), t(
-            f"Dobrý deň, {person.name},\n\nsprávca zrušil váš PIN k účtu {person.login}. Kľúč aj kód z mobilu OSTÁVAJÚ, nič s nimi nerobte.\n\n"
+            f"Dobrý deň, {person.name},\n\nsprávca zrušil váš PIN k účtu {person.login}. Kto je práve prihlásený, toho server do minúty odpojí. Kľúč aj kód z mobilu OSTÁVAJÚ, nič s nimi nerobte.\n\n"
             f"ČO TREBA SPRAVIŤ\n1. Počkajte minútu a prihláste sa cez PuTTY alebo príkazom ssh -l {person.login} IP. NIE cez WinSCP, bez PIN-u vás nepustí.\n2. Server si vypýta iba 6 číslic z mobilu.\n3. Hneď potom si zvolíte nový PIN, 6 číslic. Majte ho iba v hlave.\n4. Až potom spustite WinSCP.\n\n"
             f"Ak ste o to nežiadali, ihneď volajte správcu: {contact}\n",
-            f"Hello {person.name},\n\nthe administrator cancelled your PIN of the account {person.login}. The key and the code from the phone STAY, do nothing with them.\n\n"
+            f"Hello {person.name},\n\nthe administrator cancelled your PIN of the account {person.login}. Whoever is logged in now is disconnected within a minute. The key and the code from the phone STAY, do nothing with them.\n\n"
             f"WHAT TO DO\n1. Wait a minute and log in with PuTTY or the command ssh -l {person.login} IP. NOT with WinSCP, it does not let you in without a PIN.\n2. The server asks only for the 6 digits from the phone.\n3. Right after that you choose a new PIN, 6 digits. Keep it only in your head.\n4. Only then start WinSCP.\n\n"
             f"If you did not ask for it, call the administrator at once: {contact}\n"), person=person)
     except mailer.MailError as e:

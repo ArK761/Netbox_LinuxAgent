@@ -179,7 +179,7 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | Nový kľúč | jeden mail s oboma súbormi: starý neplatí, čo zmazať, kód a PIN ostávajú | `persons.send_new_key` |
 | PIN zvolený prvýkrát alebo po Reset PIN | „PIN je nastavený“: kde a ako často sa zadáva. Pri dennej zmene nič | `ownpin.told` |
 | pokus cez WinSCP bez dnešného PIN-u alebo s nenastavenou 2FA | „NIE cez WinSCP: najprv…“. **Príde vždy**, aj po zlom kóde z mobilu (majiteľ, 0.9.46): po správnom kóde do minúty, po zlom asi po 2 až 3 minútach. Najviac raz za 15 minút (`MAIL_AGAIN`, do 0.9.46 raz za deň), po každom Reset PIN hneď znova. **Každý pokus je v audite** servera červeným „Nepustený: najprv treba PuTTY“ (majiteľ, 0.9.47) | `ownpin.no_window`, `late` v agentovi |
-| Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
+| Reset PIN | jeden mail: PIN zrušený, otvorené spojenia sa odpoja, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
 | Nový aktivačný kód (nestihol to) | jeden mail s aktivačným kódom, kľúč ostáva | `send_pin` „again“ |
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
 | päť zlých pokusov * | „Prihlásenie na účet … je zablokované“, človeku aj správcom | `logins.tell` |
@@ -208,6 +208,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - Päť zlých pokusov dokopy (kód aj PIN) = 15 minút.
 - Slovo `Password:` pod výzvou na PIN píše systém (`pam_exec`), zmeniť sa nedá. Preto je nad ním naša veta.
 - **Reset PIN**: PIN správcu, mail človeku, servery do minúty zahodia PIN aj pamäť prihlásenia, takže sa server najprv opýta na kód z mobilu a potom si človek zvolí nový PIN. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
+- **Reset PIN odpojí otvorené spojenia účtu** (majiteľ, 0.9.49; dovtedy ostávali): PuTTY, WinSCP aj root vnútri, na každom serveri pri najbližšom kontakte, teda do minúty. V PuTTY najprv vidno dôvod (`own_cut` v agentovi). Služby, cron a procesy na pozadí idú ďalej. Kto sa práve prihlasuje a server sa o Resete dozvie vtedy, toho nechá dôjsť po okno na nový PIN. Reset konta odpája tiež (`login_reset`). Ukončenému človeku sa PIN na servery už neposiela, odpojí ho pozastavenie kľúča.
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
 - Okno na serveri ukazuje naraz iba jednu vec: zatvorený kalendár → zablokovaný účet → nastavenie kódu alebo zmena PIN-u.

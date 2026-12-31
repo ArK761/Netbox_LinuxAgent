@@ -1,6 +1,6 @@
-# 0.9.48
+# 0.9.49
 
-- **Opravené texty:** pri novom prístupe písalo, že do roota sa ide kódom z mobilu, správne je vlastným PIN-om
-- **Reset konta** pred potvrdením povie aj to, že prestane platiť PIN
-- Mapa projektu a návod porovnané s kódom a opravené
-- Agenta netreba aktualizovať, ak má 0.9.46
+- **Reset PIN odpojí všetko, čo má účet práve otvorené** (PuTTY, WinSCP aj root v ňom), na každom serveri do minúty. V PuTTY človek vidí prečo
+- Čo beží na pozadí (služby, cron), ide ďalej
+- Otázka pri tlačidle, mail človeku a návod to hovoria tiež
+- **Treba aktualizovať agenta** (tlačidlo Aktualizovať agenta), so starším Reset PIN funguje, ale neodpája

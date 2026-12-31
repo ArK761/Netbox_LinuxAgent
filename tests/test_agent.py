@@ -444,7 +444,8 @@ class OwnPin(unittest.TestCase):
     def setUp(self):
         self.dir = self.enterContext(tempfile.TemporaryDirectory())
         self.salt = "ab" * 16
-        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("in_group", mock.Mock(return_value=True)), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
+        self.real_cut = nla.own_cut
+        for name, value in (("STATE_DIR", self.dir), ("OWN_FILE", self.dir + "/pins"), ("forget_sudo", mock.Mock()), ("own_cut", mock.Mock()), ("in_group", mock.Mock(return_value=True)), ("my_sshd", lambda name: [7, "8"]), ("pin_hash", lambda pin, salt: hashlib.sha256((pin + salt).encode()).hexdigest())):
             self.enterContext(mock.patch.object(nla, name, value))
 
     def own(self, pin, at=100, sent=True):
@@ -526,6 +527,24 @@ class OwnPin(unittest.TestCase):
         u = nla.login_state()["users"]["eva"]
         self.assertEqual((u["own"], "seen" in u, nla.Agent.own_have()[0]), (None, False, {"eva": 300}))
         nla.forget_sudo.assert_called_once_with("eva")
+        nla.own_cut.assert_called_once_with("eva")  # open connections end (owner, 0.9.49)
+        take({"eva": {"hash": "", "at": 400}}, have={"eva": 300})  # once more: the window may be open
+        self.assertEqual(nla.own_cut.call_count, 2)
+        nla.login_state(lambda st: st["users"]["eva"].pop("own_at"))
+        take({"eva": {"hash": "", "at": 400}}, have={"eva": 0})  # a server that has never known the PIN
+        self.assertEqual(nla.own_cut.call_count, 2)
+
+    def test_cut(self):
+        nla.login_state(lambda st: st.update(own_pin=True, users={"eva": {"ready": 1}}))
+        with mock.patch.object(nla, "tell_sessions") as said, mock.patch.object(nla, "disconnect", return_value="") as out, mock.patch.object(nla, "log"), mock.patch.object(nla.time, "sleep"):
+            for service, but in (("sshd", 7), ("sudo", None), ("", None)):  # at the login only the others, in sudo also this one
+                with mock.patch.dict(os.environ, {"PAM_SERVICE": service}):
+                    self.real_cut("eva")
+                    out.assert_called_with("eva", but)
+            self.assertIn("ZRUSIL VAS PIN", said.call_args[0][1])
+            said.side_effect = KeyError
+            self.real_cut("eva")
+            self.assertEqual(out.call_count, 3)
 
     def test_new_key(self):
         """A new key ends the memory of the addresses, the PIN and the code stay; the same key again changes nothing."""
@@ -1132,6 +1151,8 @@ class Disconnect(unittest.TestCase):
             self.assertEqual([c[0] for c in kill.call_args_list], [(11, nla.signal.SIGTERM), (12, nla.signal.SIGTERM)])
             self.assertEqual(nla.disconnect("root"), "open connections closed: 1")
             self.assertEqual(sorted(lines), ["13", "14", "15"])
+            self.assertEqual(nla.disconnect("eva2", 13), "open connections closed: 0")
+            self.assertIn("13", lines)
 
     def test_when(self):
         """A lock always; a paused key only when no other one works: on an account of a company somebody else may be in."""
@@ -1483,7 +1504,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.46", "d392e043d6174e0685484dd697b2354cdd8141f36eba8f77537f8d6edc064734"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.49", "2f1f62a240b3b4d59cce293b386874ad8eee297ba6cd730e507d9fcbd731c0e4"))
 
 
 class RequirementsFile(unittest.TestCase):
