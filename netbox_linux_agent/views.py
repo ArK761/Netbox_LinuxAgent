@@ -1339,7 +1339,7 @@ def tell(request, what, extra=()):
 @method_decorator([never_cache, sensitive_post_parameters("half", "pin")], name="dispatch")
 class PersonView(AccountBase):
     """Everything about one person; the actions are fixed buttons."""
-    ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "own_reset", "call", "end", "reopen")
+    ACTIONS = ("send_pin", "new_pin", "send_key", "restart", "own_reset", "key_new", "key_guide", "call", "end", "reopen")
     CALL = "linux_agent_call"  # the first half matched: the second one is shown for a while
 
     @staticmethod
@@ -1410,6 +1410,20 @@ class PersonView(AccountBase):
                                             "The PIN ends within a minute. The person chooses a new one at the next login, the key and the code from the phone stay."))
                 if why := ownpin.reset(p):
                     messages.warning(request, t(f"Mail človeku neodišiel, povedz mu to: {why}", f"The mail was not sent, tell the person: {why}"))
+            return redirect(at_account(int(srv), p.login) if srv.isdecimal() else reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request))
+        if do in ("key_new", "key_guide"):
+            p, srv = get_object_or_404(Person, pk=pk, ended=None), request.GET.get("server", "")
+            why = accounts.confirm(request, second=False) if do == "key_new" else ""  # the guide has no secret in it and changes nothing
+            if why:
+                audit.log("critical_refused", None, request, f"new key {p.login}", ok=False)
+            why = why or (self.replace_key(request, p) if do == "key_new" else self.guide(request, p))
+            if why:
+                messages.error(request, why)
+            elif do == "key_guide":
+                messages.success(request, t(f"Návod odišiel na {p.email}. Kľúč v ňom nie je.", f"The guide was sent to {p.email}. There is no key in it."))
+            else:
+                messages.success(request, t(f"Nový kľúč odišiel na {p.email}. Starý prestane platiť do pár minút, kód z mobilu aj PIN ostávajú.",
+                                            f"The new key was sent to {p.email}. The old one ends within a few minutes, the code from the phone and the PIN stay."))
             return redirect(at_account(int(srv), p.login) if srv.isdecimal() else reverse("plugins:netbox_linux_agent:person", args=[pk]) + self.at(request))
         with transaction.atomic():
             p = get_object_or_404(Person.objects.select_for_update(), pk=pk)
@@ -1489,6 +1503,49 @@ class PersonView(AccountBase):
                 audit.log("person_key", None, request, f"{p.login} {p.fp}")
         except (ValueError, mailer.MailError) as e:
             return str(e)
+        return ""
+
+    @staticmethod
+    def guide(request, p):
+        if p.own_key or not p.pub_key:
+            return t("Tento človek nemá kľúč z NetBoxu.", "This person has no key from NetBox.")
+        try:
+            persons.send_guide(p)
+        except mailer.MailError as e:
+            audit.log("key_guide", None, request, p.login, ok=False)
+            return str(e)
+        audit.log("key_guide", None, request, p.login)
+        return ""
+
+    @sensitive_variables("files")
+    def replace_key(self, request, p):
+        """Only the key changes (owner, 0.9.42): the new one goes to every account where she logs in with a code, all her old ones leave it.
+        All or nothing. Where else her old key works, it is said and stays. Returns why not."""
+        where = logins.restartable(p)
+        if not where or not p.pub_key:
+            return t("Tomuto účtu sa kľúč vymeniť nedá.", "The key of this account cannot be changed.")
+        if self.making(p):
+            return t("Na serveri sa s týmto účtom ešte pracuje, skús to o chvíľu.", "The server is still working with this account, try it in a while.")
+        if why := mailer.problem():
+            return why
+        try:
+            with transaction.atomic():
+                p = Person.objects.select_for_update().get(pk=p.pk)
+                old, mine = {p.fp, *p.keys.filter(service=False).values_list("fp", flat=True)}, {(a.server_id, a.username) for a in where}
+                left = [f"{s.name}/{name}" for s, name, _ in persons.key_places(p) if (s.pk, name) not in mine]
+                files = persons.replace_key(p)
+                for a in where:
+                    why = queue(a.server, "login_on", [], request, {"user": a.username, **logins.params(a.server, p)}, line=True)[1]
+                    for fp in dict.fromkeys(k["fp"] for u in a.server.users if u["name"] == a.username for k in u.get("keys") or [] if k["fp"] in old):  # also a paused one
+                        why = why or queue(a.server, "key_remove", [], request, {"user": a.username, "fp": fp}, line=True)[1]
+                    if why:
+                        raise ValueError(f"{a.server.name}: {why}")
+                persons.send_new_key(p, files, sorted({a.server.cover for a in where if a.server.cover}))
+                audit.log("key_new", None, request, f"{p.login} {p.fp}")
+        except (ValueError, mailer.MailError) as e:
+            return str(e)
+        if left:
+            messages.warning(request, t("Starý kľúč ostal ešte tu, odober ho ručne: ", "The old key is still here, remove it by hand: ") + ", ".join(dict.fromkeys(left)))
         return ""
 
     @staticmethod

@@ -391,6 +391,119 @@ def send_key(person, reset=False):
     person.save(update_fields=["key_sent"])
 
 
+def ppk_commands(login):
+    """For the computer of the person: from the Linux file the .ppk. One command joined with &&, so a question of sudo does not swallow the rest of what was pasted."""
+    return ("(command -v puttygen >/dev/null || sudo apt install -y putty-tools || sudo dnf install -y putty) && \\\n"
+            f"puttygen ~/.ssh/{key_file(login)} -o ~/{login}.ppk && \\\n"
+            f"ls -l ~/{login}.ppk")
+
+
+def send_guide(person):
+    """She has one of the two files and needs the other one (owner, 0.9.42). There is no key in the mail and nothing changes anywhere."""
+    login, file = person.login, key_file(person.login)
+    back = (f"mkdir -p ~/.ssh && puttygen ~/{login}.ppk -O private-openssh -o ~/.ssh/{file}\n" + setup_commands(login))
+    mailer.send(person.email, t(f"Návod: ako si vyrobiť súbor .ppk, účet {login}", f"Guide: how to make the .ppk file, account {login}"), fill(t(f"""Dobrý deň, {{meno}},
+
+váš kľúč máte v súbore pre Linux a potrebujete ho aj pre PuTTY a WinSCP. Je to ten istý kľúč, iba v inom tvare. Vyrobíte si ho sami, nič nové netreba a na serveri sa nič nemení.
+
+1. Na SVOJOM počítači s Linuxom, kde kľúč máte (nie na serveri), otvorte terminál a vložte naraz celý tento príkaz:
+
+{ppk_commands(login)}
+
+2. V domovskom priečinku vznikne súbor {login}.ppk. Preneste ho do Windows na USB kľúči, nikdy nie mailom.
+3. PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
+4. WinSCP: Edit > Advanced > SSH > Authentication, súbor vyberte pri "Private key file".
+5. Súbor z USB kľúča zmažte.
+
+Píše, že súbor {file} neexistuje? Možno ho máte v inom priečinku. Ak ho nemáte nikde, zavolajte správcovi, pošle vám nový kľúč.
+
+NAOPAK, máte {login}.ppk a chýba vám súbor pre Linux? Uložte .ppk do domovského priečinka na Linuxe a vložte (treba program puttygen, balík putty-tools):
+
+{back}
+
+Prihlasujete sa ako doteraz, kód z mobilu aj PIN ostávajú. Kľúč nikomu neposielajte.
+Ak ste o tento návod nežiadali, nič nerobte a zavolajte správcovi: {{kontakt}}
+""", f"""Hello {{meno}},
+
+you have your key in the file for Linux and need it for PuTTY and WinSCP too. It is the same key, only in another form. You make it yourself, nothing new is needed and nothing changes on the server.
+
+1. On YOUR computer with Linux where the key is (not on the server) open a terminal and paste this whole command at once:
+
+{ppk_commands(login)}
+
+2. The file {login}.ppk appears in your home folder. Carry it to Windows on a USB stick, never by mail.
+3. PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
+4. WinSCP: Edit > Advanced > SSH > Authentication, choose the file at "Private key file".
+5. Delete the file from the USB stick.
+
+It says that the file {file} does not exist? Maybe it is in another folder. If you do not have it anywhere, call the administrator, who sends you a new key.
+
+THE OTHER WAY ROUND, you have {login}.ppk and miss the file for Linux? Save the .ppk to your home folder on Linux and paste (the program puttygen is needed, package putty-tools):
+
+{back}
+
+You log in as before, the code from the phone and the PIN stay. Do not send the key to anybody.
+If you did not ask for this guide, do nothing and call the administrator: {{kontakt}}
+"""), person))
+
+
+@sensitive_variables("ppk", "openssh")
+def replace_key(person):
+    """"Nový kľúč" (owner, 0.9.42): both files were lost. Only the key changes, the activation code, the code from the phone and the PIN stay.
+    Returns the files; the private key goes straight to the mail and is never stored."""
+    pub, ppk, openssh = keyfiles.new_key(person.key_name)
+    person.pub_key, person.own_key, person.key_sent, person.file_ppk, person.file_openssh = pub, False, timezone.now(), "", ""
+    person.save()
+    KeyOwner.objects.update_or_create(fp=person.fp, defaults={"person": person, "service": False, "mailed": True})
+    return [(f"{person.login}.ppk", ppk), (key_file(person.login), openssh)]
+
+
+@sensitive_variables("files")
+def send_new_key(person, files, covers):
+    """The last step, the caller rolls everything back when the mail does not go."""
+    login, file = person.login, key_file(person.login)
+    at_sk, at_en = (f" Platí pre servery s krycím menom {', '.join(covers)}.", f" It is for the servers with the cover names {', '.join(covers)}.") if covers else ("", "")
+    mailer.send(person.email, t(f"Nový kľúč, účet {login}: starý už neplatí", f"New key, account {login}: the old one is not valid any more"), fill(t(f"""Dobrý deň, {{meno}},
+
+správca vám vymenil kľúč k účtu {login}. V prílohe je nový, {{subor}}. Starý do pár minút prestane platiť.{at_sk}
+Kód z mobilu aj váš PIN OSTÁVAJÚ, s mobilom nič nerobte.
+
+1. NAJPRV ZMAŽTE STARÉ SÚBORY, nové majú rovnaké meno: {login}.ppk (aj v programe Pageant) a {file}.
+
+2. WINDOWS: uložte si súbor .ppk do svojho počítača.
+PuTTY: Connection > SSH > Auth > Credentials, súbor vyberte pri "Private key file".
+WinSCP: Edit > Advanced > SSH > Authentication, súbor vyberte pri "Private key file".
+
+3. LINUX A MAC: súbor bez .ppk uložte do priečinka ~/.ssh, meno mu nemeňte, a spustite:
+
+{{prikaz}}
+
+4. Prihláste sa najprv cez PuTTY alebo príkazom ssh -l {login} IP. Server si vypýta kód z mobilu a potom PIN. Až potom spustite WinSCP.
+
+Oba súbory si odložte, je to ten istý kľúč v dvoch tvaroch. Potom tento mail zmažte aj z koša.
+Ak ste o nový kľúč nežiadali, ihneď volajte správcu: {{kontakt}}
+""", f"""Hello {{meno}},
+
+the administrator has changed your key for the account {login}. The new one is attached, {{subor}}. The old one ends within a few minutes.{at_en}
+The code from the phone and your PIN STAY, do nothing with the phone.
+
+1. DELETE THE OLD FILES FIRST, the new ones have the same names: {login}.ppk (also in Pageant) and {file}.
+
+2. WINDOWS: save the .ppk file to your computer.
+PuTTY: Connection > SSH > Auth > Credentials, choose the file at "Private key file".
+WinSCP: Edit > Advanced > SSH > Authentication, choose the file at "Private key file".
+
+3. LINUX AND MAC: save the file without .ppk into the folder ~/.ssh, do not rename it, and run:
+
+{{prikaz}}
+
+4. Log in first with PuTTY or the command ssh -l {login} IP. The server asks for the code from the phone and then for the PIN. Only then start WinSCP.
+
+Keep both files, it is the same key in two forms. Then delete this mail, also from the trash.
+If you did not ask for a new key, call the administrator at once: {{kontakt}}
+"""), person, file=", ".join(name for name, _ in files)), files)
+
+
 @sensitive_variables("half", "second")
 def check_first_half(person, half):
     """(second half, "") when the person read the right first half from the mail, else ("", why). The mail is verified by it."""

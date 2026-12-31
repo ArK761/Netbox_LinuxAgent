@@ -2480,6 +2480,68 @@ class Persons(Base):
         self.do(p, "restart")  # still working: nothing for the second time
         self.assertEqual((len(self.sent), Job.objects.count()), (3, 4))
 
+    def test_new_key_and_guide(self):
+        """Only the key changes, the code, the PIN and the call stay; the guide has no key in it and needs no PIN."""
+        p = self.person()
+        page, access = p.get_absolute_url(), self.url("access", self.srv.pk)
+        self.do(p, "key_guide")
+        self.assertEqual(self.sent, [])  # no key yet
+        persons.send_pin(p)
+        p.refresh_from_db()
+        old, digest = p.fp, p.pin_digest
+        key = lambda fp, paused=False: {"type": "ssh-ed25519", "bits": 256, "comment": "x", "paused": paused, "fp": fp}  # noqa: E731
+        user = {"name": p.login, "uid": 1001, "level": "admin", "human": True, "login": True, "local": True, "password": "locked", "keys": [key(old), key("SHA256:older", True), key("SHA256:stranger")], "sudo": [], "groups": [], "code": {"state": "ready", "since": 5}}
+        team = {**user, "name": "team", "uid": 1002, "keys": [key(old)], "code": {}}
+        root = {**user, "name": "root", "uid": 0, "password": "set", "keys": [], "code": {}}
+        KeyOwner.objects.create(fp="SHA256:older", person=p)
+        Person.objects.filter(pk=p.pk).update(verified=timezone.now(), own_pin="x", own_pin_at=5)
+        AccountOwner.objects.create(server=self.srv, username=p.login, person=p)
+        Server.objects.update(cover="JAVOR", testing=True, accounts_on=True, agent_version=__version__, allow_accounts=True, users=[root, user, team])
+        for url in (page, access):
+            for do in ("key_new", "key_guide"):
+                self.assertContains(self.client.get(url), f'value="{do}"')
+        self.sent.clear()
+        r = self.client.post(page + f"?server={self.srv.pk}", {"do": "key_guide"})
+        self.assertRedirects(r, access + f"#acc-{p.login}", fetch_redirect_response=False)
+        mail = self.sent.pop()
+        self.assertEqual((mail[0], len(mail) > 3 and bool(mail[3]), Job.objects.count()), (p.email, False, 0))
+        self.assertIn(f"puttygen ~/.ssh/id_ed25519_{p.login} -o ~/{p.login}.ppk", mail[2])
+        self.assertNotIn("PRIVATE", mail[2])
+        self.assertContains(self.do(p, "key_new"), "Enter the PIN.")
+        self.assertEqual((self.sent, Job.objects.count(), p.fp), ([], 0, old))
+        self.enterContext(mock.patch("netbox_linux_agent.accounts.confirm", return_value=""))
+        Server.objects.update(enabled=False)
+        self.do(p, "key_new")
+        self.assertEqual((self.sent, Job.objects.count(), p.fp, p.keys.count()), ([], 0, old, 2))
+        Server.objects.update(enabled=True)
+        with mock.patch("netbox_linux_agent.persons.mailer.send", side_effect=mailer.MailError("no mail")):
+            self.assertContains(self.do(p, "key_new"), "no mail")
+        self.assertEqual((Job.objects.count(), p.fp), (0, old))
+        r = self.do(p, "key_new")
+        self.assertContains(r, f"{self.srv.name}/team")  # it works there too, said and not touched
+        self.assertNotEqual(p.fp, old)
+        self.assertEqual((p.file_ppk, p.file_openssh, p.pin_digest, p.own_pin, bool(p.verified), p.keys.filter(fp=p.fp).count()), ("", "", digest, "x", True, 1))
+        jobs = list(Job.objects.order_by("pk").values_list("action", "params"))
+        self.assertEqual([x for x, _ in jobs], ["login_on", "key_remove", "key_remove"])
+        self.assertEqual((jobs[0][1]["key"], [j[1]["fp"] for j in jobs[1:]]), (p.key_line, [old, "SHA256:older"]))  # not the one of a stranger
+        mail = self.sent.pop()
+        self.assertEqual((mail[0], [n for n, _ in mail[3]]), (p.email, [f"{p.login}.ppk", f"id_ed25519_{p.login}"]))
+        for word in ("JAVOR", "DELETE THE OLD FILES FIRST", "Pageant", f"IdentityFile ~/.ssh/id_ed25519_{p.login}"):
+            self.assertIn(word, mail[2])
+        self.assertNotIn(self.srv.name, mail[1] + mail[2])
+        self.assertNotIn("{", mail[1] + mail[2])
+        secret = mail[3][1][1].splitlines()[2]
+        for text in [str(e.detail) for e in AuditEvent.objects.all()] + [str(j.params) for j in Job.objects.all()]:
+            self.assertNotIn(secret, text)
+        self.do(p, "key_new")  # still working: nothing for the second time
+        self.assertEqual((self.sent, Job.objects.count()), ([], 3))
+        Job.objects.all().delete()
+        Person.objects.filter(pk=p.pk).update(own_key=True)  # her own pair: NetBox cannot make it
+        for do in ("key_new", "key_guide"):
+            self.do(p, do)
+            self.assertNotContains(self.client.get(access), f'value="{do}"')
+        self.assertEqual((self.sent, Job.objects.count()), ([], 0))
+
     def test_cover_name(self):
         for word, why in (("WEB", "give away"), ("ja vor", "One word"), ("DĂB", "One word")):
             with self.assertRaisesMessage(ValueError, why):

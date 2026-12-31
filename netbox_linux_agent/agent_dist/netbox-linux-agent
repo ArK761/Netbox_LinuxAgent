@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.41"
+VERSION = "0.9.42"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -2292,6 +2292,9 @@ def login_on(params, may_install, progress):
             done.append(text)
             if not ok:
                 return "failed", "\n".join(done)
+            if known and text == "the key was added":  # a new key: who has the old computer must not profit from its remembered address
+                login_state(lambda st: st["users"][name].pop("seen", None))
+                forget_sudo(name)
         done.append("the code is already on" if known and known.get("ready") else "waits until the first login is allowed")
         return "ok", "\n".join(done)
     except (ValueError, OSError, KeyError) as e:

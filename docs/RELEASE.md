@@ -1,6 +1,6 @@
-# 0.9.41
+# 0.9.42
 
-- **Server povie, prečo sa pýta znova:** po Resete PIN napíše, že správca PIN zrušil a čo spraviť. Rovnako po Resete 2FA a Resete konta
-- **WinSCP:** kto ho spustí skôr, ako si zvolí dnešný PIN alebo nastaví kód z mobilu, dostane mail „NIE cez WinSCP: najprv…“ s postupom. Najviac raz za deň
-- WinSCP je spomenutý aj v maile o PIN-e a v okne, kde sa PIN volí
-- **Agenta treba aktualizovať** na 0.9.41
+- **Poslať návod na PPK:** človek má kľúč na Linuxe a chýba mu súbor pre PuTTY a WinSCP. Príde mu mail s hotovým príkazom, stačí ho vložiť do terminálu na svojom počítači. Kľúč v maile nie je
+- **Nový kľúč:** človek stratil oba súbory. Starý kľúč prestane platiť, mailom odíde nový. Kód z mobilu aj PIN ostanú
+- Obe tlačidlá sú pri účte človeka (Prístup, šípka) aj na jeho stránke
+- **Agenta treba aktualizovať** na 0.9.42, aby si po výmene kľúča vypýtal kód aj PIN hneď

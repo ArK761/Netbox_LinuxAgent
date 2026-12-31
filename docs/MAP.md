@@ -98,7 +98,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 - **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
 - **Aktivačný kód** (do 0.9.38 sa volal PIN) je na jedno použitie (0.9.23), 16 znakov, polovica mailom a polovica telefonátom. Pýta ho iba okno prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový bez nového kľúča robí `persons.one_pin`. V kóde sa polia volajú ďalej `pin_*`.
 - **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prihlásenie = kľúč + kód z mobilu + PIN, `sudo -i` = iba PIN. Z toho istého miesta si to server pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy.
-- **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Ochrana a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; čo už bolo nastavené, ostáva a dá sa zrušiť. **Služby a root**: Pridať kľúč, **Chrániť pred vypnutím** (do 0.9.38 „Kritický“, v kóde `critical`) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
+- **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, **Poslať návod na PPK**, **Nový kľúč** (0.9.42), Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Ochrana a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; čo už bolo nastavené, ostáva a dá sa zrušiť. **Služby a root**: Pridať kľúč, **Chrániť pred vypnutím** (do 0.9.38 „Kritický“, v kóde `critical`) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
 - **Patrí pod** (0.9.39): pod menom človeka je Firma / Úsek / Oddelenie zo skupín kontaktov NetBoxu, všetky úrovne (`companies.under`). Nič sa neukladá: kto sa presunie v kontaktoch, presunie sa aj tu. Kto v kontaktoch nie je, má to napísané, nič sa neháda.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
 - **Päť zlých pokusov pri `sudo`** (PIN, aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
@@ -120,7 +120,9 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 | zlý login pred účtom | políčko Login vo formulári |
 | zlý login, účet už je, nikto sa neprihlásil | Zmeniť login (0.9.5): starý účet sa zablokuje, nový aktivačný kód a kľúč |
 | zlý login po prvom prihlásení | nemení sa, človek sa ukončí a pridá nanovo |
-| aktivačný kód vypršal, päť zlých pokusov pri telefonáte, stratený kľúč | Nový aktivačný kód a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| aktivačný kód vypršal, päť zlých pokusov pri telefonáte | Nový aktivačný kód a kľúč, nový kľúč ide na servery sám; **starý treba pozastaviť ručne** |
+| má kľúč na Linuxe, chýba mu .ppk (alebo naopak) | Poslať návod na PPK (0.9.42). Kľúč ostáva, na serveri sa nič nemení |
+| stratil oba súbory s kľúčom | Nový kľúč (0.9.42). Najprv spoznať hlas alebo osobne. Ukradnutý počítač alebo mobil: Reset konta |
 | „ma teraz podla kalendara ZATVORENE“ | Prístup → Kalendár → Otvoriť hneď na 1–8 h, alebo Vypnúť kalendár |
 | dobrý mobil, ale „nesprávny kód“ | starý riadok v mobile po resete alebo ten istý kód druhýkrát (platí iba raz, aj po okne s QR) |
 | stratený mobil | Reset 2FA (hneď odíde mail s novým aktivačným kódom), vlastný PIN ostáva,, Zavolať mu |
@@ -135,6 +137,14 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 Tlačidlo na záložke Prístup aj na stránke človeka → PIN správcu (`data-ask-pin` v `base.html`, `accounts.confirm(second=False)`) → `PersonView.restart`: `login_reset` (starý kód končí) → `send_reset` (mail: staré neplatí, čo zmazať; musí ísť pred novým kľúčom, súbor má rovnaké meno) → `send_pin` + `send_key` → `login_on` s novým kľúčom → `key_remove` **všetkých** kľúčov, ktoré na účte boli. Mail človeka treba znova overiť telefonátom. Účet, súbory a práva ostávajú, platí pre všetky servery s týmto loginom. Potom telefonát ako pri novom účte. Zruší aj vlastný PIN. Reset 2FA mení iba kód z mobilu, Reset PIN iba PIN, „Nový aktivačný kód a kľúč“ iba tie dva.
 
+## Stratený súbor s kľúčom (majiteľ, 0.9.42)
+
+Súbory sú dva, kľúč je jeden: `login.ppk` (PuTTY, WinSCP) a `id_ed25519_login` (Linux, Mac). NetBox súkromný kľúč po odovzdaní maže a server má iba verejný, preto sa **ten istý kľúč znova poslať nedá** a ukladať sa nebude. Správca sa opýta: „Máte kľúč na Linuxe?“
+
+- **Áno → Poslať návod na PPK** (`persons.send_guide`, bez PIN-u, lebo v maile nie je nič tajné a nič sa nemení). Mail má hotový príkaz s menom jeho súboru (`ppk_commands`), spúšťa sa na počítači človeka, nikdy nie na serveri. Je v ňom aj opačný smer.
+- **Nie → Nový kľúč** (PIN správcu, `PersonView.replace_key`): `persons.replace_key` → `login_on` s novým kľúčom → `key_remove` všetkých starých kľúčov človeka (aj pozastavených; cudzí kľúč na účte ostane) → až nakoniec mail s oboma súbormi. Všetko alebo nič, na všetkých serveroch s týmto loginom. Súkromný kľúč sa do databázy vôbec neuloží. **Aktivačný kód, kód z mobilu, PIN aj overenie mailu ostávajú.** Agent zabudne zapamätané adresy (`seen`) a sudo, takže si kód aj PIN vypýta znova. Otvorené spojenia neodpája. Ak starý kľúč funguje aj na inom účte (firemný), NetBox to napíše a nechá ho tak.
+- Kto má vlastný kľúč (`own_key`), tlačidlá nemá, NetBox jeho kľúč nevyrobil.
+
 ## Maily človeku podľa akcie
 
 Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Nikdy v nich nie je meno servera, iba krycie. Nová akcia s účtom = doplniť sem aj do kódu.
@@ -145,6 +155,8 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | účet na ďalšom serveri | jeden mail s aktivačným kódom, kľúč ostáva | `one_pin` „server“ |
 | Reset 2FA | jeden mail „Reset 2FA“: starý kód neplatí, aktivačný kód, postup. Vždy nový | `one_pin` „2fa“ |
 | Reset konta | (1/3) čo zmazať, (2/3) polovica aktivačného kódu, (3/3) kľúč | `send_reset`, `send_pin` „reset“, `send_key` |
+| Poslať návod na PPK | jeden mail s príkazom, bez kľúča | `persons.send_guide` |
+| Nový kľúč | jeden mail s oboma súbormi: starý neplatí, čo zmazať, kód a PIN ostávajú | `persons.send_new_key` |
 | PIN zvolený prvýkrát alebo po Reset PIN | „PIN je nastavený“: kde a ako často sa zadáva. Pri dennej zmene nič | `ownpin.told` |
 | prvý raz cez WinSCP: starý alebo žiadny PIN, alebo nenastavená 2FA | „NIE cez WinSCP: najprv…“, najviac raz za deň | `ownpin.no_window` |
 | Reset PIN | jeden mail: PIN zrušený, kľúč aj kód ostávajú, nový si zvolí na serveri | `ownpin.reset` |
@@ -217,7 +229,7 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
-- po novom kľúči ponúknuť pozastavenie starého
+- po „Nový aktivačný kód a kľúč“ ponúknuť pozastavenie starého (Nový kľúč ho odoberie sám, 0.9.42)
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
 - Uzavretý root, zatvorenie roota cez SSH, odobratie jeho kľúča
 - **platnosť, ešte nie je hotová** (stráži ju sám server, aj keď NetBox nejde; pri účte vidno oba dátumy; nič sa nemaže):
@@ -238,7 +250,7 @@ Celý kód bol prejdený ako útočník po 0.9.36. Pred každou zmenou prejdi te
 
 - **Žiadny kľúč, heslo ani token v kóde, testoch a histórii.** Pred vydaním hľadať aj v histórii, nielen v súboroch.
 - **Tajomstvo v databáze je zašifrované** (`netbox_user_pin.crypto`, vlastné `AAD`) **alebo iba odtlačok.** Platí aj pre to, čo je tam iba na chvíľu. Nový zašifrovaný údaj pridať do `backups._secrets`, inak neprežije zmenu kľúča.
-- **Tajomstvo nikdy nie je v `Job.params`, v audite, vo výpise úlohy ani v maile** okrem dohodnutého (prvá polovica PIN-u, nový kľúč osoby).
+- **Tajomstvo nikdy nie je v `Job.params`, v audite, vo výpise úlohy ani v maile** okrem dohodnutého (prvá polovica aktivačného kódu, nový kľúč osoby).
 - **Každá stránka má `perm`.** Čo mení, kto sa kam dostane alebo ktorý stroj je ktorý server, chce `manage_server` a potvrdenie cez `accounts.confirm`, nie iba právo na úpravu.
 - **Platia aj obmedzenia práv z NetBoxu** (právo iba na niektoré objekty), nielen áno/nie: server vždy cez `PluginView.server()`, zoznam cez `accounts.servers_of`. Skúša sa to testom s obmedzeným používateľom.
 - **Čo príde od servera, je cudzí text**: meno, komentár kľúča, verzia, výpis. Skontrolovať, skrátiť, nikdy `|safe` ani skladanie HTML, a pri výbere ukázať, odkiaľ pochádza.

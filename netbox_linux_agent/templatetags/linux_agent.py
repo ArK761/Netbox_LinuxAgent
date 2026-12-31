@@ -210,6 +210,7 @@ def event(e):
         "no_update_ok": _t("NEAKTUALIZOVAŤ stále platí", "DO NOT UPDATE is still true"), "owner": _t("Určené, komu patrí účet alebo kľúč", "Owner of an account or key set"),
         "person_add": _t("Pridaná osoba", "Person added"), "person_edit": _t("Upravená osoba", "Person edited"), "person_mail": _t("Zmenený mail osoby", "Mail of a person changed"),
         "person_pin": _t("Odoslaná prvá polovica aktivačného kódu a nový kľúč", "First half of the activation code sent, new key made"), "person_key": _t("Odoslaný kľúč", "Key sent"),
+        "key_new": _t("Nový kľúč osobe, starý končí", "New key for a person, the old one ends"), "key_guide": _t("Odoslaný návod na súbor .ppk", "Guide for the .ppk file sent"),
         "key_forgotten": _t("Aktivačný kód a kľúč zahodené, posledný účet je zmazaný", "Activation code and key forgotten, the last account is deleted"),
         "rekey": _t("Tajomstvá prešifrované novým kľúčom", "Secrets encrypted with the new key"),
         "login_hours": _t("Zmenené, ako dlho platí kód", "Changed how long a code is valid"),
