@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.53"
+VERSION = "0.9.56"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -53,8 +53,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -815,7 +815,7 @@ def users():
             expired[p[0]] = len(p) > 7 and p[7].isdigit() and int(p[7]) <= time.time() // 86400
             days[p[0]] = int(p[2]) if len(p) > 2 and p[2].isdigit() else 0  # the day of the last change of the password
             shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
-    people, sudo, codes = accounts(), have("sudo"), login_states()
+    people, sudo, codes, closed = accounts(), have("sudo"), login_states(), {x: "on" if inside_good(x) else "broken" for x in inside()}
     logins, made_by_system = last_logins(people), system_accounts()
     rows = []
     for u in people:
@@ -829,6 +829,7 @@ def users():
             "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys if not k["paused"]], "keys": keys,
             "disabled": expired.get(u.pw_name, False), "local": u.pw_name in local, "last_login": logins.get(u.pw_uid, 0),
             "system": u.pw_name in base or u.pw_name in made_by_system and not 1000 <= u.pw_uid < 60000, "pw_day": days.get(u.pw_name, 0),
+            "inner": closed.get(u.pw_name, ""),
         })
         if u.pw_name in base:
             rows[-1]["base"] = base[u.pw_name]
@@ -1079,8 +1080,8 @@ def account_job(action, params):
 
 def add_user(params, may_install, progress):
     """A new account of one person: own home directory, NO password (sudo asks for the code from the phone, see login_on).
-    An account, a group or a directory that is already here is never touched."""
-    name, sudo = params.get("user"), params.get("sudo") is True
+    An account, a group or a directory that is already here is never touched. inner = an account of a program closed from outside (prog_add)."""
+    name, sudo, inner = params.get("user"), params.get("sudo") is True, params.get("inner") is True
     try:
         if not isinstance(name, str) or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}\Z", name) or name == "root":
             raise ValueError("bad name of an account, nothing done")
@@ -1106,8 +1107,12 @@ def add_user(params, may_install, progress):
                 raise ValueError("sudo cannot be installed, nothing done\n" + out)
         if sudo:
             grp.getgrnam(group)
+        if inner or name in inside():  # closed before the account is there; a name left from a deleted account is opened
+            inside_set(name, inner)
         code = run(["useradd"] + (["-K", "UID_MIN=%d" % (last_uid() + 1)] if last_uid() else []) + ["-m", "-d", home, "-s", "/bin/bash", "-c", full, name])[0]
         if code:
+            if inner:
+                inside_set(name, False)
             raise ValueError("useradd: exit code %s" % code)
         entry = pwd.getpwnam(name)
         os.chmod(home, 0o700)  # /home belongs to root and the directory was made a moment ago
@@ -1127,6 +1132,38 @@ def add_user(params, may_install, progress):
         return "ok", "\n".join(done)
     except KeyError:
         return "failed", "there is no group for sudo here, nothing done"
+    except (ValueError, OSError) as e:
+        return "failed", str(e)
+
+
+def prog_add(params):
+    """An account of a program (owner, 0.9.56): no password, no key, no rights; inner = nobody logs in to it from outside."""
+    name, inner = params.get("user"), params.get("inner")
+    if type(inner) is not bool or name in ADMIN_GROUPS | {"admin", "adm"}:  # its own group would have the rights of sudo (%admin of Ubuntu)
+        return "failed", "bad request or a name that gives rights, nothing done"
+    status, text = add_user({"user": name, "name": params.get("name", ""), "inner": inner}, False, None)
+    if status == "ok":
+        text += "\nlogin from outside: " + ("closed" if inner else "open, but it has no key and no password yet")
+        u = next((x for x in users() if x["name"] == name), {})
+        if u.get("level") != "user":
+            return "failed", text + "\nBUT the rules of sudo on this server give it rights, look at them by hand"
+    return status, text
+
+
+def prog_inner(params):
+    """Closes an account of a program from outside, or opens it again. What runs under it goes on, only SSH connections are closed."""
+    name, on = params.get("user"), params.get("on")
+    try:
+        people = users()
+        u = next((x for x in people if x["name"] == name), None)
+        if type(on) is not bool or u is None or not u["uid"] or not u["local"]:
+            raise ValueError("unknown, root or domain account, nothing done")
+        if on and u.get("code"):
+            raise ValueError("this is an account of a person, nothing done")
+        if on and last_admin(u, people):
+            raise ValueError("%s is the last administrator of this server, nothing done" % name)
+        inside_set(name, on)
+        return "ok", "%s: login from outside is %s" % (name, "closed, " + disconnect(name) if on else "open again")
     except (ValueError, OSError) as e:
         return "failed", str(e)
 
@@ -1299,6 +1336,56 @@ def root_says_again():
             log("the message for root was not written: %s" % e)
 
 
+# Accounts of programs that nobody opens from outside (owner, 0.9.56). Our own file, sshd_config is never changed. No key and no password works,
+# also one that somebody adds by hand; what is not SSH (services, cron, su of root) is not concerned.
+INSIDE_FILE = "/etc/ssh/sshd_config.d/00-netbox-linux-agent-inside.conf"
+INSIDE_NAME = r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}\Z"  # nothing sshd would read as a pattern
+
+
+def inside():
+    """Names of the accounts that are to be closed."""
+    try:
+        names = json.loads(read(os.path.join(STATE_DIR, "inside.json"), 1 << 20) or "[]")
+    except ValueError:
+        names = []
+    return [x for x in names if isinstance(x, str) and re.match(INSIDE_NAME, x) and x != "root"] if isinstance(names, list) else []
+
+
+def inside_text(names):
+    return ("# netbox-linux-agent: accounts of programs, login only from inside (switched in NetBox)\nMatch User %s\n  DenyUsers *\n  PubkeyAuthentication no\n"
+            "  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n") % ",".join(names) if names else SSHD_OFF
+
+
+def inside_good(name):
+    """Does sshd really refuse this account?"""
+    conf = sshd_for(name)
+    return "*" in " ".join(conf.get("denyusers", [])).split() and conf.get("pubkeyauthentication") == ["no"]
+
+
+def inside_set(name, on):
+    """Checked by sshd itself; when anything differs for the others, the file is put back. ValueError = nothing changed."""
+    if on and (not isinstance(name, str) or not re.match(INSIDE_NAME, name) or name == "root"):
+        raise ValueError("this name cannot be written into the configuration of sshd, nothing done")
+    was, old, there = inside(), read(INSIDE_FILE, 1 << 20), {u.pw_name for u in pwd.getpwall()}
+    names = sorted({x for x in was if x != name and x in there} | ({name} if on else set()))
+    new = inside_text(names)
+    if not sshd_config():
+        raise ValueError("there is no sshd or its configuration is wrong, nothing done")
+    if not os.path.isdir(os.path.dirname(INSIDE_FILE)):
+        raise ValueError("this sshd does not read /etc/ssh/sshd_config.d, nothing done")
+    if new != old and (names or old):
+        others = ["root"] + [u.pw_name for u in pwd.getpwall() if u.pw_uid >= 1000 and re.match(INSIDE_NAME, u.pw_name) and u.pw_name not in was + names][:30]
+        before = {x: sshd_for(x) for x in others}
+        write_sshd(new, INSIDE_FILE)
+        if run(["sshd", "-t"])[0] or {x: sshd_for(x) for x in others} != before or on and not inside_good(name) or not reload_sshd():
+            write_sshd(old or SSHD_OFF, INSIDE_FILE)
+            reload_sshd()
+            raise ValueError("sshd did not take it, or another setting of sshd on this server wins; everything is as before")
+    elif on and not inside_good(name):
+        raise ValueError("another setting of sshd on this server wins, look at it by hand")
+    Agent.save(os.path.join(STATE_DIR, "inside.json"), names)
+
+
 # Who has no account here learns it at once and is never asked for a password (owner, 0.9.37). Always English, no colours, never a hint where
 # else he may log in and never the name of the server.
 NOBODY_FILE = "/etc/ssh/sshd_config.d/00-netbox-linux-agent-nobody.conf"
@@ -1416,7 +1503,7 @@ def lock_file():
 
 def last_admin(u, people):
     return u["level"] in ("admin", "root_group") and not any(
-        x["level"] == "admin" and x["name"] != u["name"] and not x["disabled"] and x["login"]
+        x["level"] == "admin" and x["name"] != u["name"] and not x["disabled"] and x["login"] and not x.get("inner")
         and (x["password"] == "set" or any(not k["paused"] for k in x["keys"]) or not x["local"]) for x in people)
 
 
@@ -1880,6 +1967,11 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
         return "failed", "%s: %s, not deleted" % (name, e), saved
     login_state(lambda st: st["users"].pop(name, None))
     time_save(name, None)
+    if name in inside():
+        try:
+            inside_set(name, False)
+        except (ValueError, OSError) as e:
+            log("inside: %s" % e)
     secret = os.path.join(login_dir(), name)
     if os.path.isfile(secret):
         os.unlink(secret)
@@ -2318,6 +2410,8 @@ def login_user(params):
     u = next((x for x in users() if x["name"] == name), None)
     if u is None or not u["human"] or not u["local"] or not u["uid"]:
         raise ValueError("unknown, system or domain account, nothing done")
+    if u.get("inner"):
+        raise ValueError("this account of a program is closed from outside, nothing done")
     return u
 
 
@@ -3956,6 +4050,7 @@ class Agent:
         if saved.get("id") != job["id"]:
             saved = {"id": job["id"]}
             self.save(path, saved)
+            put(os.path.join(STATE_DIR, "job.out"), b"")  # after a restart in the middle never the output of an older job
             log("job %s: %s %s" % (job["id"], job["action"], " ".join(job.get("packages", []))))
             self.removes, self.base = [], None
             saved["status"], saved["output"] = self.execute(job)
@@ -4056,8 +4151,8 @@ class Agent:
                     result = login_on(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "login_set":
                     result = login_set(params, yes(self.conf["ALLOW_UPDATES"]), progress)
-                elif job["action"] == "sys_fix":
-                    result = sys_fix(params)
+                elif job["action"] in ("sys_fix", "prog_add", "prog_inner"):
+                    result = {"sys_fix": sys_fix, "prog_add": prog_add, "prog_inner": prog_inner}[job["action"]](params)
                 elif job["action"] == "user_check":
                     return user_check(params)
                 elif job["action"] == "user_delete":

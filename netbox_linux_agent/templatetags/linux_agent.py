@@ -170,6 +170,7 @@ def action(value):
             "root_ssh": _t("Root cez SSH iba kľúčom", "Root over SSH only with a key"),
             "root_password": _t("Nové heslo roota", "New password of root"),
             "sys_fix": _t("Opraviť systémový účet", "Repair an account of the system"),
+            "prog_add": _t("Vytvoriť účet programu", "Make an account of a program"), "prog_inner": _t("Prihlásenie na účet iba zvnútra", "Login to the account only from inside"),
             "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zmazať účet", "Delete an account"),
             "backup_list": _t("Zobraziť obsah zálohy účtu", "Show the contents of the backup of an account"), "backup_open": _t("Rozbaliť zálohu účtu", "Decrypt the backup of an account"), "backup_restore": _t("Obnoviť účet zo zálohy", "Restore an account from the backup"),
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),

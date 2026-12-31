@@ -141,9 +141,9 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Server má zapnuté NEAKTUALIZOVAŤ: ", "DO NOT UPDATE is on: ") + now.no_update_reason
         if action in Job.TEST_ACTIONS and not now.testing:
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
-        if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause"):
+        if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action == "prog_inner"):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete") and not confirmed:
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
@@ -543,7 +543,7 @@ class AccountView(AccountBase):
     """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
 
     def dispatch(self, request, *args, **kwargs):
-        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_")):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_", "prog_")):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 
@@ -797,14 +797,15 @@ class OpsView(AccountBase):
 
     def get(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
-        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "checked": ops.checked(srv), "no_fix": ops.why_no_fix(srv), "old": ops.old_agent(srv)})
+        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "checked": ops.checked(srv), "no_fix": ops.why_no_fix(srv), "no_prog": ops.why_no_prog(srv), "old": ops.old_agent(srv)})
 
     @staticmethod
     def rows(srv):
         care, whose = companies.caretakers(server=srv), {o.username: o for o in srv.account_owners.select_related("person")}
         for r in (rows := ops.rows(srv)):
             u = r["u"] or {}
-            r["u"] = {**u, "name": r["name"], "care": care.get((srv.pk, r["name"])), "owner": whose.get(r["name"]), "key_rows": u.get("keys", []), "gone": not u}
+            r["u"] = {**u, "name": r["name"], "care": care.get((srv.pk, r["name"])), "owner": whose.get(r["name"]), "key_rows": u.get("keys", []), "gone": not u,
+                      "live_keys": ", ".join(k.get("comment") or k["fp"] for k in u.get("keys", []) if not k.get("paused"))}
         return rows
 
     def post(self, request, pk):
@@ -815,6 +816,13 @@ class OpsView(AccountBase):
         elif do == "fix":
             params = ops.fix_params(srv, name, request)
             why = ops.why_no_fix(srv) or (queue(srv, "sys_fix", [], request, params)[1] if params else t("Na účte sa medzitým niečo zmenilo, pozri ho znova.", "Something changed on the account meanwhile, look at it again."))
+        elif do in ("inner_on", "inner_off"):
+            why = ops.why_no_prog(srv) or ("" if name in srv.frozen else t("Najprv označ účet ako prevádzkový.", "Mark the account as operational first.")) or accounts.confirm(request)
+            if not why:
+                with transaction.atomic():
+                    job, why = queue(srv, "prog_inner", [], request, {"user": name, "on": do == "inner_on"}, confirmed=True)
+                    if job and do == "inner_off":
+                        ops.opening(srv, name)
         elif do in ("freeze", "thaw", "ignore"):
             with transaction.atomic():
                 why = getattr(ops, do)(srv, name, request) or ""
@@ -826,6 +834,29 @@ class OpsView(AccountBase):
             messages.success(request, t(f"Účet {name} je zamrazený, nájdeš ho na záložke s kladivkom.", f"The account {name} is frozen, it is in the tab with the hammer now."))
             return redirect("plugins:netbox_linux_agent:access", pk=pk)
         return redirect("plugins:netbox_linux_agent:ops", pk=pk) if do in ("ignore", "fix") else redirect(at_account(pk, name))
+
+
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class ProgramAddView(AccountBase):
+    """A new account of a program (owner, 0.9.56): no password, no key, no rights, frozen from the start; only from inside unless chosen otherwise."""
+
+    def page(self, request, srv, name="", about="", inner=True):
+        return render(request, TPL + "program_add.html", {"server": srv, "name": name, "about": about, "inner": inner, "why": ops.why_no_prog(srv),
+                                                          "back": reverse("plugins:netbox_linux_agent:ops", args=[srv.pk])})
+
+    def get(self, request, pk):
+        return self.page(request, get_object_or_404(Server, pk=pk, status="approved"))
+
+    def post(self, request, pk):
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        name, about, inner = request.POST.get("name", "").strip().lower(), " ".join(request.POST.get("about", "").split())[:60], "inner" in request.POST
+        why = ops.why_no_prog(srv) or ops.bad_name(srv, name) or accounts.confirm(request)
+        if not why:
+            why = queue(srv, "prog_add", [], request, {"user": name, "name": about, "inner": inner, "note": t("iba zvnútra", "only from inside") if inner else t("aj zvonka", "also from outside")}, confirmed=True)[1]
+        if why:
+            messages.error(request, why)
+            return self.page(request, srv, name, about, inner)
+        return redirect("plugins:netbox_linux_agent:ops", pk=pk)
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")

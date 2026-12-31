@@ -1,17 +1,20 @@
 """The tab with the hammer of one server (0.9.51): accounts that keep programs alive are frozen there, and what does not fit on the accounts of the system.
 A frozen account cannot be changed from NetBox at all, views.queue() refuses it; PIN and 2FA bring it back. On the server nothing changes, but NetBox
 remembers how the account looked and says when somebody changed it there. An account of the system is shown only when something is wrong with it."""
+import re
 import time
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from . import audit
 from .i18n import t
-from .models import AccountOwner, Job, Server, version_of
+from .models import AccountOwner, Job, Person, Server, version_of
 
 AGENT = (0, 9, 51)  # sends "system", "base" and "pw_day"
 FIX = (0, 9, 53)  # the first agent with sys_fix
+PROG = (0, 9, 56)  # the first agent with prog_add and prog_inner
 FREE = ("backup_list", "backup_open", "backup_delete")  # they touch only the backup of an account that is gone
 
 
@@ -28,6 +31,8 @@ def changes(row, u):
     if u is None:
         return [t("účet na serveri už nie je", "the account is gone from the server")]
     now = state(u)
+    if row.get("inner") and u.get("inner") != "on":
+        res.append(t("dá sa naň prihlásiť zvonka, hoci má byť iba zvnútra", "it can be logged in to from outside, it should be only from inside"))
     words = {"uid": "uid", "shell": "shell", "home": t("domovský priečinok", "home directory"), "groups": t("skupiny", "groups"), "sudo": "sudo"}
     for k, word in words.items():
         if k in was and was[k] != now[k]:
@@ -94,6 +99,56 @@ def why_no_fix(server):
     if not (server.enabled and server.accounts_on and server.allow_accounts):
         return t("Na Opraviť treba na serveri zapnúť správu účtov.", "Repair needs managing of accounts switched on for the server.")
     return ""
+
+
+def why_no_prog(server):
+    if not server.testing:
+        return t("Pridať účet ide zatiaľ iba na testovacích serveroch.", "Adding an account works only on test servers for now.")
+    if version_of(server.agent_version) < PROG:
+        return t("Na pridanie účtu treba aktualizovať agenta.", "Adding an account needs an update of the agent.")
+    if not (server.enabled and server.accounts_on and server.allow_accounts):
+        return t("Na pridanie účtu treba na serveri zapnúť správu účtov.", "Adding an account needs managing of accounts switched on for the server.")
+    return ""
+
+
+def bad_name(server, name):
+    """"" or why a new account of a program cannot have this name."""
+    if not re.fullmatch(r"[a-z][a-z0-9_.-]{1,31}", name):
+        return t("Meno účtu: malé písmená bez diakritiky, číslice, bodka, - alebo _, začína písmenom.", "The name of the account: small letters, digits, a dot, - or _, it starts with a letter.")
+    if name in ("root", "sudo", "wheel", "admin", "adm", "docker", "disk", "shadow", "lxd", "incus", "libvirt") or name.startswith(("nla-", "nb-", "netbox-", "systemd-")):
+        return t("Toto meno má v Linuxe zvláštny význam, zvoľ iné.", "This name has a special meaning in Linux, choose another one.")  # its own group would have rights
+    if re.search(r"-(la|lu)$", name) or Person.objects.filter(login__iexact=name).exists() or AccountOwner.objects.filter(username=name, service=False).exists():
+        return t("Toto je meno účtu človeka, zvoľ iné.", "This is a name of an account of a person, choose another one.")
+    if name in server.frozen or name in {u["name"] for u in server.users}:
+        return t("Účet s týmto menom už na serveri je.", "An account with this name is already on the server.")
+    return ""
+
+
+def prog_done(job):
+    """The new account is frozen at once; and what is expected of the login from outside, so a change made by hand on the server is seen.
+    The new data came before the result of the job."""
+    name = job.params["user"]
+    with transaction.atomic():
+        now = Server.objects.select_for_update().get(pk=job.server_id)
+        u = next((x for x in now.users if x["name"] == name), None)
+        if job.action == "prog_add":
+            if job.status != "ok" and not job.output.startswith("account "):  # nothing was made; an account of this name may be somebody else's
+                return
+            inner = job.params["inner"]
+            row = {"by": job.user.username if job.user else "", "at": int(time.time()), "state": state(u) if u else {}}
+            audit.log("ops_on", now, detail=name)
+        else:
+            if name not in now.frozen:
+                return
+            row, inner = now.frozen[name], job.params["on"] if job.status == "ok" else bool(u and u.get("inner"))
+        Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {**row, "inner": inner}})
+
+
+def opening(server, name):
+    """Asked for in NetBox: from now on it is no foreign change."""
+    now = Server.objects.select_for_update().get(pk=server.pk)
+    if name in now.frozen:
+        Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {**now.frozen[name], "inner": False}})
 
 
 def fix_params(server, name, request):
@@ -198,6 +253,8 @@ def seen(before, users):
         u = new.get(name)
         if u is not None:  # what the agent did not send before (or the account was frozen by the update of the plugin) starts to count now
             row = {**row, "state": {**state(u), **(row.get("state") or {})}}
+            if u.get("inner") == "on" and not before.jobs.filter(action="prog_inner", status__in=Job.ACTIVE).exists():
+                row["inner"] = True  # only the agent closes it
             if (now := changes(row, u)) and now != (changes(row, old[name]) if name in old else None):
                 audit.log("seen_ops_changed", before, detail=f"{name}: {'; '.join(now)}")
         frozen[name] = row

@@ -47,7 +47,7 @@ def _code(value):
 def _made(u):
     """Is the account from the system or a package, what the distribution says about it, and the day of its password (ops.py)."""
     base = u.get("base") if isinstance(u.get("base"), dict) else None
-    return {**({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
+    return {**({"inner": u["inner"]} if u.get("inner") in ("", "on", "broken") else {}), **({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
             **({"base": {"uid": _i(base.get("uid")), "shell": _s(base.get("shell"))}} if base else {})}
 
 

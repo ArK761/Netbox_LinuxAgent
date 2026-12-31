@@ -136,6 +136,10 @@ class Jobs(unittest.TestCase):
                 a.handle({"id": 7, "action": "update_all"})
             self.assertEqual(runs, [7])
             self.assertEqual(a.sent, [("job/7/", {"status": "ok", "output": "done"})] * 2)
+            pathlib.Path(d, "job.out").write_text("older")
+            a.handle({"id": 77, "action": "refresh"})
+            self.assertEqual(pathlib.Path(d, "job.out").read_text(), "")  # never the output of an older job
+            runs.pop()
             pathlib.Path(d, "job.json").write_text(json.dumps({"id": 8}))  # restarted in the middle of job 8
             a.handle({"id": 8, "action": "update_all"})
             self.assertEqual((runs, a.sent[-1][1]["status"]), ([7], "failed"))
@@ -1582,13 +1586,78 @@ class AfterBoot(unittest.TestCase):
         run.assert_called_once()
 
 
+class ProgramAccounts(unittest.TestCase):
+    """An account of a program closed from outside: our own file for sshd, checked by sshd itself, put back when anything is wrong."""
+    U = {"name": "prog", "uid": 1005, "local": True, "level": "user", "human": True, "disabled": False, "login": True, "password": "locked", "keys": []}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.file, self.works, self.valid = os.path.join(self.dir, "inside.conf"), True, 0
+
+        def sshd(user):
+            closed = self.works and re.search(r"^Match User (.*)$", nla.read(self.file), re.M)
+            return {"denyusers": ["*"], "pubkeyauthentication": ["no"]} if closed and user in closed.group(1).split(",") else {"pubkeyauthentication": ["yes"]}
+        for name, value in (("INSIDE_FILE", self.file), ("STATE_DIR", self.dir), ("sshd_for", sshd), ("sshd_config", lambda: {"port": "22"}), ("reload_sshd", lambda: True),
+                            ("run", lambda cmd, timeout=0: (self.valid, "")), ("disconnect", lambda name: "open connections closed: 0")):
+            self.enterContext(mock.patch.object(nla, name, value))
+        self.enterContext(mock.patch.object(nla.pwd, "getpwall", lambda: [mock.Mock(pw_name=x, pw_uid=n) for x, n in (("root", 0), ("eva", 1000), ("prog", 1005), ("other", 1006))]))
+
+    def test_set(self):
+        nla.inside_set("prog", True)
+        nla.inside_set("other", True)
+        self.assertEqual(nla.inside(), ["other", "prog"])
+        self.assertIn("Match User other,prog\n  DenyUsers *\n  PubkeyAuthentication no\n", nla.read(self.file))
+        nla.inside_set("other", False)
+        self.assertEqual((nla.inside(), nla.inside_good("prog"), nla.inside_good("other")), (["prog"], True, False))
+        nla.inside_set("prog", False)
+        self.assertEqual((nla.inside(), nla.read(self.file)), ([], nla.SSHD_OFF))
+
+    def test_put_back(self):
+        nla.inside_set("prog", True)
+        before = nla.read(self.file)
+        for name in ("root", "a*", "a,b", "!eva", "a b", "", None, "x\nPermitRootLogin yes"):
+            with self.assertRaises(ValueError):
+                nla.inside_set(name, True)
+        self.valid = 1
+        with self.assertRaises(ValueError):
+            nla.inside_set("other", True)
+        self.valid, self.works = 0, False
+        with self.assertRaises(ValueError):
+            nla.inside_set("other", True)
+        self.assertEqual((nla.read(self.file), nla.inside()), (before, ["prog"]))
+
+    def test_names_that_give_rights(self):
+        with mock.patch.object(nla, "add_user") as add:
+            for bad in ({"user": "admin", "inner": True}, {"user": "sudo", "inner": True}, {"user": "wheel", "inner": True}, {"user": "prog"}, {"user": "prog", "inner": "yes"}):
+                self.assertEqual(nla.prog_add(bad)[0], "failed")
+            add.assert_not_called()
+            add.return_value = ("ok", "account prog (1005) made")
+            for level, status in (("user", "ok"), ("admin", "failed"), ("limited", "failed")):
+                with mock.patch.object(nla, "users", return_value=[{**self.U, "level": level}]):
+                    self.assertEqual(nla.prog_add({"user": "prog", "inner": True, "sudo": True, "key": "ssh-rsa x"})[0], status)
+            self.assertEqual(add.call_args[0][0], {"user": "prog", "name": "", "inner": True})  # never sudo or a key
+
+    def test_switch(self):
+        person, root, domain = {**self.U, "name": "eva", "code": {"state": "ready"}}, {**self.U, "name": "root", "uid": 0}, {**self.U, "name": "ad", "local": False}
+        boss = {**self.U, "name": "boss", "level": "admin", "password": "set"}
+        with mock.patch.object(nla, "users", return_value=[self.U, person, root, domain, boss]):
+            for name in ("eva", "root", "ad", "boss", "nobody-here", None):
+                self.assertEqual(nla.prog_inner({"user": name, "on": True})[0], "failed", name)
+            self.assertEqual(nla.prog_inner({"user": "prog", "on": 1})[0], "failed")
+            self.assertEqual(nla.prog_inner({"user": "prog", "on": True})[0], "ok")
+            self.assertEqual(nla.inside(), ["prog"])
+            self.assertEqual(nla.prog_inner({"user": "prog", "on": False})[0], "ok")
+        with mock.patch.object(nla, "users", return_value=[{**self.U, "inner": "on"}]), self.assertRaises(ValueError):
+            nla.login_user({"user": "prog"})
+
+
 class SameAsPlugin(unittest.TestCase):
     def test_actions_and_version(self):
         models = (ROOT / "models.py").read_text()
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.53", "8a743dd1283b4b88853bf7b495b6b97e34630ea7c6f65b50f538a06392a09be0"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.56", "6d9ed1a75cf9dc0055c33a3c005191ed303e90578190c7aaa40a5e233de17d03"))
 
 
 class RequirementsFile(unittest.TestCase):

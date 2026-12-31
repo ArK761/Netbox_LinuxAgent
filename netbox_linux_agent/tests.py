@@ -977,8 +977,8 @@ class Accounts(Base):
         self.srv.refresh_from_db()
         for action in Job.ACCOUNT_ACTIONS:  # also what was not on the page
             if action not in ("backup_list", "backup_open", "backup_delete"):
-                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva", "fp": "SHA256:abc"}, confirmed=True)[1], action)
-                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva"}, confirmed=True, ended=action != "key_pause")[1], action)
+                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva", "fp": "SHA256:abc"}, confirmed=action != "prog_inner")[1], action)
+                self.assertIn("frozen", views.queue(self.srv, action, [], None, {"user": "eva"}, confirmed=action != "prog_inner", ended=action != "key_pause")[1], action)
         for action in ("user_lock", "key_pause", "key_remove", "key_add"):
             self.client.post(url(action), {"target": self.target, "key": KEY, "person": self.whose().pk, "pin": "1", "otp": "2"})
         self.assertEqual(Job.objects.count(), 0)
@@ -1104,6 +1104,82 @@ class Accounts(Base):
         self.assertNotIn('value="fix"', page())  # the number is never changed
         self.assertIn("would lose its files", page())
         self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=["sys_fix"])).status_code, 404)
+
+    def test_program_accounts(self):
+        """An account of a program made from NetBox and closed from outside (owner, 0.9.56): PIN + 2FA, only test servers, frozen at once."""
+        self.on()
+        self.client.force_login(self.admin)
+        url = lambda name: reverse("plugins:netbox_linux_agent:" + name, args=[self.srv.pk])  # noqa: E731
+        page = lambda: self.client.get(url("ops")).content.decode()  # noqa: E731
+        good = {"name": "Program1 ", "about": "<b>x</b>", "inner": "on"}
+        add = lambda why="", **kw: self.confirmed(url("program_add"), {**good, **kw}, why)  # noqa: E731
+        Server.objects.update(agent_version="0.9.56")
+        self.assertIn("only on test servers", page())
+        add()
+        Server.objects.update(testing=True, agent_version="0.9.53")
+        self.assertIn("needs an update of the agent", page())
+        add()
+        Server.objects.update(agent_version="0.9.56")
+        self.assertIn("Add an account", page())
+        for bad in ("", "x", "1a", "a b", "a*", "a,b", "root", "admin", "sudo", "nla-x", "jozko-la", "eva", "é", "a" * 33, "a\nb"):
+            add(name=bad)
+        r = add(why="Wrong PIN.")
+        self.assertContains(r, 'value="program1"')  # nothing is typed again
+        self.assertContains(r, "&lt;b&gt;x")
+        self.assertEqual(Job.objects.count(), 0)
+        self.client.force_login(get_user_model().objects.create_user("bob"))
+        self.assertIn(add().status_code, (302, 403, 404))
+        self.assertEqual(Job.objects.count(), 0)
+        self.client.force_login(self.admin)
+        self.assertRedirects(add(), url("ops"), fetch_redirect_response=False)
+        job = Job.objects.get()
+        self.assertEqual((job.action, job.params["user"], job.params["name"], job.params["inner"]), ("prog_add", "program1", "<b>x</b>", True))
+        self.assertIsNone(views.queue(self.srv, "prog_add", [], None, {"user": "x"})[0])  # never without PIN + 2FA
+        prog = {"name": "program1", "uid": 1007, "level": "user", "human": True, "login": True, "shell": "/bin/bash", "home": "/home/program1", "password": "locked", "keys": [], "local": True, "disabled": False, "system": False, "inner": "on"}
+        send = lambda **kw: self.agent("inventory/", {**INV, "users": [*self.users, {**prog, **kw}]})  # noqa: E731
+        done = lambda status="ok", out="account program1 (1007) made": (Job.objects.filter(status="queued").update(status="sent"), self.agent(f"job/{Job.objects.latest('pk').pk}/", {"status": status, "output": out}))  # noqa: E731
+        frozen = lambda: Server.objects.get().frozen.get("program1")  # noqa: E731
+        send(uid=1003)
+        done("failed", "the account program1 is already here, nothing done")
+        self.assertIsNone(frozen())  # it is not ours
+        Job.objects.update(status="queued")
+        send()
+        done()
+        self.assertEqual((frozen()["inner"], frozen()["by"]), (True, self.admin.username))
+        self.assertIn("Login only from inside", page())
+        self.assertNotIn("changed it on the server", page())
+        add()  # it is there already
+        self.assertEqual(Job.objects.count(), 1)
+        for how in ("broken", ""):  # somebody changed sshd by hand
+            send(inner=how)
+            self.assertIn("it should be only from inside", page())
+        send()
+        self.assertNotIn("changed it on the server", page())
+        n = AuditEvent.objects.filter(code="seen_ops_changed").count()
+        # open it again: PIN + 2FA, frozen or not; no false alarm
+        self.confirmed(url("ops") + "?user=program1", {"do": "inner_off"}, "Wrong PIN.")
+        self.assertEqual(Job.objects.count(), 1)
+        self.confirmed(url("ops") + "?user=program1", {"do": "inner_off"})
+        self.assertEqual((Job.objects.latest("pk").action, Job.objects.latest("pk").params), ("prog_inner", {"user": "program1", "on": False}))
+        send(inner="")
+        done(out="open")
+        self.assertFalse(frozen()["inner"])
+        self.assertIn("Only from inside", page())
+        self.confirmed(url("ops") + "?user=program1", {"do": "inner_on"})
+        send()
+        done(out="closed")
+        self.assertTrue(frozen()["inner"])
+        self.assertEqual(AuditEvent.objects.filter(code="seen_ops_changed").count(), n)
+        self.confirmed(url("ops") + "?user=eva", {"do": "inner_on"})  # not operational
+        self.assertEqual(Job.objects.count(), 3)
+        self.client.post(reverse("plugins:netbox_linux_agent:account", args=["user_lock"]), {"target": f"{self.srv.pk}:program1"})
+        self.assertEqual(Job.objects.count(), 3)  # frozen
+        for x in ("prog_add", "prog_inner"):
+            self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=[x])).status_code, 404)
+
+    def confirmed(self, url, data, why=""):
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value=why):
+            return self.client.post(url, data)
 
     def test_caretakers(self):
         """A department with ALL its people, nobody without a department; one main person, others solve and add (owner, 0.9.54)."""
