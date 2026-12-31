@@ -238,5 +238,6 @@ Celý kód bol prejdený ako útočník po 0.9.36. Pred každou zmenou prejdi te
 0. **Repozitár je verejný.** Žiadne osobné údaje nikoho (mená, maily, telefóny, loginy, kľúče). V kóde, testoch, poznámkach, správach commitov ani vydaniach nesmie byť nič o organizácii majiteľa: názov, oddelenia, tvar interných čísel, ľudia, servery, adresy. Iba vymyslené údaje (`firma.sk`, `example`, `192.0.2.x`).
 1. Prejdi zmenený postup ako človek, ktorý ho vidí prvýkrát, **aj s údajmi, ktoré už v NetBoxe má** (starý login, starý kľúč, účet s rovnakým menom).
 2. Pri každej obrazovke: vidí všetko, čo sa potom nedá zmeniť? Dá sa chyba vrátiť?
-3. Prejdi časť Bezpečnosť vyššie a **celý zmenený kód ako útočník**: čo pošlem bez prihlásenia, s cudzím kľúčom, s malým právom, z napadnutého servera, veľakrát naraz.
-4. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.
+3. **Dátum a čas** vždy cez `dt`, `dts`, `day` alebo `ago` (`unixtime` sám nestačí, vypíše americký tvar). Stráži to test `test_dates_as_chosen`.
+4. Prejdi časť Bezpečnosť vyššie a **celý zmenený kód ako útočník**: čo pošlem bez prihlásenia, s cudzím kľúčom, s malým právom, z napadnutého servera, veľakrát naraz.
+5. Testy pluginu a agenta, živá skúška v kontajneri, `docs/RELEASE.md`, zadanie, táto mapa.

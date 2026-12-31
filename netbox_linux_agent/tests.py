@@ -1211,6 +1211,18 @@ class Persons(Base):
     def pin(self):
         return re.search(r"^([A-Z2-9]{8})$", self.sent[-1][2], re.M)[1]
 
+    def test_dates_as_chosen(self):
+        """Every date looks like the settings say, never like Django wants (owner, 0.9.38)."""
+        for f in (Path(__file__).parent / "templates").rglob("*.html"):
+            for x in re.findall(r"{{[^}]*}}", f.read_text()):
+                if re.search(r"unixtime|\.(created|finished|changed|ended|since|last_seen|last_inventory|programs_at|pin_until|alarm_at)\b", x) and "form." not in x:
+                    self.assertRegex(x, r"\|(dts?|day|ago)\b", f.name)
+        self.srv.refresh_from_db()  # 31.12.2025 13:00 UTC
+        Server.objects.filter(pk=self.srv.pk).update(users=[{**u, "last_login": 1767186000} for u in self.srv.users])
+        for style, text in (("eu", "Last login to this server: 31.12.2025 13:00"), ("us", "Last login to this server: 12/31/2025 1:00 PM")):
+            Settings.objects.update_or_create(pk=Settings.load().pk, defaults={"time_format": style})
+            self.assertContains(self.client.get(self.url("access", self.srv.pk)), text)
+
     def test_add(self):
         p = self.person()
         self.assertEqual((p.name, p.email, p.phone, p.login), ("Jozko Novak", "jozko@firma.sk", "+421 900 111 222", "eva"))  # copied, the browser cannot change it
