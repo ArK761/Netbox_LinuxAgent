@@ -167,7 +167,7 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 
 - **ÚLOHA: bezpečnostné opravy 1–7** (z prechodu kódu po 0.9.36). Postup s majiteľom: najprv sa každý bod sám vysvetlí a dohodne, až potom sa všetky opravia naraz v jednom vydaní. Podrobnosti sú mimo repozitára, sem prídu až s opravou.
-  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 dohodnuté; opravovať sa začne, keď je dohodnutý aj vlastný PIN (nižšie)
+  - stav: 1 dohodnutý (správcov serverov určuje majiteľ, profil Administrator v UserPIN; ostatní Read, iba pozerajú), 2 dohodnutý, 3 až 7 dohodnuté; **dve vydania** (rozhodol majiteľ): 1. opravy 1–7, hláška, inštalačka, stráženie agenta; 2. vlastný PIN
 - **ÚLOHA: hláška „tu nemáš prístup“** (majiteľ, pri bode 2). Kto sa cez SSH prihlási menom, ktoré na serveri nie je, dostane rámček, že tam nemá prístup, a na heslo sa server nepýta. Pokus ide do auditu aj s menom osoby, ak taký login patrí osobe z NetBoxu.
   - rovnaký spôsob ako hláška pre root (vlastný súbor agenta, `sshd_config` sa nemení); overené v kontajneri, že sshd hlášku ukáže aj menu, ktoré neexistuje
   - text zdôrazní, že sa tu nemá prihlasovať; **nikdy nepíše, kde prístup má**, ani meno servera (dalo by sa zneužiť). Žiadna možnosť zadať heslo sa nesmie ukázať
@@ -192,6 +192,14 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
   - **keď NetBox nejde, PIN platí všade ďalej:** server vtedy zmenu nepýta, inak by mal každý server iný PIN. Zmena sa vypýta, keď NetBox zase ide
   - dlhá neprítomnosť, aj 30 dní: prihlási sa starým PIN-om a kódom a hneď si zvolí nový; správca v NetBoxe vidí, kto sa 30 dní neprihlásil
   - WinSCP a iný prenos súborov okno neukáže (server to pozná, spojenie nemá obrazovku). Keď treba zmenu PIN-u, človeku raz za deň príde z NetBoxu mail, že si ho má najprv zmeniť cez PuTTY alebo ssh
+- **KOLÍZIE pred vlastným PIN-om** (skontrolované pred prvým vydaním, vyriešiť pred druhým):
+  - *kód sa z toho istého miesta pamätá 12 hodín* × *PIN chráni pri ukradnutom kľúči*: v tých hodinách by sa nepýtal ani PIN, stačil by kľúč. **Musí rozhodnúť majiteľ**
+  - *PIN je na jedno použitie, potom stačí kľúč a kód* × *PIN každý deň*: nové platí, staré vety v tejto mape, v mailoch a v okne prepísať; prvý sa volá aktivačný kód
+  - *NetBox PIN nevidí* × *NetBox roznáša odtlačok*: 6 číslic sa z odtlačku dá uhádnuť, preto odtlačok iba šifrovane (`backups._secrets`), nikdy v `Job.params` ani v audite
+  - okno na serveri ukazuje naraz iba jednu vec, poradie: zablokovaný → zatvorený kalendár → zmena PIN-u
+  - človek s `-la` aj `-lu` má dva účty, teda dva PIN-y (jeden účet = jeden PIN)
+  - Reset 2FA nechá PIN a vypýta si ho; Reset konta zruší aj PIN; zmazanie účtu ho zmaže
+  - vyriešiť: či PIN pýta aj `sudo -i`
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
 - po novom kľúči ponúknuť pozastavenie starého
 - úroveň Iba určené veci pre dodávateľa, porovnanie práv so serverom
