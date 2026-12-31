@@ -275,7 +275,11 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
-- ponuka (0.9.57) je zatiaľ iba reštart a log služby; ďalšia akcia ako root sa pridá iba po dohode s majiteľom, vždy pevná v agentovi, nikdy text príkazu z NetBoxu a nikdy „všetko okrem“ (cez editor alebo parameter sa z toho dá dostať k plnému rootovi)
+- **ROZPRACOVANÉ, nie je hotové: niektoré práva roota cez sudo, bez vstupu do roota** (majiteľ, po 0.9.50 a znova po 0.9.59)
+  - majiteľ chce: iný účet než `-la` smie cez sudo robiť aj veci roota, ale **iba tie, čo sa mu nastavia v NetBoxe**; do roota ísť nesmie. Vie to agent aj plugin
+  - hotové v 0.9.57 je z toho iba reštart a log služby v ponuke; **príkazy `sudo …` a ďalšie práva chýbajú**
+  - otvorené: ktoré práva a či ich má človek (jeho PIN, jeho meno v audite) alebo účet programu (heslo ani PIN nemá, právo by mal aj sám program)
+  - iba zoznam povoleného, nikdy „všetko okrem“: cez editor, shell alebo parameter príkazu sa z toho vždy dá dostať k plnému rootovi. Akcie sú pevné v agentovi, nikdy text príkazu z NetBoxu. Najprv iba testovacie servery
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
