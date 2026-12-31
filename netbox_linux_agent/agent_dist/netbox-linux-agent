@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.50"
+VERSION = "0.9.51"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -693,6 +693,16 @@ def system_accounts():
     return names
 
 
+def base_accounts():
+    """{name: {uid, shell}} as the distribution itself makes them (Debian, Ubuntu; elsewhere there is no such list)."""
+    res = {}
+    for line in read("/usr/share/base-passwd/passwd.master").splitlines():
+        p = line.split(":")
+        if len(p) == 7 and p[2].isdigit() and p[2] != "0":
+            res[p[0]] = {"uid": int(p[2]), "shell": p[6].strip()}
+    return res
+
+
 def groups_of(u):
     names = set()
     try:
@@ -797,12 +807,13 @@ def ssh_keys(home):
 
 
 def users():
-    shadow, expired = {}, {}
+    shadow, expired, days, base = {}, {}, {}, base_accounts()
     local = {x.split(":")[0] for x in read("/etc/passwd", 1 << 20).splitlines()}
     for line in read("/etc/shadow", 1 << 20).splitlines():
         p = line.split(":")
         if len(p) > 1:  # only the state leaves this server, never the hash
             expired[p[0]] = len(p) > 7 and p[7].isdigit() and int(p[7]) <= time.time() // 86400
+            days[p[0]] = int(p[2]) if len(p) > 2 and p[2].isdigit() else 0  # the day of the last change of the password
             shadow[p[0]] = "none" if p[1] == "" else "locked" if p[1][0] in "!*" else "set"
     people, sudo, codes = accounts(), have("sudo"), login_states()
     logins, made_by_system = last_logins(people), system_accounts()
@@ -817,7 +828,10 @@ def users():
             "login": shell_ok, "human": u.pw_uid == 0 or shell_ok or 1000 <= u.pw_uid < 60000 or u.pw_name not in made_by_system, "password": shadow.get(u.pw_name, ""),
             "ssh_keys": [(k["type"] + " " + k["comment"]).strip() for k in keys if not k["paused"]], "keys": keys,
             "disabled": expired.get(u.pw_name, False), "local": u.pw_name in local, "last_login": logins.get(u.pw_uid, 0),
+            "system": u.pw_name in base or u.pw_name in made_by_system and not 1000 <= u.pw_uid < 60000, "pw_day": days.get(u.pw_name, 0),
         })
+        if u.pw_name in base:
+            rows[-1]["base"] = base[u.pw_name]
         if u.pw_name in codes:
             why = login_good(u.pw_name)
             rows[-1].update(shell=login_state()["users"][u.pw_name].get("shell") or u.pw_shell, code=dict(codes[u.pw_name], **({"state": "broken", "why": why} if why else {})))

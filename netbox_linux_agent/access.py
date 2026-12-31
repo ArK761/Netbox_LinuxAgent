@@ -14,17 +14,18 @@ ORDER = {"root": 0, "admin": 1, "root_group": 2, "limited": 3, "user": 4}
 
 
 def everybody(server):
-    """Every account of the server exactly once: root (more names with uid 0 are possible), people, others = services and accounts of nobody, system."""
+    """Every account of the server exactly once: root (more names with uid 0 are possible), people, others = services and accounts of nobody. Not here:
+    the frozen ones (they have the tab with the hammer, ops.py) and those of the system without a login, which are shown only there and only when something is wrong."""
     whose = {o.username: o for o in AccountOwner.objects.filter(server=server).select_related("person")}
     care, on = companies.caretakers(server=server), accounts.switched_on()
     users = {}
     for u in sorted(server.users, key=lambda u: (ORDER.get(u["level"], 5), u["uid"], u["name"])):
-        users[u["name"]] = {**u, "care": care.get((server.pk, u["name"])), "critical": u["name"] in server.critical, "owner": whose.get(u["name"]), "key_rows": u.get("keys", []), "can_delete": accounts.may_delete(server, u),
+        users[u["name"]] = {**u, "care": care.get((server.pk, u["name"])), "frozen": u["name"] in server.frozen, "owner": whose.get(u["name"]), "key_rows": u.get("keys", []), "can_delete": accounts.may_delete(server, u),
                             "change": on and server.accounts_on and server.allow_accounts and (u["human"] or u["level"] != "user"), "real": u["human"] or u["level"] != "user"}
     people = rows(server, users)
     names = {r["u"]["name"] for r in people}
     rest = [u for u in users.values() if u["uid"] and u["name"] not in names]
-    return {"roots": [u for u in users.values() if not u["uid"]], "people": people, "others": [u for u in rest if u["real"]], "system": [u for u in rest if not u["real"]], "root": root(server)}
+    return {"roots": [u for u in users.values() if not u["uid"]], "people": people, "others": [u for u in rest if u["real"] and not (on and u["frozen"])], "root": root(server)}
 
 
 def root(server):

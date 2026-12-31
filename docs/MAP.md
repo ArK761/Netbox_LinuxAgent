@@ -22,7 +22,8 @@
 | Pridať server, potvrdiť, zmazať | `servers/add/`, `servers/<pk>/approve/`, `…/delete/` | InstallView, ServerApproveView, ServerDeleteView | install | models, services |
 | Tlačidlá na stránke servera (iba POST) | `…/run/`, `…/restored/`, `…/alarm/`, `…/kernel/`, `…/still-no-update/` | RunView, RestoredView, AlarmView, KernelView, ServerNoUpdateView | server_overview, server_base | restored, guard |
 | Účty bez správy (iba na čítanie) | `servers/<pk>/users/`, zapnutie `…/accounts/` | ServerView, AccountsHereView | server_users, accounts_here | accounts |
-| Kto zodpovedá, Chrániť pred vypnutím | `servers/<pk>/caretakers/`, `…/critical/` | CaretakersView, CriticalView | form, critical | companies, accounts |
+| **Prevádzkové účty** (záložka s kladivkom, 0.9.51) | `servers/<pk>/ops/` | OpsView | server_ops → `_account_more` | ops |
+| Kto zodpovedá | `servers/<pk>/caretakers/` | CaretakersView | form | companies, accounts |
 | Kalendár účtu | `servers/<pk>/calendar/<id>/` | CalendarView | calendar | times |
 | **Správa účtov** (na ktorých serveroch) | `account-servers/` | AccountSwitchView | account_switch | accounts |
 | Hľadať balíčky | `packages/` | PackagesView | packages | |
@@ -66,7 +67,7 @@ Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` 
 
 ## Cesta úlohy
 
-stránka → `queue()` vo views.py (jediný strážca: test. server, kritický účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (Nastavenia, predvolene do 60 s) → výsledok → inventory → stránka sa prekreslí.
+stránka → `queue()` vo views.py (jediný strážca: test. server, zamrazený prevádzkový účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (Nastavenia, predvolene do 60 s) → výsledok → inventory → stránka sa prekreslí.
 
 Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT_ACTIONS`, prípadne `TEST_ACTIONS` a `STOP_ACTIONS`, text v `templatetags`, audit, test. Zmena agenta = nová `VERSION` a sha256 v `tests/test_agent.py`.
 
@@ -100,14 +101,19 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 
 ## Dohodnuté s majiteľom, nemeniť bez opýtania
 
-- **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka, systémové zbalené. Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a ochrana sa potvrdia v riadku, pri chránenom účte s PIN + 2FA (`data-ask-pin="2"`).
+- **Záložka Prístup** (0.9.30): riadok root, ľudia, služby a účty bez človeka. Prevádzkové a systémové tam od 0.9.51 nie sú (pozri nižšie). Každý účet je tam raz. V riadku iba to, čo treba teraz; zvyšok rozbalí šípka (`data-more`), ostane otvorený aj po obnove stránky. Zablokovať, kľúče a Prevádzkový sa potvrdia v riadku.
+- **Prevádzkové účty, záložka s kladivkom** (majiteľ, 0.9.51, `ops.py`; nahradilo „Chrániť pred vypnutím“). Účet programu, bez ktorého program nejde, označí správca v Prístupe tlačidlom **Prevádzkový**. Je zamrazený: `queue()` odmietne každú akciu s účtom (okrem práce so zálohou zmazaného, `ops.FREE`). Späť iba **Odomknúť** s PIN + 2FA. Na serveri sa nič nemení. Kto zodpovedá ostáva meniteľné.
+  - `Server.frozen` = účet → kto, kedy, ako vyzeral (`ops.state`). Pri každom inventári `ops.seen` porovná; keď ho niekto zmenil na serveri, je tam červené upozornenie, čo sa zmenilo, a zápis v audite. Nový stav sa berie za správny, až keď ho správca odomkne a znova označí
+  - nedá sa zamraziť root (má obálku) ani účet človeka; zamrazený účet sa dá prideliť osobe iba ako služba. Účty firiem sa zamrazia samy
+  - jediná výnimka: Ukončiť osobu pozastaví jej kľúč aj na zamrazenom účte (`ended=True`), za cudziu zmenu sa to neráta (`left`)
+- **Systémové účty** (majiteľ, 0.9.51) nevidno nikde. Agent pošle, čo o nich hovorí distribúcia (`base` z passwd.master, `system`, deň hesla `pw_day`), a záložka s kladivkom ukáže iba, čo nesedí (`ops.findings`): heslo alebo prázdne heslo, dá sa ním prihlásiť, SSH kľúč, práva správcu, iné číslo. Hash neopustí server. **Ignorovať** platí iba na to, čo bolo vidno (`Server.ignored`); nová vec, alebo tá istá po náprave, sa ukáže znova. Účet z balíka, ktorý má shell normálne (napríklad databáza), nález nie je a ostáva v Prístupe, aby sa dal zamraziť
 - **Root a obálka**: funkčná = zelený odkaz na záložku Obálka, inak výstraha (nemá obálku, alebo prečo nie je v poriadku). Záložka Obálka sa nemení. Ďalší účet s uid 0 má červenú výstrahu.
 - **Nového agenta NetBox sám nehľadá** (rozhodnuté po 0.9.31): iba tlačidlo Servery → Skontrolovať novú verziu agenta, potom pri serveri Aktualizovať agenta.
 - **Šípka Späť** (0.9.36): každá stránka otvorená z účtu ju má vľavo hore nad nadpisom (`base.html`, premenná `back`) a vráti sa na ten istý rozbalený účet (`at_account`). Nová podstránka vždy pošle `back`. Osoba vie, odkiaľ prišla, z `?at=číslo servera`; bez neho sa vráti do Prístupov.
 - **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
 - **Aktivačný kód** (do 0.9.38 sa volal PIN) je na jedno použitie (0.9.23), 16 znakov, polovica mailom a polovica telefonátom. Pýta ho iba okno prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový bez nového kľúča robí `persons.one_pin`. V kóde sa polia volajú ďalej `pin_*`.
 - **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prihlásenie = kľúč + kód z mobilu + PIN, `sudo -i` = iba PIN. Z toho istého miesta si to server pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy.
-- **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, **Poslať návod na PPK**, **Nový kľúč** (0.9.42), Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Ochrana a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; čo už bolo nastavené, ostáva a dá sa zrušiť. **Služby a root**: Pridať kľúč, **Chrániť pred vypnutím** (do 0.9.38 „Kritický“, v kóde `critical`) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
+- **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, **Poslať návod na PPK**, **Nový kľúč** (0.9.42), Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Prevádzkový a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; správcovia, ktorí tam už boli, ostávajú. **Služby**: Pridať kľúč, **Prevádzkový** (0.9.51) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
 - **Patrí pod** (0.9.39): pod menom človeka je Firma / Úsek / Oddelenie zo skupín kontaktov NetBoxu, všetky úrovne (`companies.under`). Nič sa neukladá: kto sa presunie v kontaktoch, presunie sa aj tu. Kto v kontaktoch nie je, má to napísané, nič sa neháda.
 - **Každý odoslaný mail je v audite** (majiteľ, 0.9.43): „Odišiel mail“, predmet, komu a kto to spustil. Text mailu, kód ani kľúč tam nikdy nie sú. Zapisuje to `mailer.send` samo, nový mail musí poslať `server=` alebo `person=`. Neodoslaný je „Mail neodišiel“ aj s dôvodom. Malý audit servera (`audit_of`) ukáže aj to, čo nepatrí jednému serveru, ale človeku, ktorý tam má účet: maily, nový kľúč, Reset PIN.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
@@ -255,20 +261,14 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
-- **ÚLOHA: záložka s kladivkom, prevádzkové účty** (majiteľ, po 0.9.50; dohodnuté, v kóde ešte nie je)
-  - nová záložka servera. Mení to pravidlo z 0.9.30, že všetky účty sú iba v Prístupe: tam ostanú ľudia, root a účty, ktoré ešte nikto nezaradil
-  - **prevádzkový**: účet programu, bez ktorého program nejde. Správca ho v Prístupe označí ako Prevádzkový, dostane kladivko, presunie sa sem a je zamrazený: nedá sa zablokovať, zmazať, pridať, pozastaviť ani odobrať kľúč. Späť ho vráti iba PIN a 2FA. Strážiť to musí `queue()`, nielen skryté tlačidlá. Na serveri sa nič nemení
-  - návrh, majiteľ ešte nepotvrdil: nahradí to „Chrániť pred vypnutím“, dnes chránené účty sa zmenia na prevádzkové samy; pri účte červené upozornenie, keď ho niekto zmení priamo na serveri; Kto zodpovedá ostane meniteľné
-- **ÚLOHA: kontrola systémových účtov** (majiteľ, po 0.9.50; dohodnuté, v kóde ešte nie je)
-  - systémové účty (`system` z `access.everybody`) v NetBoxe vôbec nevidno. Agent ich prezrie a vypíše iba to, čo nesedí: má heslo alebo prázdne heslo, dá sa ním prihlásiť, má SSH kľúč, má práva správcu, iné číslo účtu ako v distribúcii
-  - hash zo shadow server nikdy neopustí, posiela sa iba stav. Správca nález vyrieši alebo dá Ignorovať; ignorovaný sa už neukáže, kým sa na účte nezmení niečo ďalšie
+- **NÁVRH: Opraviť pri náleze na systémovom účte** (po 0.9.51, majiteľ ešte nerozhodol): agent by na jeden klik dal účet do stavu z distribúcie (heslo zamknuté, bez shellu, kľúč pozastavený). Dnes je tam iba Ignorovať
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
   - majiteľ chce: `-lu` nič nevie a nič nevidí; iný účet (meno je ľubovoľné, „administrator“ bol iba príklad) môže cez sudo robiť aj veci roota, ale iba tie, čo sa mu nastavia v NetBoxe; dá sa určiť, kto doň smie
   - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)
   - návrh: človek sa prihlási svojím účtom a namiesto shellu dostane ponuku: konzoly účtov, ktoré mu správca povolil, a povolené akcie (reštart služby, log). Koniec konzoly ho vráti do ponuky. Bez povolenej konzoly žiadny príkaz; WinSCP ani tunel. V audite meno človeka, účet, od kedy do kedy
   - konzola nikdy do roota, do účtu so sudo ani do účtu iného človeka. Zamrazený prevádzkový účet sa vstupom nemení. Pozor na skript, ktorý ten účet smie meniť a spúšťa ho root (cron, služba): to je cesta k rootovi, agent ju má nájsť a ukázať pred povolením
   - **účet programu sa dá vytvoriť z NetBoxu** (majiteľ): meno, práva, kto doň smie a **prihlásenie iba zvnútra** (cez ponuku, `ssh -l účet IP` zvonka nejde). Návrh: iba zvnútra je základ; účet nemá heslo ani kľúč a zákaz je aj v našom súbore pre sshd, takže nepomôže ani kľúč, ktorý tam niekto pridá ručne. Prepínač aj pre účet, ktorý už na serveri je; pred zapnutím ukázať jeho kľúče a posledné prihlásenie, môže sa ním hlásiť iný program
-  - poradie: 1. kladivko a kontrola systémových účtov, 2. vytvorenie účtu programu a iba zvnútra, 3. ponuka s konzolami a právami. Všetko najprv iba na testovacích serveroch
+  - poradie: 1. kladivko a kontrola systémových účtov (hotové v 0.9.51), 2. vytvorenie účtu programu a iba zvnútra, 3. ponuka s konzolami a právami. Všetko najprv iba na testovacích serveroch
   - iba zoznam povoleného, nikdy „všetko okrem“: cez editor, shell alebo parameter príkazu sa z toho vždy dá dostať k plnému rootovi. Akcie sú pevné v agentovi, z NetBoxu ide iba ktorá a pre ktorú službu (výber z toho, čo server nahlásil), nikdy text príkazu
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích

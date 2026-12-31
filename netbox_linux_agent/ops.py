@@ -1,0 +1,172 @@
+"""The tab with the hammer of one server (0.9.51): accounts that keep programs alive are frozen there, and what does not fit on the accounts of the system.
+A frozen account cannot be changed from NetBox at all, views.queue() refuses it; PIN and 2FA bring it back. On the server nothing changes, but NetBox
+remembers how the account looked and says when somebody changed it there. An account of the system is shown only when something is wrong with it."""
+import time
+
+from . import audit
+from .i18n import t
+from .models import AccountOwner, Job, Server, version_of
+
+AGENT = (0, 9, 51)  # sends "system", "base" and "pw_day"
+FREE = ("backup_list", "backup_open", "backup_delete")  # they touch only the backup of an account that is gone
+
+
+def state(u):
+    """What must stay as it is."""
+    return {"uid": u["uid"], "shell": u.get("shell", ""), "home": u.get("home", ""), "level": u["level"], "password": u.get("password", ""), "disabled": bool(u.get("disabled")),
+            "groups": sorted(u.get("groups", [])), "sudo": sorted(u.get("sudo", [])), "keys": {k["fp"]: bool(k.get("paused")) for k in u.get("keys", [])},
+            **({"pw_day": u["pw_day"]} if "pw_day" in u else {})}
+
+
+def changes(row, u):
+    """What is different on the server since the account was frozen (row = Server.frozen[name]), in words."""
+    was, res = row.get("state") or {}, []
+    if u is None:
+        return [t("účet na serveri už nie je", "the account is gone from the server")]
+    now = state(u)
+    words = {"uid": "uid", "shell": "shell", "home": t("domovský priečinok", "home directory"), "groups": t("skupiny", "groups"), "sudo": "sudo"}
+    for k, word in words.items():
+        if k in was and was[k] != now[k]:
+            a, b = ((", ".join(map(str, x)) if isinstance(x, list) else str(x)) or "—" for x in (was[k], now[k]))
+            res.append(f"{word}: {a} → {b}")
+    if "level" in was and was["level"] != now["level"]:
+        res.append(t("zmenili sa práva", "the rights changed"))
+    if "disabled" in was and was["disabled"] != now["disabled"]:
+        res.append(t("účet je zablokovaný", "the account is locked") if now["disabled"] else t("účet je odblokovaný", "the account is unlocked"))
+    if was.get("password", now["password"]) != now["password"] or was.get("pw_day", now.get("pw_day")) != now.get("pw_day", was.get("pw_day")):
+        res.append(t("zmenilo sa heslo", "the password changed"))
+    if "keys" in was:
+        names = {k["fp"]: k.get("comment") or k["fp"] for k in u.get("keys", [])}
+        res += [t("pribudol kľúč", "a new key") + ": " + names[fp] for fp in now["keys"] if fp not in was["keys"]]
+        res += [t("zmizol kľúč", "a key is gone") + ": " + fp for fp in was["keys"] if fp not in now["keys"]]
+        for fp, paused in now["keys"].items():
+            if fp in was["keys"] and was["keys"][fp] != paused and not (paused and fp in row.get("left", [])):  # left = the person of the key was ended in NetBox
+                res.append((t("pozastavený kľúč", "a paused key") if paused else t("obnovený kľúč", "a resumed key")) + ": " + names[fp])
+    return res
+
+
+def is_system(u):
+    """Made by the system or by a package. An agent older than 0.9.51 does not say it, there only accounts without a login count."""
+    return bool(u["uid"] and (u.get("system") or not u["human"]))
+
+
+def findings(server, users=None):
+    """[{user, codes, texts}] of the accounts of the system where something does not fit, also the ignored ones."""
+    users, rows = server.users if users is None else users, []
+    root_homes = {u.get("home") for u in users if not u["uid"]}
+    for u in users:
+        if not is_system(u) or u["name"] in server.frozen:
+            continue
+        found, base = {}, u.get("base") or {}
+        if u.get("password") == "none":
+            found["password:none"] = t("má prázdne heslo", "has an empty password")
+        elif u.get("password") == "set":
+            found["password:set"] = t("má heslo, nemá ho mať", "has a password, it should not")
+        if base and u["login"] and base["shell"].endswith(("nologin", "false")):
+            found["shell:" + u["shell"]] = t("dá sa ním prihlásiť", "can log in") + f" ({u['shell']})"
+        if u.get("home") not in root_homes:  # operator of Red Hat has the home of root
+            for k in u.get("keys", []):
+                if not k.get("paused"):
+                    found["key:" + k["fp"]] = t("má SSH kľúč", "has an SSH key") + ": " + (k.get("comment") or k["fp"])
+        if u["level"] in ("admin", "root_group"):
+            found["level:" + u["level"]] = t("má práva správcu", "has the rights of an administrator")
+        if base and base["uid"] != u["uid"] and not (u["name"] == "_apt" and 100 <= u["uid"] < 1000):  # _apt got a fixed number only in newer systems
+            found[f"uid:{u['uid']}"] = t(f"iné číslo účtu: {u['uid']}, v distribúcii je {base['uid']}", f"another number of the account: {u['uid']}, the distribution has {base['uid']}")
+        if found:
+            rows.append({"user": u, "codes": sorted(found), "texts": [found[x] for x in sorted(found)]})
+    return rows
+
+
+def open_findings(server):
+    """Ignored is only what was seen when it was ignored; anything new on the account shows the whole account again."""
+    return [r for r in findings(server) if set(r["codes"]) - set(server.ignored.get(r["user"]["name"], []))]
+
+
+def rows(server):
+    """The frozen accounts of the tab."""
+    users = {u["name"]: u for u in server.users}
+    return [{"name": name, **row, "u": users.get(name), "changes": changes(row, users.get(name))} for name, row in sorted(server.frozen.items())]
+
+
+def bad(server):
+    """The red number at the tab."""
+    return sum(1 for r in rows(server) if r["changes"]) + len(open_findings(server))
+
+
+def why_not(server, name):
+    """"" or why this account cannot be frozen."""
+    u = next((x for x in server.users if x["name"] == name), None)
+    if u is None:
+        return t("Taký účet na serveri nie je.", "There is no such account on the server.")
+    if not u["uid"]:
+        return t("Root nemôže byť prevádzkový účet, má obálku.", "Root cannot be an operational account, it has the envelope.")
+    if u.get("code") or AccountOwner.objects.filter(server=server, username=name, service=False).exists():
+        return t("Toto je účet človeka, nie programu.", "This is an account of a person, not of a program.")
+    if Job.objects.filter(server=server, status__in=Job.ACTIVE, action__in=Job.ACCOUNT_ACTIONS, params__user=name).exists():
+        return t("S účtom sa práve niečo robí, skús to o minútu.", "Something is being done with the account, try it in a minute.")
+    return ""
+
+
+def freeze(server, name, request):
+    """"" or why not. The caller holds a transaction."""
+    now = Server.objects.select_for_update().get(pk=server.pk)
+    if name in now.frozen:
+        return ""
+    if why := why_not(now, name):
+        return why
+    u = next(x for x in now.users if x["name"] == name)
+    Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {"by": request.user.username, "at": int(time.time()), "state": state(u)}})
+    audit.log("ops_on", server, request, name)
+    return ""
+
+
+def thaw(server, name, request):
+    """The caller has checked PIN and 2FA."""
+    now = Server.objects.select_for_update().get(pk=server.pk)
+    if name in now.frozen:
+        Server.objects.filter(pk=now.pk).update(frozen={k: v for k, v in now.frozen.items() if k != name})
+        audit.log("ops_off", server, request, name)
+
+
+def left(server, name, fp):
+    """The person of this key was ended in NetBox and the key is being paused: that is no foreign change."""
+    now = Server.objects.select_for_update().get(pk=server.pk)
+    if name in now.frozen:
+        row = now.frozen[name]
+        Server.objects.filter(pk=now.pk).update(frozen={**now.frozen, name: {**row, "left": sorted({*row.get("left", []), fp})}})
+
+
+def ignore(server, name, request):
+    now = Server.objects.select_for_update().get(pk=server.pk)
+    row = next((r for r in findings(now) if r["user"]["name"] == name), None)
+    # only what the administrator saw on the page, not what came meanwhile
+    seen = [x for x in row["codes"] if x in request.POST.getlist("code")] if row else []
+    if seen:
+        Server.objects.filter(pk=now.pk).update(ignored={**now.ignored, name: seen})
+        audit.log("sys_ignored", server, request, f"{name}: {', '.join(seen)}")
+
+
+def seen(before, users):
+    """New data from the agent (before = the server with the old ones, locked). Returns the fields to save."""
+    new = {u["name"]: u for u in users}
+    old = {u["name"]: u for u in before.users}
+    frozen = {}
+    for name, row in before.frozen.items():
+        u = new.get(name)
+        if u is not None:  # what the agent did not send before (or the account was frozen by the update of the plugin) starts to count now
+            row = {**row, "state": {**state(u), **(row.get("state") or {})}}
+            if (now := changes(row, u)) and now != (changes(row, old[name]) if name in old else None):
+                audit.log("seen_ops_changed", before, detail=f"{name}: {'; '.join(now)}")
+        frozen[name] = row
+    was, ignored = {r["user"]["name"]: r["codes"] for r in findings(before)} if before.users else None, {}
+    for r in findings(before, users):
+        name = r["user"]["name"]
+        if keep := [x for x in before.ignored.get(name, []) if x in r["codes"]]:  # what ended and comes back is new again
+            ignored[name] = keep
+        if was is not None and set(r["codes"]) - set(was.get(name, [])):
+            audit.log("seen_system", before, detail=f"{name}: {'; '.join(r['texts'])}")
+    return {"frozen": frozen, "ignored": ignored}
+
+
+def old_agent(server):
+    return version_of(server.agent_version) < AGENT

@@ -22,7 +22,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ownpin, persons, restored, rootpw, times
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ops, ownpin, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
@@ -119,9 +119,9 @@ class ServersView(PluginView):
         return redirect(f"plugins:netbox_linux_agent:{self.page}")
 
 
-def queue(server, action, packages, request, params=None, line=False, confirmed=False):
+def queue(server, action, packages, request, params=None, line=False, confirmed=False, ended=False):
     """(job or None, why not). One active job per server; line = wait behind it (keys of an ended person, more users of one server at once);
-    confirmed = PIN + 2FA were entered for this action (critical accounts)."""
+    confirmed = PIN + 2FA were entered for this action; ended = the key of an ended person, the only thing that may happen to a frozen account."""
     whole = request is None or accounts.can_manage(request.user)
     if not whole and not accounts.servers_of(request.user).filter(pk=server.pk).exists():
         return None, t("Na tento server nemáš právo.", "You have no right to this server.")
@@ -141,13 +141,8 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Server má zapnuté NEAKTUALIZOVAŤ: ", "DO NOT UPDATE is on: ") + now.no_update_reason
         if action in Job.TEST_ACTIONS and not now.testing:
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
-        if (params or {}).get("user") in now.critical:
-            if action == "key_remove":
-                return None, t("Účet je chránený, kľúč sa dá iba pozastaviť.", "The account is protected, the key can only be paused.")
-            if action == "user_delete":
-                return None, t("Účet je chránený, zmazať sa nedá.", "The account is protected, it cannot be deleted.")
-            if action in Job.STOP_ACTIONS and not confirmed:
-                return None, t("Účet je chránený, treba PIN a 2FA.", "The account is protected, PIN and 2FA are needed.")
+        if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause"):
+            return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
         if action in ("user_delete", "backup_open", "backup_restore", "backup_delete") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
@@ -494,7 +489,7 @@ class KeysView(PluginView):
         keys = accounts.all_keys() if on else []
         able = {(s.pk, u["name"]) for s, u in accounts.targets("key_add")} if on else set()
         for k in keys:
-            k["rows"] = [{"server": s, "user": u, "paused": paused, "critical": u in s.critical, "value": f"{s.pk}:{u}", "able": (s.pk, u) in able,
+            k["rows"] = [{"server": s, "user": u, "paused": paused, "frozen": u in s.frozen, "value": f"{s.pk}:{u}", "able": (s.pk, u) in able,
                           "can": "resume" if paused else "pause" if paused is False else ""} for s, u, paused in k["places"]]
             k["n_servers"], k["n_paused"] = len({s.pk for s, u, p in k["places"]}), sum(1 for x in k["places"] if x[2])
         return render(request, TPL + "keys.html", {"on": on, "keys": keys})
@@ -560,13 +555,13 @@ class AccountView(AccountBase):
 
     def get(self, request, action, key="", chosen=None, person="", service=False, known=""):
         user, fp = request.GET.get("user", ""), request.GET.get("fp", "")
-        rows = [{"server": s, "user": u, "value": f"{s.pk}:{u['name']}", "critical": u["name"] in s.critical} for s, u in self.targets(request, action, user, fp)]
+        rows = [{"server": s, "user": u, "value": f"{s.pk}:{u['name']}"} for s, u in self.targets(request, action, user, fp)]
         server = request.GET.get("server", "")
         for r in rows:
             r["ticked"] = r["value"] in chosen if chosen is not None else str(r["server"].pk) == server
         back = at_account(server, user) if user and any(str(r["server"].pk) == server for r in rows) else reverse("plugins:netbox_linux_agent:keys")
         return render(request, TPL + "account.html", {"back": back,
-            "action": action, "rows": rows, "confirm": action in Job.STOP_ACTIONS and any(r["critical"] for r in rows), "user": user, "fp": fp, "key": key, "service": service, "person": str(person or request.GET.get("person", "")),
+            "action": action, "rows": rows, "user": user, "fp": fp, "key": key, "service": service, "person": str(person or request.GET.get("person", "")),
             "known": known or fp, "offer": keylines.offer() if action == "key_add" else [], "nobody": action == "key_add" and fp and not KeyOwner.objects.filter(fp=fp).exists(), "persons": Person.objects.filter(ended=None) if action == "key_add" else []})
 
     def post(self, request, action):
@@ -574,7 +569,6 @@ class AccountView(AccountBase):
         chosen, params = request.POST.getlist("target"), {}
         person, service, known = request.POST.get("person", ""), "service" in request.POST, request.POST.get("known", "")
         rows = [(s, u) for s, u in self.targets(request, action, user, fp) if f"{s.pk}:{u['name']}" in chosen]
-        critical = action in Job.STOP_ACTIONS and any(u["name"] in s.critical for s, u in rows)
         try:
             if not rows:
                 raise ValueError(t("Nie je vybraný žiadny server.", "No server is selected."))
@@ -596,10 +590,6 @@ class AccountView(AccountBase):
                 if now and now.mailed:
                     raise ValueError(t("Kľúč poslaný osobe mailom sa na server pridá až spolu s kódom z mobilu (verzia 0.9.0).",
                                        "A key mailed to a person goes to a server only together with the code from the phone (version 0.9.0)."))
-            if critical and (why := accounts.confirm(request)):
-                if "pin" in request.POST:
-                    audit.log("critical_refused", None, request, ", ".join(f"{s.name}/{u['name']}" for s, u in rows if u["name"] in s.critical), ok=False)
-                raise ValueError(why)
         except ValueError as e:
             messages.error(request, str(e))
             return self.get(request, action, key=key if "PRIVATE" not in key else "", chosen=chosen, person=person, service=service, known=known)
@@ -608,7 +598,7 @@ class AccountView(AccountBase):
         jobs, queued = [], set()
         for srv, u in rows:
             # more users of one server ticked: the next ones wait behind the first
-            job, why = queue(srv, action, [], request, {"user": u["name"], **params}, line=srv.pk in queued, confirmed=critical)
+            job, why = queue(srv, action, [], request, {"user": u["name"], **params}, line=srv.pk in queued)
             if job:
                 jobs.append(job)
                 queued.add(srv.pk)
@@ -625,8 +615,9 @@ class AccountView(AccountBase):
 
 
 def at_account(pk, name):
-    """The tab Access with this account unfolded."""
-    return f"{reverse('plugins:netbox_linux_agent:access', args=[pk])}#acc-{quote(name, safe='')}"
+    """The tab Access with this account unfolded; a frozen account is in the tab with the hammer."""
+    tab = "ops" if Server.objects.filter(pk=pk, frozen__has_key=name).exists() else "access"
+    return f"{reverse(f'plugins:netbox_linux_agent:{tab}', args=[pk])}#acc-{quote(name, safe='')}"
 
 
 class AccountOnServer(AccountBase):
@@ -635,7 +626,7 @@ class AccountOnServer(AccountBase):
     def dispatch(self, request, *args, **kwargs):
         self.srv = get_object_or_404(Server, pk=kwargs["pk"], status="approved") if self.has_permission() else None
         self.user = request.GET.get("user", "")
-        if self.srv and self.user not in {u["name"] for u in self.srv.users} | set(self.srv.critical) | set(self.srv.caretakers.values_list("username", flat=True)):
+        if self.srv and self.user not in {u["name"] for u in self.srv.users} | set(self.srv.frozen) | set(self.srv.caretakers.values_list("username", flat=True)):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 
@@ -757,7 +748,7 @@ class BackupView(AccountBase):
 
 
 class ImportantView(AccountBase):
-    """All important accounts: critical ones and those somebody looks after."""
+    """All important accounts: the operational ones and those somebody looks after."""
 
     def get(self, request):
         q, group = request.GET.get("q", "").strip().lower(), request.GET.get("group", "")
@@ -768,8 +759,8 @@ class ImportantView(AccountBase):
         rows = []
         for srv in Server.objects.filter(status="approved").order_by("name"):
             there = {u["name"] for u in srv.users}
-            for name in sorted(set(srv.critical) | {u for s, u in who if s == srv.pk} | {u for s, u in company if s == srv.pk}):
-                row = {"server": srv, "user": name, "critical": name in srv.critical, "who": who.get((srv.pk, name), []), "company": company.get((srv.pk, name)), "gone": name not in there}
+            for name in sorted(set(srv.frozen) | {u for s, u in who if s == srv.pk} | {u for s, u in company if s == srv.pk}):
+                row = {"server": srv, "user": name, "frozen": name in srv.frozen, "who": who.get((srv.pk, name), []), "company": company.get((srv.pk, name)), "gone": name not in there}
                 if inside is not None and not inside & {x.get("group") for x in row["who"]}:
                     continue
                 if q and q not in " ".join([srv.name, name, str(row["company"] or ""), *(x["name"] for x in row["who"])]).lower():
@@ -778,29 +769,38 @@ class ImportantView(AccountBase):
         return render(request, TPL + "important.html", {"rows": rows, "q": request.GET.get("q", ""), "group": group, "groups": sorted(paths.items(), key=lambda x: x[1].lower())})
 
 
-class CriticalView(AccountOnServer):
-    """Mark an account as critical; to unmark it PIN + 2FA are needed, otherwise the protection could be walked around."""
+@method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
+class OpsView(AccountBase):
+    """The tab with the hammer (ops.py): frozen accounts of programs, and what does not fit on the accounts of the system."""
 
     def get(self, request, pk):
-        return render(request, TPL + "critical.html", {"server": self.srv, "user": self.user, "on": self.user in self.srv.critical, "back": self.back()})
+        srv = get_object_or_404(Server, pk=pk, status="approved")
+        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.open_findings(srv), "old": ops.old_agent(srv)})
+
+    @staticmethod
+    def rows(srv):
+        care, whose = companies.caretakers(server=srv), {o.username: o for o in srv.account_owners.select_related("person")}
+        for r in (rows := ops.rows(srv)):
+            u = r["u"] or {}
+            r["u"] = {**u, "name": r["name"], "care": care.get((srv.pk, r["name"])), "owner": whose.get(r["name"]), "key_rows": u.get("keys", []), "gone": not u}
+        return rows
 
     def post(self, request, pk):
-        on = "on" in request.POST
-        if not on and self.user in self.srv.critical and (why := accounts.confirm(request)):
-            audit.log("critical_refused", self.srv, request, self.user, ok=False)
+        srv, name, do = get_object_or_404(Server, pk=pk, status="approved"), request.GET.get("user", ""), request.POST.get("do")
+        why = ""
+        if do == "thaw" and (why := accounts.confirm(request)):
+            audit.log("critical_refused", srv, request, name, ok=False)
+        elif do in ("freeze", "thaw", "ignore"):
+            with transaction.atomic():
+                why = getattr(ops, do)(srv, name, request) or ""
+        else:
+            raise Http404
+        if why:
             messages.error(request, why)
-            return self.get(request, pk)
-        set_critical(self.srv, self.user, on, request)
-        messages.success(request, t("Uložené.", "Saved."))
-        return redirect(self.back())
-
-
-def set_critical(server, name, on, request):
-    with transaction.atomic():
-        now = Server.objects.select_for_update().get(pk=server.pk)
-        if (name in now.critical) != on:
-            Server.objects.filter(pk=server.pk).update(critical=sorted({*now.critical, name} if on else {*now.critical} - {name}))
-            audit.log("critical_on" if on else "critical_off", server, request, name)
+        elif do == "freeze":
+            messages.success(request, t(f"Účet {name} je zamrazený, nájdeš ho na záložke s kladivkom.", f"The account {name} is frozen, it is in the tab with the hammer now."))
+            return redirect("plugins:netbox_linux_agent:access", pk=pk)
+        return redirect("plugins:netbox_linux_agent:ops", pk=pk) if do == "ignore" else redirect(at_account(pk, name))
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")
@@ -1608,13 +1608,15 @@ class PersonView(AccountBase):
         with transaction.atomic():
             persons.end(Person.objects.select_for_update().get(pk=p.pk))
         audit.log("person_end", None, request, p.login, person=p)
-        done, able = 0, {(s.pk, u["name"], fp) for fp in {x[2] for x in places} for s, u in accounts.targets("key_pause", fp=fp)}
+        done, able = 0, {(s.pk, u["name"], fp) for fp in {x[2] for x in places} for s, u in accounts.targets("key_pause", fp=fp, frozen=True)}
         left = []
         for srv, name, fp in places:
-            job, why = queue(srv, "key_pause", [], request, {"user": name, "fp": fp}, line=True, confirmed=True) if (srv.pk, name, fp) in able else \
+            job, why = queue(srv, "key_pause", [], request, {"user": name, "fp": fp}, line=True, ended=True) if (srv.pk, name, fp) in able else \
                 (None, t("na serveri nie je zapnutá správa účtov alebo má starého agenta", "managing of accounts is off there or its agent is old"))
             if job:
                 done += 1
+                with transaction.atomic():
+                    ops.left(srv, name, fp)
             else:
                 left.append(f"{srv.name}/{name} ({why})")
         messages.success(request, t(f"Osoba je ukončená. Pozastavuje sa kľúčov: {done}.", f"The person is ended. Keys being paused: {done}."))
@@ -1742,6 +1744,9 @@ class OwnerView(AccountBase):
         if not form.is_valid():
             return self.page(request, form, title, back)
         person, service = form.cleaned_data["person"], form.cleaned_data["service"]
+        if person and not service and key["username"] in srv.frozen:  # a frozen account of a person would be a way around
+            form.add_error("service", t("Toto je prevádzkový účet programu. Zaškrtni, že je to služba.", "This is an operational account of a program. Tick that it is a service."))
+            return self.page(request, form, title, back)
         if person:
             model.objects.update_or_create(**key, defaults={"person": person, "service": service})
         else:
@@ -1824,7 +1829,7 @@ class CompanyView(AccountBase):
         accounts_, care = list(c.accounts.select_related("server")), companies.caretakers(server__company_accounts__company=c)
         for a in accounts_:
             a.care = care.get((a.server_id, a.username))
-            a.dirs_text, a.critical = "\n".join(a.dirs), a.username in a.server.critical
+            a.dirs_text, a.frozen = "\n".join(a.dirs), a.username in a.server.frozen
             a.old_agent = a.server.agent_version and version_of(a.server.agent_version) < (0, 8, 3)
         return render(request, TPL + "company.html", {"c": c, "rows": rows, "choices": choices, "accounts": accounts_,
                                                       "history": companies.history(c).select_related("server", "person")[:30]})
@@ -1845,7 +1850,8 @@ class CompanyView(AccountBase):
                 if not CompanyAccount.objects.get_or_create(server=srv, username=name, defaults={"company": c, "dirs": dirs})[1]:
                     raise ValueError(t("Tento účet už patrí firme.", "This account already belongs to a company."))
                 audit.log("company_account", srv, request, f"{name} -> {c.name}")
-                set_critical(srv, name, True, request)  # it runs programs
+                with transaction.atomic():
+                    ops.freeze(srv, name, request)  # it runs programs; an account of a person stays as it is
             else:
                 pk_ = request.POST.get("pk", "")
                 a = get_object_or_404(c.accounts.select_related("server"), pk=pk_ if pk_.isdecimal() else 0)

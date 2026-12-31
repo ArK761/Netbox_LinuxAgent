@@ -178,8 +178,23 @@ class Users(unittest.TestCase):
                 mock.patch.object(nla.os, "stat", return_value=mock.Mock(st_uid=70001)), mock.patch.object(nla, "have", return_value=False), \
                 mock.patch.object(nla, "ssh_keys", return_value=[]), mock.patch.object(nla, "read", return_value=""), \
                 mock.patch.object(nla, "groups_of", return_value=[]), mock.patch.object(nla, "system_accounts", return_value={"www-data", "nobody"}), mock.patch.object(nla, "last_logins", return_value={}):
-            rows = {u["name"]: u["human"] for u in nla.users()}
+            found = nla.users()
+        rows, made = {u["name"]: u["human"] for u in found}, {u["name"] for u in found if u["system"]}
         self.assertEqual(rows, {"root": True, "monitor": True, "www-data": False, "app": True, "poller": True, "nobody": False, "eva@corp": True, "adam@corp": True})
+        self.assertEqual(made, {"www-data", "nobody"})
+
+    def test_what_the_distribution_says(self):
+        """The accounts of the distribution with their right number and shell; from shadow only the state and the day, never the hash."""
+        P = nla.pwd.struct_passwd
+        files = {"/usr/share/base-passwd/passwd.master": "root:*:0:0:root:/root:/bin/bash\nwww-data:*:33:33:www-data:/var/www:/usr/sbin/nologin\nbad\n",
+                 "/etc/passwd": "root:x:\nwww-data:x:\n", "/etc/shadow": "root:*:1:0:::::\nwww-data:$6$secret:20000:0:99999:7:::\n"}
+        with mock.patch.object(nla, "accounts", return_value=[P(("root", "x", 0, 0, "", "/root", "/bin/bash")), P(("www-data", "x", 1500, 33, "", "/var/www", "/bin/bash"))]), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: files.get(p, "")), mock.patch.object(nla, "have", return_value=False), mock.patch.object(nla, "login_states", return_value={}), \
+                mock.patch.object(nla, "ssh_keys", return_value=[]), mock.patch.object(nla, "groups_of", return_value=[]), mock.patch.object(nla, "last_logins", return_value={}), mock.patch.object(nla.glob, "glob", return_value=[]):
+            root, www = nla.users()
+        self.assertNotIn("base", root)
+        self.assertEqual((www["base"], www["system"], www["uid"], www["password"], www["pw_day"]), ({"uid": 33, "shell": "/usr/sbin/nologin"}, True, 1500, "set", 20000))
+        self.assertNotIn("secret", json.dumps([root, www]))
 
     def test_system_accounts(self):
         files = {"/s.conf": 'u systemd-network - "x"\ng render -\nu! new-one 5\n', "/a.postinst": "adduser --system \\\n  --home /var/lib/snmp Debian-snmp\n",
@@ -1520,7 +1535,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.50", "f93f38450dbb398d481ef66567e5deef61fabff42025d683b6a54864db7f26cb"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.51", "ad472b4c9ecadc1503227b34c8801ecec1414455ba85b9d19cb5b255f421cc8c"))
 
 
 class RequirementsFile(unittest.TestCase):

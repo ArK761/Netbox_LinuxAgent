@@ -12,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, guard, keylines, logins, ownpin, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, ops, ownpin, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -210,6 +210,7 @@ class InventoryView(AgentView):
         fields, packages = clean_inventory(raw)
         with transaction.atomic():
             before = Server.objects.select_for_update().get(pk=self.server.pk)
+            fields.update(ops.seen(before, fields["users"]))
             self.server.packages.all().delete()
             Package.objects.bulk_create([Package(server=self.server, **p) for p in packages], batch_size=1000)
             self.seen(last_inventory=timezone.now(), n_packages=sum(1 for p in packages if p["version"]), n_updates=sum(1 for p in packages if p["new_version"]),

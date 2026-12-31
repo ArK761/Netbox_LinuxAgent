@@ -126,7 +126,8 @@ class Server(models.Model):
     no_update_since = models.DateTimeField(null=True, blank=True, editable=False)  # switched on or last confirmed
     mirror = models.CharField(max_length=200, blank=True, default="", editable=False)  # own mirror of this server instead of the common one
     base = models.JSONField(default=dict, blank=True, editable=False)  # what base_check found: plan + params
-    critical = models.JSONField(default=list, blank=True)  # names of the accounts that nobody may stop just like that
+    frozen = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account: {by, at, state, left}}, NetBox does not change them at all
+    ignored = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account of the system: what the administrator does not want to see}
     # reported by the agent
     agent_version = models.CharField(max_length=20, blank=True, editable=False)
     accounts_on = models.BooleanField(default=False, editable=False)  # the switch in NetBox (AccountSwitchView)
@@ -248,7 +249,7 @@ class Server(models.Model):
 
     @property
     def people(self):
-        return [u for u in self.users if u["human"]]
+        return [u for u in self.users if u["human"] and u["name"] not in self.frozen]
 
     @property
     def active_job(self):
@@ -283,7 +284,6 @@ class Job(models.Model):
     BASE_ACTIONS = ("base_check", "base_apply")  # only from the page of the basic equipment
     SOURCE_ACTIONS = ("source_set", "source_off")  # only from the page of the source; source_set only with PIN + 2FA
     TEST_ACTIONS = ("user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")  # only on test servers (Server.testing) until the owner releases them for all
-    STOP_ACTIONS = ("user_lock", "key_pause", "login_on", "login_reset", "login_time")  # with a critical account only with PIN + 2FA; key_remove never
     UPDATE_ACTIONS = ("update_all", "update_security", "update_packages", "dist_check", "dist_upgrade", "base_check", "base_apply", "source_set", "source_off")  # refused with Server.no_update
     ACTIVE = ("queued", "sent", "running")
 

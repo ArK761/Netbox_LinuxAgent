@@ -131,6 +131,14 @@ def envelope_bad(server):
 
 
 @register.filter
+def ops_tab(server):
+    """The tab with the hammer: None = not shown, otherwise how many red things are there."""
+    from .. import accounts, ops
+
+    return ops.bad(server) if server.status == "approved" and accounts.switched_on() else None
+
+
+@register.filter
 def dt(x):
     """Date and time as the plugin settings say (EU / USA)."""
     return stamp(x) if x else ""
@@ -232,7 +240,10 @@ def event(e):
         "root_viewers": _t("Určené, kto vidí heslo roota", "Who sees the password of root set"), "root_shown": _t("Heslo roota zobrazené", "Password of root shown"),
         "caretakers": _t("Určené, kto sa stará", "Who looks after it set"),
         "critical_on": _t("Účet chránený pred vypnutím", "Account protected from switching off"), "critical_off": _t("Účet už nie je chránený", "Account is not protected any more"),
-        "critical_refused": _t("Chránený účet: PIN alebo 2FA nesedí", "Protected account: wrong PIN or 2FA"),
+        "critical_refused": _t("PIN alebo 2FA nesedí, nič sa nestalo", "Wrong PIN or 2FA, nothing happened"),
+        "ops_on": _t("Účet zamrazený ako prevádzkový", "Account frozen as operational"), "ops_off": _t("Prevádzkový účet odomknutý", "Operational account unlocked"),
+        "seen_ops_changed": _t("Niekto na serveri zmenil prevádzkový účet", "Somebody changed an operational account on the server"),
+        "seen_system": _t("Na systémovom účte niečo nesedí", "Something does not fit on an account of the system"), "sys_ignored": _t("Nález na systémovom účte ignorovaný", "Finding on an account of the system ignored"),
         "company_add": _t("Pridaná firma", "Company added"), "company_delete": _t("Firma odobratá", "Company removed"),
         "company_account": _t("Účet firmy", "Account of a company"), "company_dirs": _t("Strážené priečinky", "Watched directories"),
         "ev_login": _t("Prihlásenie", "Login"), "ev_logout": _t("Odhlásenie", "Logout"), "ev_login_failed": _t("Odmietnuté prihlásenie", "Login refused"),

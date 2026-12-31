@@ -209,7 +209,7 @@ def renew():
         server = row.account.server
         code = next((u.get("code") or {} for u in server.users if u["name"] == row.account.username), {})
         old = row.on and (row.sent_at is None or now - row.sent_at > datetime.timedelta(days=AGAIN))
-        if not code or why_not(server) or not server.online or not old and code.get("cal", "") == row.sent:
+        if not code or row.account.username in server.frozen or why_not(server) or not server.online or not old and code.get("cal", "") == row.sent:
             continue
         mine = server.jobs.filter(action="login_time", params__user=row.account.username)
         if mine.filter(status__in=Job.ACTIVE).exists() or mine.filter(created__gt=now - datetime.timedelta(days=1), status="failed").exists():

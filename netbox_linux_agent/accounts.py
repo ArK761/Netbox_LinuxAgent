@@ -110,7 +110,7 @@ def gate(request):
 
 
 def confirm(request, second=True):
-    """PIN and 2FA together (second=False: only the PIN, for what was already confirmed with both), new ones for this very action (critical accounts). "" = right, otherwise why not. Never only one of them,
+    """PIN and 2FA together (second=False: only the PIN, for what was already confirmed with both), new ones for this very action. "" = right, otherwise why not. Never only one of them,
     whatever is set in NetBox_UserPIN, and nothing stays open after it."""
     from netbox_user_pin import service
 
@@ -170,12 +170,12 @@ def key_strength(key):
 
 def may_delete(server, u):
     """An account of a human that may be deleted for ever. The agent checks much more (what runs under it, its home, the last administrator)."""
-    return bool(server.testing and u["human"] and 1000 <= u["uid"] < 60000 and u.get("local") and u["name"] not in server.critical
+    return bool(server.testing and u["human"] and 1000 <= u["uid"] < 60000 and u.get("local") and u["name"] not in server.frozen
                 and version_of(server.agent_version) >= (0, 9, 7) and not server.company_accounts.filter(username=u["name"]).exists())
 
 
-def targets(action, user="", fp=""):
-    """[(server, user)] where the action makes sense."""
+def targets(action, user="", fp="", frozen=False):
+    """[(server, user)] where the action makes sense; frozen = also the operational accounts, only for the key of an ended person."""
     rows = []
     for srv in Server.objects.filter(status="approved", enabled=True, accounts_on=True, allow_accounts=True).order_by("name"):
         for u in srv.users:
@@ -185,7 +185,7 @@ def targets(action, user="", fp=""):
                 continue
             if action == "key_add" and srv.testing and not u["uid"]:  # root has only the envelope
                 continue
-            if action == "key_remove" and u["name"] in srv.critical:
+            if u["name"] in srv.frozen and not frozen:
                 continue
             keys = [k for k in u.get("keys", []) if k["fp"] == fp]
             if action == "key_add" and keys:  # a known key (?fp=): it is there already

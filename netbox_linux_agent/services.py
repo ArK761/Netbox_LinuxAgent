@@ -44,6 +44,13 @@ def _code(value):
     return {"code": {"state": value["state"], "since": _i(value.get("since")), "blocked": value.get("blocked") is True, "why": _s(value.get("why")), **({"own": value["own"]} if type(value.get("own")) is bool else {}), "cal": _s(value.get("cal"), 32)}}
 
 
+def _made(u):
+    """Is the account from the system or a package, what the distribution says about it, and the day of its password (ops.py)."""
+    base = u.get("base") if isinstance(u.get("base"), dict) else None
+    return {**({"system": u["system"]} if type(u.get("system")) is bool else {}), **({"pw_day": _i(u["pw_day"])} if "pw_day" in u else {}),
+            **({"base": {"uid": _i(base.get("uid")), "shell": _s(base.get("shell"))}} if base else {})}
+
+
 LEVELS = ("root", "admin", "root_group", "limited", "user")
 
 
@@ -70,7 +77,7 @@ def clean_inventory(data):
             "level": u.get("level") if u.get("level") in LEVELS else "user",
             **({"keys": [{**{x: _s(k.get(x), 100) for x in ("type", "fp", "comment")}, "bits": _i(k.get("bits")), **({"paused": bool(k["paused"])} if "paused" in k else {}), **({"options": True} if k.get("options") is True else {})} for k in _dicts(u.get("keys"), 200)],
                 "disabled": bool(u.get("disabled")), "local": bool(u.get("local"))} if "keys" in u else {}),
-            "login": bool(u.get("login")), "human": bool(u.get("human")), **_code(u.get("code")),
+            "login": bool(u.get("login")), "human": bool(u.get("human")), **_code(u.get("code")), **_made(u),
         } for u in _dicts(data.get("users"), 1000)],
         "services": [{k: _s(x.get(k)) for k in ("name", "state", "info")} for x in _dicts(data.get("services"), 1000)],
         "ports": [{k: _s(x.get(k), 100) for k in ("proto", "addr", "port", "process")} for x in _dicts(data.get("ports"), 1000)],
