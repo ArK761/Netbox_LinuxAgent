@@ -151,11 +151,13 @@ Každá akcia má vlastný predmet a text, čo sa stalo a čo treba spraviť. Ni
 | kód nastavený | „Kód z mobilu je nastavený“ | `logins.tell` |
 | päť zlých pokusov * | „Prihlásenie je zablokované“, človeku aj správcom | `logins.tell` |
 | odblokovanie, zablokovanie a povolenie účtu alebo kľúča, dať a zobrať root, zmazanie účtu * | jedna veta | `logins.told_owner` |
-
 | Kalendár: pravidlo, dni, predĺženie, vypnutie * | jedna veta a čo platí; obnova po 30 dňoch nič neposiela | `logins.told_owner`, `params.mail` |
+
 \* vypína sa v Linux Agent → Mail (`Settings.mail_owner`). Vlastný text správcu (Texty mailov) platí iba pre nový účet a mail s kľúčom.
 
 ## Vlastný PIN človeka (0.9.39, iba testovacie servery)
+
+**Overil majiteľ na svojom testovacom serveri** (0.9.40): najprv kód, potom PIN; `sudo -i` pýta iba PIN. Ešte neoveril: zmenu na ďalší deň, Reset PIN, maily.
 
 Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu spolu s kľúčom. Rozhodol majiteľ. NetBox: `ownpin.py`, `Person.own_pin`, `own_pin_at`; agent: časť „the own PIN of a person“.
 
@@ -169,10 +171,10 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - 6 číslic. Zakázané: rovnaké, rad, opakovanie, posledných šesť použitých a líšiaci sa iba jednou číslicou od posledného (`own_why`).
 - **Jeden účet = jeden PIN na všetkých serveroch.** Server pošle nový odtlačok hneď (`agent/pins/`), ostatné ho dostanú pri kontakte, a keď človek stojí pri dverách so starým, server sa NetBoxu opýta vtedy. Novší čas vyhráva, čas určuje NetBox. `-la` a `-lu` sú dva účty, teda dva PIN-y.
 - **NetBox nejde = nič sa nemení a zmena sa nepýta** (`own_old`, podľa posledného kontaktu), inak by mal každý server iný PIN. Deň sa počíta podľa polnoci NetBoxu.
-- **NetBox PIN nevidí.** Šesť číslic sa z odtlačku dá uhádnuť, preto je iba šifrovaný (`backups._secrets`), nikdy v úlohe, audite ani maile. Kto je root na serveri, k odtlačku sa dostane; PIN preto nikdy nestačí sám, vždy k nemu treba kľúč a mobil.
+- **NetBox PIN nevidí.** Šesť číslic sa z odtlačku dá uhádnuť, preto je iba šifrovaný (`backups._secrets`), nikdy v úlohe, audite ani maile. Kto je root na serveri, k odtlačku sa dostane; na prihlásenie však PIN sám nikdy nestačí, treba kľúč a mobil (alebo miesto, ktoré si server ešte pamätá).
 - Päť zlých pokusov dokopy (kód aj PIN) = 15 minút.
 - Slovo `Password:` pod výzvou na PIN píše systém (`pam_exec`), zmeniť sa nedá. Preto je nad ním naša veta.
-- **Reset PIN**: PIN správcu, mail človeku, servery PIN zahodia do minúty a človek si zvolí nový. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
+- **Reset PIN**: PIN správcu, mail človeku, servery do minúty zahodia PIN aj pamäť prihlásenia, takže sa server najprv opýta na kód z mobilu a potom si človek zvolí nový PIN. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.
 - Okno na serveri ukazuje naraz iba jednu vec: zablokovaný → zatvorený kalendár → zmena PIN-u.
@@ -209,7 +211,6 @@ Mail o výsledku: vždy ten, kto mazal, a ľudia vybraní na stránke Mail (`bac
 Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po zmene kľúča UserPIN stratí.
 
 ## Čo ešte chýba
-
 
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích; mail raz za deň tomu, kto chodí iba cez WinSCP (iba zvažované)
