@@ -255,6 +255,11 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
+- **ÚLOHA: záložka s kladivkom, systémové a prevádzkové účty** (majiteľ, po 0.9.50; dohodnuté, v kóde ešte nie je)
+  - nová záložka servera. Mení to pravidlo z 0.9.30, že všetky účty sú iba v Prístupe: tam ostanú ľudia, root a účty, ktoré ešte nikto nezaradil
+  - **prevádzkové**: účet programu, bez ktorého program nejde. Správca ho v Prístupe označí ako Prevádzkový, dostane kladivko, presunie sa sem a je zamrazený: nedá sa zablokovať, zmazať, pridať, pozastaviť ani odobrať kľúč. Späť ho vráti iba PIN a 2FA. Strážiť to musí `queue()`, nielen skryté tlačidlá. Na serveri sa nič nemení
+  - **systémové** (`system` z `access.everybody`, napríklad účet webového servera): už dnes sa meniť nedajú, iba sa presunú sem zo spodku Prístupu
+  - návrh, majiteľ ešte nepotvrdil: nahradí to „Chrániť pred vypnutím“, dnes chránené účty sa zmenia na prevádzkové samy; pri účte červené upozornenie, keď ho niekto zmení priamo na serveri; Kto zodpovedá ostane meniteľné
 - hláška pre človeka bez účtu na všetky servery, zatiaľ iba testovacie (`nobody` v odpovedi na checkin)
 - vlastný PIN na ostré servery, keď ho majiteľ vyskúša na testovacích
 - zobrať človeku prístup iba na jednom serveri (tlačidlo na záložke Prístup)
