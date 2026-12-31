@@ -157,9 +157,9 @@ def people_tree(user, q="", group="", with_contacts=True):
 
 
 def caretakers(**where):
-    """{(server, account): [{"name", "email", "phone"}]}, departments first"""
+    """{(server, account): [{"name", "email", "phone", "under": "Firm / Department"}]}, departments first"""
     paths, res = group_paths(), {}
-    for c in Caretaker.objects.filter(**where).select_related("contact").order_by("contact__name", "pk"):
-        row = {"name": c.contact.name, "email": c.contact.email, "phone": c.contact.phone} if c.contact else {"name": paths.get(c.group_id, "?"), "group": c.group_id}
+    for c in Caretaker.objects.filter(**where).select_related("contact").prefetch_related("contact__groups").order_by("contact__name", "pk"):
+        row = {"name": c.contact.name, "under": "; ".join(sorted(paths[g.pk] for g in c.contact.groups.all() if g.pk in paths)), "email": c.contact.email, "phone": c.contact.phone} if c.contact else {"name": paths.get(c.group_id, "?"), "group": c.group_id}
         res.setdefault((c.server_id, c.username), []).append(row)
     return {k: sorted(v, key=lambda x: "group" not in x) for k, v in res.items()}

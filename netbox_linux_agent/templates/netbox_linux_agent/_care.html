@@ -1,0 +1,1 @@
+{% for x in care %}{% if x.under %}<span class="text-secondary">{{ x.under }} /</span> {% endif %}{{ x.name }}{% if not forloop.last %}, {% endif %}{% endfor %}
