@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.51"
+VERSION = "0.9.53"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -53,8 +53,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -900,8 +900,10 @@ def edit_keys(home, add="", fp="", do="remove"):
                 new += x
         if new == text:
             continue
+        mode = stat.S_IMODE(os.stat(path).st_mode) & 0o755 if os.geteuid() == 0 and os.path.exists(path) else 0o600
         fd = os.open(path + ".nla", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
+            os.fchmod(fd, mode | 0o600)  # a file of root must stay readable for sshd, which reads it as the user
             f.write(new.encode("utf-8", "surrogateescape"))
             f.flush()
             os.fsync(f.fileno())
@@ -982,6 +984,70 @@ def disconnect(name, but=None):
                 break
             time.sleep(0.1)
     return "open connections closed: %d" % len(first) + (", SOME ARE STILL OPEN" if there() else "")
+
+
+ADMIN_GROUPS = ROOT_GROUPS | {"sudo", "wheel", "admin"}
+
+
+def keys_as(entry):
+    """Who may write into .ssh of an account of the system: the account itself, or root when nobody else can reach any directory on the way."""
+    folder = os.path.join(entry.pw_dir, ".ssh")
+    if os.path.realpath(folder) != folder or not os.path.isdir(folder):
+        raise ValueError("%s is a link, look at it by hand" % folder)
+    if os.lstat(folder).st_uid == entry.pw_uid:
+        return entry
+    path = folder
+    while True:
+        info = os.lstat(path)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("somebody else than root can write into %s, the key was not paused, look at it by hand" % path)
+        if path == "/":
+            return pwd.getpwuid(0)
+        path = os.path.dirname(path)
+
+
+def sys_fix(params):
+    """An account of the system back to what the distribution has: no password, no shell, its SSH keys paused, out of the groups of administrators.
+    Only what NetBox showed to the administrator (codes) and what is still so now. Never an account of a human, never its number: it would lose its files."""
+    name, codes = str(params.get("user", "")), params.get("codes")
+    codes, people = {str(x) for x in codes[:300]} if isinstance(codes, list) else set(), users()
+    u = next((x for x in people if x["name"] == name), None)
+    if u is None or not u["uid"] or not u["system"] or not u["local"] or u.get("code"):
+        return "failed", "not an account of the system, nothing done"
+    entry, base, done, bad = pwd.getpwnam(name), u.get("base") or {}, [], []
+
+    def step(text, cmd):
+        code = run(cmd)[0]
+        (bad if code else done).append(text if not code else "%s: exit code %s" % (cmd[0], code))
+
+    for k in u["keys"]:
+        if "key:" + k["fp"] in codes and not k["paused"]:
+            try:
+                ok, text = as_user(keys_as(entry), lambda fp=k["fp"]: edit_keys(entry.pw_dir, fp=fp, do="pause"))
+            except (ValueError, OSError) as e:
+                ok, text = False, str(e)
+            (done if ok else bad).append(text)
+    if u["password"] in ("none", "set") and "password:" + u["password"] in codes:
+        step("the password is off", ["usermod", "-p", "*", name])
+    if base and u["login"] and "shell:" + u["shell"] in codes and base["shell"].endswith(("nologin", "false")) and os.path.exists(base["shell"]):
+        step("the shell is %s" % base["shell"], ["usermod", "-s", base["shell"], name])
+    if u["level"] in ("admin", "root_group") and "level:" + u["level"] in codes:
+        if last_admin(u, people):
+            bad.append("%s is the last administrator of this server, its rights stay" % name)
+        else:
+            for group in sorted(ADMIN_GROUPS):
+                if name in members(group):
+                    step("out of the group %s" % group, ["gpasswd", "-d", name, group])
+            now = next((x for x in users() if x["name"] == name), u)
+            if now["level"] in ("admin", "root_group"):
+                bad.append("it still has the rights of an administrator, from sudoers or from its main group: look at it by hand")
+    if have("restorecon") and any(k["paused"] is False for k in u["keys"]) and done:
+        run(["restorecon", "-R", os.path.join(entry.pw_dir, ".ssh")])
+    if done:
+        done.append(disconnect(name))
+    if not done and not bad:
+        return "ok", "%s: it is right already, nothing done" % name
+    return ("failed" if bad else "ok"), "%s: %s" % (name, "\n".join(done + bad))
 
 
 def account_job(action, params):
@@ -3990,6 +4056,8 @@ class Agent:
                     result = login_on(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "login_set":
                     result = login_set(params, yes(self.conf["ALLOW_UPDATES"]), progress)
+                elif job["action"] == "sys_fix":
+                    result = sys_fix(params)
                 elif job["action"] == "user_check":
                     return user_check(params)
                 elif job["action"] == "user_delete":

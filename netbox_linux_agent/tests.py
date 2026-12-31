@@ -1076,6 +1076,31 @@ class Accounts(Base):
         self.assertIn('id="la-found"', page())  # it was right meanwhile
         self.assertEqual(AuditEvent.objects.filter(code="sys_ignored").count(), 2)
         self.assertEqual(Job.objects.count(), 0)
+        # Repair: for now only on test servers and with the new agent
+        fix = lambda *codes, user="www-data": self.client.post(reverse("plugins:netbox_linux_agent:ops", args=[self.srv.pk]) + f"?user={user}", {"do": "fix", "code": codes})  # noqa: E731
+        send(password="set", uid=3333)
+        Server.objects.update(agent_version="0.9.53")
+        self.assertIn("only on test servers", page())
+        fix("password:set")
+        Server.objects.update(testing=True, agent_version="0.9.52")
+        self.assertIn("needs an update of the agent", page())
+        fix("password:set")
+        Server.objects.update(agent_version="0.9.53")
+        self.assertIn('value="fix"', page())
+        for codes, user in ((["password:none"], "www-data"), (["uid:3333"], "www-data"), ([], "www-data"), (["password:set"], "root"), (["password:set"], "eva"), (["password:set"], "postgres")):
+            fix(*codes, user=user)
+        self.assertEqual(Job.objects.count(), 0)
+        fix("password:set", "uid:3333", "key:x")
+        job = Job.objects.get()
+        self.assertEqual((job.action, job.params), ("sys_fix", {"user": "www-data", "codes": ["password:set"]}))
+        self.assertIn("being repaired", page())
+        self.assertNotIn('value="fix"', page())
+        Job.objects.update(status="failed", output="<b>no</b>")
+        self.assertIn("&lt;b&gt;no", page())
+        send(uid=3333)
+        self.assertNotIn('value="fix"', page())  # the number is never changed
+        self.assertIn("would lose its files", page())
+        self.assertEqual(self.client.get(reverse("plugins:netbox_linux_agent:account", args=["sys_fix"])).status_code, 404)
 
     def test_caretakers(self):
         self.on()

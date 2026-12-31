@@ -2,12 +2,16 @@
 A frozen account cannot be changed from NetBox at all, views.queue() refuses it; PIN and 2FA bring it back. On the server nothing changes, but NetBox
 remembers how the account looked and says when somebody changed it there. An account of the system is shown only when something is wrong with it."""
 import time
+from datetime import timedelta
+
+from django.utils import timezone
 
 from . import audit
 from .i18n import t
 from .models import AccountOwner, Job, Server, version_of
 
 AGENT = (0, 9, 51)  # sends "system", "base" and "pw_day"
+FIX = (0, 9, 53)  # the first agent with sys_fix
 FREE = ("backup_list", "backup_open", "backup_delete")  # they touch only the backup of an account that is gone
 
 
@@ -75,6 +79,39 @@ def findings(server, users=None):
         if found:
             rows.append({"user": u, "codes": sorted(found), "texts": [found[x] for x in sorted(found)]})
     return rows
+
+
+def fixable(codes):
+    """The agent can repair everything but the number of the account: its files would belong to nobody."""
+    return [x for x in codes if not x.startswith("uid:")]
+
+
+def why_no_fix(server):
+    if not server.testing:
+        return t("Opraviť ide zatiaľ iba na testovacích serveroch.", "Repair works only on test servers for now.")
+    if version_of(server.agent_version) < FIX:
+        return t("Na Opraviť treba aktualizovať agenta.", "Repair needs an update of the agent.")
+    if not (server.enabled and server.accounts_on and server.allow_accounts):
+        return t("Na Opraviť treba na serveri zapnúť správu účtov.", "Repair needs managing of accounts switched on for the server.")
+    return ""
+
+
+def fix_params(server, name, request):
+    """What the job may repair: what the administrator saw on the page and what is still there. None = nothing."""
+    row = next((r for r in findings(server) if r["user"]["name"] == name), None)
+    codes = [x for x in fixable(row["codes"]) if x in request.POST.getlist("code")] if row else []
+    return {"user": name, "codes": codes} if codes else None
+
+
+def found(server):
+    """The findings for the page, with what the last repair of each said."""
+    res, last = open_findings(server), {}
+    for job in Job.objects.filter(server=server, action="sys_fix", created__gte=timezone.now() - timedelta(days=1)).order_by("pk"):
+        last[job.params.get("user")] = job
+    for r in res:
+        job = last.get(r["user"]["name"])
+        r.update(fix=bool(fixable(r["codes"])), number=any(x.startswith("uid:") for x in r["codes"]), fixing=bool(job and job.status in Job.ACTIVE), failed=job.output if job and job.status == "failed" else "")
+    return res
 
 
 def open_findings(server):

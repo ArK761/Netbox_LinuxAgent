@@ -764,6 +764,59 @@ class DeleteUser(unittest.TestCase):
                 nla.backup_file({"path": bad, "key": "ab" * 32, "mac": ""}, False)
 
 
+class SysFix(unittest.TestCase):
+    """Repair of an account of the system: only what NetBox showed and what is still so."""
+    U = {"name": "www-data", "uid": 33, "system": True, "local": True, "login": True, "human": True, "disabled": False, "shell": "/bin/bash", "password": "set", "level": "admin", "groups": ["sudo"],
+         "keys": [{"fp": "SHA256:a", "paused": False}, {"fp": "SHA256:b", "paused": False}], "base": {"uid": 33, "shell": "/bin/false"}}
+    ALL = ["key:SHA256:a", "password:set", "shell:/bin/bash", "level:admin"]
+
+    def fix(self, codes, last=False, after=None, **kw):
+        self.cmds, self.keys, u = [], [], {**self.U, **kw}
+        with mock.patch.object(nla, "users", side_effect=[[u], [{**u, "level": "user", **(after or {})}]]), mock.patch.object(nla.pwd, "getpwnam", return_value=mock.Mock(pw_dir="/var/www")), mock.patch.object(nla, "last_admin", return_value=last), \
+                mock.patch.object(nla, "run", side_effect=lambda c, *a: self.cmds.append(c) or (0, "")), mock.patch.object(nla, "members", side_effect=lambda g: {"www-data"} if g in ("sudo", "docker") else set()), \
+                mock.patch.object(nla, "keys_as", return_value=None), mock.patch.object(nla, "as_user", side_effect=lambda e, func: (True, func())), mock.patch.object(nla, "edit_keys", side_effect=lambda h, fp, do: self.keys.append((fp, do)) or "paused"), \
+                mock.patch.object(nla, "have", return_value=False), mock.patch.object(nla, "disconnect", return_value="closed"), mock.patch.object(nla.os.path, "exists", return_value=True):
+            return nla.sys_fix({"user": "www-data", "codes": codes})
+
+    def test_everything(self):
+        self.assertEqual(self.fix(self.ALL)[0], "ok")
+        self.assertEqual(self.keys, [("SHA256:a", "pause")])  # the other key was not on the page
+        self.assertEqual(self.cmds, [["usermod", "-p", "*", "www-data"], ["usermod", "-s", "/bin/false", "www-data"], ["gpasswd", "-d", "www-data", "docker"], ["gpasswd", "-d", "www-data", "sudo"]])
+
+    def test_only_what_was_shown_and_is_there(self):
+        for codes in ([], None, "password:set", ["password:none", "shell:/bin/sh", "level:root_group", "key:SHA256:zzz", "uid:33"]):
+            self.assertEqual((self.fix(codes)[1], self.cmds, self.keys), ("www-data: it is right already, nothing done", [], []))
+        self.assertEqual(self.fix(["password:none"], password="none")[0], "ok")
+
+    def test_never_somebody_else(self):
+        for kw in ({"system": False}, {"uid": 0}, {"local": False}, {"code": {"state": "ready"}}, {"name": "eva"}):
+            self.assertEqual((self.fix(self.ALL, **kw)[0], self.cmds, self.keys), ("failed", [], []), kw)
+
+    def test_what_stays(self):
+        status, text = self.fix(["level:admin"], last=True)
+        self.assertEqual((status, self.cmds), ("failed", []))
+        self.assertIn("last administrator", text)
+        self.assertEqual(self.fix(["level:admin"], after={"level": "admin"})[0], "failed")  # from sudoers
+        self.fix(["shell:/bin/bash"], base={})
+        self.assertEqual(self.cmds, [])  # nobody knows what shell it should have
+
+    def test_whose_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            home, me = os.path.realpath(home), os.getuid()
+            entry = mock.Mock(pw_dir=home, pw_uid=me)
+            with self.assertRaises(ValueError):
+                nla.keys_as(entry)  # no .ssh
+            os.mkdir(home + "/real")
+            os.symlink(home + "/real", home + "/.ssh")
+            with self.assertRaises(ValueError):
+                nla.keys_as(entry)
+            os.unlink(home + "/.ssh")
+            os.mkdir(home + "/.ssh")
+            self.assertIs(nla.keys_as(entry), entry)
+            with self.assertRaises(ValueError):  # /tmp is writable for everybody: root does not write there
+                nla.keys_as(mock.Mock(pw_dir=home, pw_uid=me + 1))
+
+
 class Safety(unittest.TestCase):
     """Owner's rule: the agent deletes no directories and no system files, NetBox cannot make it run a shell."""
 
@@ -1535,7 +1588,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.51", "ad472b4c9ecadc1503227b34c8801ecec1414455ba85b9d19cb5b255f421cc8c"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.53", "8a743dd1283b4b88853bf7b495b6b97e34630ea7c6f65b50f538a06392a09be0"))
 
 
 class RequirementsFile(unittest.TestCase):

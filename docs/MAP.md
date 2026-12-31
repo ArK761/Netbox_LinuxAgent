@@ -107,6 +107,7 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
   - nedá sa zamraziť root (má obálku) ani účet človeka; zamrazený účet sa dá prideliť osobe iba ako služba. Účty firiem sa zamrazia samy
   - jediná výnimka: Ukončiť osobu pozastaví jej kľúč aj na zamrazenom účte (`ended=True`), za cudziu zmenu sa to neráta (`left`)
 - **Systémové účty** (majiteľ, 0.9.51) nevidno nikde. Agent pošle, čo o nich hovorí distribúcia (`base` z passwd.master, `system`, deň hesla `pw_day`), a záložka s kladivkom ukáže iba, čo nesedí (`ops.findings`): heslo alebo prázdne heslo, dá sa ním prihlásiť, SSH kľúč, práva správcu, iné číslo. Hash neopustí server. **Ignorovať** platí iba na to, čo bolo vidno (`Server.ignored`); nová vec, alebo tá istá po náprave, sa ukáže znova. Účet z balíka, ktorý má shell normálne (napríklad databáza), nález nie je a ostáva v Prístupe, aby sa dal zamraziť
+  - **Opraviť** (majiteľ, 0.9.53, iba testovacie servery, agent `sys_fix`): opraví iba to, čo správca na stránke videl a čo tam ešte je: vypne heslo, vráti shell z distribúcie, pozastaví kľúč, odoberie z `ADMIN_GROUPS`, odpojí SSH. Nikdy účet človeka, roota ani posledného správcu. Číslo účtu nemení (stratil by súbory), práva zo sudoers ohlási ako nehotové. Do priečinka `.ssh` píše ako root, iba keď doň nikto iný písať nemôže (`keys_as`)
 - **Root a obálka**: funkčná = zelený odkaz na záložku Obálka, inak výstraha (nemá obálku, alebo prečo nie je v poriadku). Záložka Obálka sa nemení. Ďalší účet s uid 0 má červenú výstrahu.
 - **Nového agenta NetBox sám nehľadá** (rozhodnuté po 0.9.31): iba tlačidlo Servery → Skontrolovať novú verziu agenta, potom pri serveri Aktualizovať agenta.
 - **Šípka Späť** (0.9.36): každá stránka otvorená z účtu ju má vľavo hore nad nadpisom (`base.html`, premenná `back`) a vráti sa na ten istý rozbalený účet (`at_account`). Nová podstránka vždy pošle `back`. Osoba vie, odkiaľ prišla, z `?at=číslo servera`; bez neho sa vráti do Prístupov.
@@ -261,7 +262,6 @@ Nový šifrovaný údaj v pluginu = doplniť do `backups._secrets()`, inak sa po
 
 ## Čo ešte chýba
 
-- **NÁVRH: Opraviť pri náleze na systémovom účte** (po 0.9.51, majiteľ ešte nerozhodol): agent by na jeden klik dal účet do stavu z distribúcie (heslo zamknuté, bez shellu, kľúč pozastavený). Dnes je tam iba Ignorovať
 - **NÁVRH, ešte sa o ňom hovorí: obmedzený správca** (po 0.9.50; patrí sem aj úroveň Iba určené veci)
   - majiteľ chce: `-lu` nič nevie a nič nevidí; iný účet (meno je ľubovoľné, „administrator“ bol iba príklad) môže cez sudo robiť aj veci roota, ale iba tie, čo sa mu nastavia v NetBoxe; dá sa určiť, kto doň smie
   - majiteľ: dodávateľ môže mať na jednom serveri viac účtov programov, preto si v ponuke vyberá, **do ktorého účtu chce konzolu** (iba profil s akciami nestačí)

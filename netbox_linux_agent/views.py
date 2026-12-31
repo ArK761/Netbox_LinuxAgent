@@ -543,7 +543,7 @@ class AccountView(AccountBase):
     """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
 
     def dispatch(self, request, *args, **kwargs):
-        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_")):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_")):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 
@@ -775,7 +775,7 @@ class OpsView(AccountBase):
 
     def get(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
-        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.open_findings(srv), "old": ops.old_agent(srv)})
+        return render(request, TPL + "server_ops.html", {"server": srv, "tab": "ops", "job": srv.active_job, "admin": True, "rows": self.rows(srv), "found": ops.found(srv), "no_fix": ops.why_no_fix(srv), "old": ops.old_agent(srv)})
 
     @staticmethod
     def rows(srv):
@@ -790,6 +790,9 @@ class OpsView(AccountBase):
         why = ""
         if do == "thaw" and (why := accounts.confirm(request)):
             audit.log("critical_refused", srv, request, name, ok=False)
+        elif do == "fix":
+            params = ops.fix_params(srv, name, request)
+            why = ops.why_no_fix(srv) or (queue(srv, "sys_fix", [], request, params)[1] if params else t("Na účte sa medzitým niečo zmenilo, pozri ho znova.", "Something changed on the account meanwhile, look at it again."))
         elif do in ("freeze", "thaw", "ignore"):
             with transaction.atomic():
                 why = getattr(ops, do)(srv, name, request) or ""
@@ -800,7 +803,7 @@ class OpsView(AccountBase):
         elif do == "freeze":
             messages.success(request, t(f"Účet {name} je zamrazený, nájdeš ho na záložke s kladivkom.", f"The account {name} is frozen, it is in the tab with the hammer now."))
             return redirect("plugins:netbox_linux_agent:access", pk=pk)
-        return redirect("plugins:netbox_linux_agent:ops", pk=pk) if do == "ignore" else redirect(at_account(pk, name))
+        return redirect("plugins:netbox_linux_agent:ops", pk=pk) if do in ("ignore", "fix") else redirect(at_account(pk, name))
 
 
 @method_decorator([never_cache, sensitive_post_parameters("pin", "otp")], name="dispatch")

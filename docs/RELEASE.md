@@ -1,5 +1,5 @@
-# 0.9.52
+# 0.9.53
 
-- **Kto zodpovedá za účet, je napísané celou cestou:** organizácia / oddelenie / meno, podľa skupín v kontaktoch NetBoxu. Platí v Prevádzkových účtoch, v Prístupe, v Dôležitých účtoch aj pri firme
-- Kto v kontaktoch nemá skupinu, má tam ďalej iba meno
-- Agenta netreba aktualizovať, ak už má verziu 0.9.51
+- **Opraviť pri systémovom účte, na ktorom niečo nesedí** (záložka s kladivkom, zatiaľ iba testovacie servery). Agent opraví iba to, čo je pri účte červené: vypne heslo, vráti shell, pozastaví SSH kľúč a odoberie účet zo skupín správcov. Kto je v ňom cez SSH, toho odpojí
+- Číslo účtu nemení, účet by stratil svoje súbory. Čo sa opraviť nedalo, ukáže priamo pri účte
+- **Treba aktualizovať agenta** (tlačidlo Aktualizovať agenta)
