@@ -315,13 +315,15 @@ class CronForm(forms.ModelForm):
         model = CronEntry
         fields = ("name", "user", "command", "replace", "everywhere", "servers")
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, only=None, **kwargs):
+        """only = opened at one server: it is for that server and no other is offered (owner, 0.9.67)."""
         super().__init__(*args, **kwargs)
+        self.fields["name"].error_messages["unique"] = self.instance._meta.get_field("name").error_messages["unique"] = t("Príkaz s týmto názvom už je. Zvoľ iný názov, alebo ho uprav v menu Cron.", "A command with this name is there already. Choose another name, or change it in the menu Cron.")
         self.fields["often"].choices = [(x, t(f"každých {n} minút", f"every {n} minutes")) for x, n in self.OFTEN] + [("0 * * * *", t("každú hodinu", "every hour")), ("day", t("denne", "daily")), ("week", t("raz za týždeň", "weekly")), ("own", t("inak", "otherwise"))]
         self.fields["day"].choices = [(str(n), x) for n, x in enumerate((t("nedeľa", "Sunday"), t("pondelok", "Monday"), t("utorok", "Tuesday"), t("streda", "Wednesday"), t("štvrtok", "Thursday"), t("piatok", "Friday"), t("sobota", "Saturday")))]
         self.fields["servers"].queryset = Server.objects.filter(status="approved").order_by("name")
         for name, label, hint in (
-                ("name", t("Názov", "Name"), t("Napríklad TimeSyncro. V crone bude nad príkazom.", "For example TimeSyncro. It is above the command in cron.")),
+                ("name", t("Názov", "Name"), t("Ukážka: ## TimeSyncro ##. Mriežky # doplní NetBox, aby to bola poznámka.", "Example: ## TimeSyncro ##. NetBox adds the # marks, so it is a comment.")),
                 ("often", t("Kedy", "When"), ""), ("day", t("Deň", "Day"), ""), ("at", t("O koľkej", "At"), t("Podľa hodín servera.", "By the clock of the server.")),
                 ("own", t("Čas ako v crone", "Time as in cron"), t("Päť častí, napríklad 0 6,18 * * 1-5", "Five parts, for example 0 6,18 * * 1-5")),
                 ("user", t("Pod kým", "Under whom"), ""),
@@ -330,6 +332,9 @@ class CronForm(forms.ModelForm):
                 ("everywhere", t("Na všetkých serveroch", "On all servers"), t("Aj na tých, ktoré pribudnú.", "Also on those that come later.")),
                 ("servers", t("Iba na týchto serveroch", "Only on these servers"), "")):
             self.fields[name].label, self.fields[name].help_text = label, hint
+        self.only = only
+        if only:
+            del self.fields["everywhere"], self.fields["servers"]
         if when := self.instance.when:
             simple = re.fullmatch(r"(\d+) (\d+) \* \* (\*|[0-6])", when)
             if when in {x for x, _ in self.fields["often"].choices}:
@@ -340,7 +345,7 @@ class CronForm(forms.ModelForm):
                 self.initial.update(often="own", own=when)
 
     def clean_name(self):
-        value = " ".join(self.cleaned_data["name"].split())
+        value = " ".join(self.cleaned_data["name"].strip("# \t").split())  # "## name ##" is how it looks in cron, so people write it so
         if not re.fullmatch(r"\w[\w .,+()/-]{0,59}", value):
             raise forms.ValidationError(t("Iba písmená, číslice, medzera a . , + - ( ) /", "Only letters, digits, a space and . , + - ( ) /"))
         return value
@@ -374,7 +379,7 @@ class CronForm(forms.ModelForm):
         if not cron_when_ok(when):
             self.add_error("own", t("Päť častí oddelených medzerou: minúta hodina deň mesiac deň týždňa, napríklad 0 6,18 * * 1-5", "Five parts with spaces: minute hour day month day of the week, for example 0 6,18 * * 1-5"))
         self.instance.when = when
-        if not d.get("everywhere") and not d.get("servers"):
+        if not self.only and not d.get("everywhere") and not d.get("servers"):
             self.add_error("servers", t("Vyber servery, alebo zapni Na všetkých serveroch.", "Choose servers, or switch on On all servers."))
         return d
 

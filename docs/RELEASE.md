@@ -1,5 +1,5 @@
-# 0.9.66
+# 0.9.67
 
-- Opravené: tlačidlo v Crone ukazuje skutočný názov balíka z toho servera, napríklad **Nainštalovať ntpsec-ntpdate**. Predtým tam bol príkaz `ntpdate`, taký balík na novšom systéme nie je
-- Kým server nepošle svoj zoznam balíkov, tlačidlo sa neukáže
-- Agent sa oproti 0.9.65 nemení
+- Cron: Pridať pri serveri platí iba pre ten server, ostatné servery sa neponúkajú. Po uložení sa vrátiš na jeho Cron
+- Cron: názov sa dá napísať aj s mriežkami, `## TimeSyncro ##`. Plugin stráži, aby to bola poznámka, a hneď pod políčkom ukáže, ako to v crone bude
+- Agent sa nemení

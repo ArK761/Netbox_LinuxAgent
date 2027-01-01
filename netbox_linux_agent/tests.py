@@ -805,6 +805,26 @@ class BaseEquipment(Base):
         job = Job.objects.get()  # saving looks at the server by itself
         self.assertEqual((job.action, job.params), ("base_check", Server.objects.get(pk=self.srv.pk).base_want(Settings.load().base_params)))
 
+    def test_cron_of_one_server(self):
+        """Opened at a server it is for that server: no other one is offered and none can be sent (owner, 0.9.67)."""
+        from .models import CronEntry
+
+        self.client.force_login(self.admin)
+        other = Server.objects.create(name="other-one", status="approved")
+        Server.objects.update(agent_version=__version__)
+        add, tab = reverse("plugins:netbox_linux_agent:cron_add"), reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk])
+        mine = f"{add}?server={self.srv.pk}"
+        self.assertContains(self.client.get(tab), mine)
+        for text in ("other-one", 'name="servers"', 'name="everywhere"'):
+            self.assertNotContains(self.client.get(mine), text)
+            self.assertContains(self.client.get(add), text)
+        good = {"do": "save", "name": "x", "often": "*/5 * * * *", "user": "root", "command": "uptime", "everywhere": "on", "servers": [other.pk]}
+        self.assertRedirects(self.client.post(mine, good), tab, fetch_redirect_response=False)
+        entry = CronEntry.objects.get()
+        self.assertEqual((entry.everywhere, list(entry.servers.all())), (False, [self.srv]))
+        self.assertContains(self.client.post(mine, good), "Príkaz s týmto názvom už je")
+        self.assertEqual(self.client.get(add + "?server=999999").status_code, 404)
+
     def test_only_what_servers_have_is_offered(self):
         """Names of packages come from the servers, never from a list written by hand (owner, 0.9.65)."""
         import hashlib
@@ -874,8 +894,9 @@ class BaseEquipment(Base):
         CronEntry.objects.all().delete()
         Job.objects.all().delete()
         self.agent("checkin/", {"version": "0.9.64"})
-        self.client.post(add, good)
+        self.client.post(add, {**good, "name": "## TimeSyncro ##"})  # written as it looks in cron
         entry = CronEntry.objects.get()
+        self.assertEqual(entry.name, "TimeSyncro")
         self.assertEqual((entry.command, entry.when), ("ntpdate -4 a.sk b.sk", "*/5 * * * *"))  # ntpdate takes no commas
         job = self.agent("checkin/", {"version": "0.9.64"})["job"]  # looking starts by itself
         self.assertEqual((job["action"], job["params"]["entries"][0]["name"]), ("cron_check", "TimeSyncro"))

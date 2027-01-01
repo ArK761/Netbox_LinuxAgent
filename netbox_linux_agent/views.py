@@ -2144,8 +2144,13 @@ class CronEntryView(PluginView):
 
     def get(self, request, pk=None, form=None):
         entry = get_object_or_404(CronEntry, pk=pk) if pk else None
+        only = None if entry else self.one(request)
+        return render(request, TPL + "cron_entry.html", {"entry": entry, "only": only, "form": form or CronForm(instance=entry, only=only, initial={} if entry else {"everywhere": True})})
+
+    def one(self, request):
+        """The server whose tab opened the page of a new command (?server=)."""
         here = request.GET.get("server", "")
-        return render(request, TPL + "cron_entry.html", {"entry": entry, "form": form or CronForm(instance=entry, initial={} if entry else {"servers": [here] if here.isdecimal() else [], "everywhere": not here})})
+        return get_object_or_404(Server, pk=int(here) if here.isdecimal() else 0, status="approved") if here else None
 
     def post(self, request, pk=None):
         entry, do = get_object_or_404(CronEntry, pk=pk) if pk else None, request.POST.get("do")
@@ -2156,17 +2161,20 @@ class CronEntryView(PluginView):
             audit.log("cron_deleted", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command}")
             entry.delete()
         elif do == "save":
-            form = CronForm(request.POST, instance=entry)
+            only = None if entry else self.one(request)
+            form = CronForm(request.POST, instance=entry, only=only)
             if not form.is_valid():
                 return self.get(request, pk, form)
             entry = form.save()
+            if only:
+                entry.servers.set([only])
             touched |= its(entry)
             audit.log("cron_saved", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command} · " + (t("všetky servery", "all servers") if entry.everywhere else ", ".join(x.name for x in entry.servers.all())))
         else:
             raise Http404
         CronView.check(request, everyone.filter(pk__in=touched))
         messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo. Agent zisťuje, čo sa zmení, potom daj Použiť.", "Saved. Nothing has changed on the servers yet. The agent looks what will change, then choose Apply."))
-        return redirect("plugins:netbox_linux_agent:cron")
+        return redirect("plugins:netbox_linux_agent:server_cron", self.one(request).pk) if not pk and request.GET.get("server") else redirect("plugins:netbox_linux_agent:cron")
 
 
 class OffersView(PluginView):
