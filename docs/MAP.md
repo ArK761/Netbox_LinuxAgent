@@ -1,6 +1,6 @@
 # Mapa projektu
 
-Čítaj pred každou zmenou, po zmene ju oprav. Pravidlá majiteľa sú v `CLAUDE.md`, celé zadanie má majiteľ v súbore HLAVNE_ZADANIE.
+**Návod na prácu (majiteľ, po 0.9.69): najprv pozri sem, potom do kódu.** Čítaj pred každou zmenou aj odpoveďou o plugine, po zmene ju oprav a porovnaj s kódom. Pravidlá majiteľa sú v `CLAUDE.md`, celé zadanie má majiteľ v súbore HLAVNE_ZADANIE.
 
 ## Kde čo je
 
@@ -9,7 +9,10 @@
 | Servery, detail so záložkami | `servers/`, `servers/<pk>/<tab>/` | ServersView, ServerView | servers, server_* | models |
 | **Prístup** (jediná záložka o ľuďoch a účtoch, 0.9.30) | `servers/<pk>/access/#acc-<účet>`, stará `…/users/` presmeruje | AccessView | server_access → `_accounts`, `_account_row`, `_account_more` | access (`everybody`, `root`), logins, persons |
 | Základná výbava jedného servera (záložka, 0.9.63) | `servers/<pk>/base/` | BaseEquipmentView | server_equipment → `_base_plan`, `_base_js` (spoločné s base_equipment) | catalog |
+| **Cron**: spoločný v menu, záložka jedného servera, jeden príkaz | `cron/`, `servers/<pk>/cron/`, `cron/add/`, `cron/<pk>/` | CronView, CronEntryView | cron, server_cron, cron_entry → `_cron_plan`, `_cron_name` | models (`cron_want`, `beaten`), services (`clean_cron`) |
+| Ponuka balíkov pri písaní | `base/offers/`, `servers/<pk>/offers/` | OffersView | `_base_js` | offers |
 | Obálka (záložka) | `servers/<pk>/envelope/` | EnvelopeView | server_envelope | envelope, rootpw |
+| Obálka pre vybraného človeka, ktorý nie je správca; zobraziť heslo | `servers/<pk>/envelope/`, `…/envelope/show/` | EnvelopeMineView, RootPasswordShowView | server_envelope, root_password_show | envelope, rootpw |
 | Prepínač Hláška pre root | `servers/<pk>/root-ssh/` (iba POST, inak späť na Prístup) | RootSshView | `_accounts` | rootpw |
 | Zmazať účet, záloha účtu | `servers/<pk>/delete-account/`, `servers/<pk>/backup/<id>/` | DeleteAccountView, BackupView | account_delete, backup | backups |
 | Akcie s účtom a kľúčom | `servers/accounts/<akcia>/`, `keys/key_*/` | AccountView | account | accounts |
@@ -20,7 +23,7 @@
 | Výber z NetBoxu | `persons/add/…` | PersonChooseView, PersonAddView | person_choose, form | companies, persons |
 | Komu patrí kľúč / účet | `persons/owner/` | OwnerView | owner, key_owner | |
 | Firmy, dôležité účty | `companies/`, `important/` | CompaniesView, CompanyView, ImportantView | | companies, events |
-| Pridať server, potvrdiť, zmazať | `servers/add/`, `servers/<pk>/approve/`, `…/delete/` | InstallView, ServerApproveView, ServerDeleteView | install | models, services |
+| Pridať server, potvrdiť, upraviť, nový token, zmazať | `servers/add/`, `servers/<pk>/approve/`, `…/edit/`, `…/token/`, `…/delete/` | InstallView, ServerApproveView, ServerEditView, ServerTokenView, ServerDeleteView | install | models, services |
 | Tlačidlá na stránke servera (iba POST) | `…/run/`, `…/restored/`, `…/alarm/`, `…/kernel/`, `…/still-no-update/` | RunView, RestoredView, AlarmView, KernelView, ServerNoUpdateView | server_overview, server_base | restored, guard |
 | Účty bez správy (iba na čítanie) | `servers/<pk>/users/`, zapnutie `…/accounts/` | ServerView, AccountsHereView | server_users, accounts_here | accounts |
 | **Prevádzkové účty** (záložka s kladivkom, 0.9.51) | `servers/<pk>/ops/` | OpsView | server_ops → `_account_more` | ops |
@@ -32,9 +35,10 @@
 | Hľadať balíčky | `packages/` | PackagesView | packages | |
 | Texty mailov a Kontakt na správcu | `persons/mails/` | PersonTextsView | form | persons |
 | Skontrolovať novú verziu agenta | `agent/fetch/` (iba POST) | AgentFetchView | servers | agent_file |
-| Testovacie servery, výbava, zdroje | `testing/`, `base/`, `sources/` | TestingView, BaseEquipmentView, SourcesView | | services, pgp |
+| Testovacie servery, výbava, zdroje | `testing/`, `base/`, `sources/`, `sources/<pk>/` | TestingView, BaseEquipmentView, SourcesView, SourceView | | services, pgp |
 | **Malý audit** jedného servera | `servers/<pk>/audit/` | ServerView | server_audit, _events | audit |
-| Úlohy, audit, mail, nastavenia | `jobs/`, `audit/`, `mail/`, `settings/` | JobsView, AuditView, MailView, SettingsView | | jobs, audit, mailer |
+| Čo práve beží (pás hore na každej stránke) | `live/` | LiveView | `base.html` | |
+| Úlohy, audit, mail, nastavenia | `jobs/`, `jobs/<pk>/`, `…/cancel/`, `audit/`, `mail/`, `settings/` | JobsView, JobView, JobCancelView, AuditView, MailView, SettingsView | | jobs, audit, mailer |
 
 Adresa stránky musí začínať adresou jej položky v menu. Texty akcií a stavov: `templatetags/linux_agent.py`. Časti s `data-live` sa prekresľujú samy.
 
@@ -66,7 +70,9 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 | `agent_file.py`, `version.py` | aktualizácia agenta, verzia pluginu | GitHub | `agent/install.sh`, `README.md` |
 | `agent_dist/netbox-linux-agent` | celý agent v jednom súbore | nič, iba Python 3.6+ | sha256 v `tests/test_agent.py` |
 
-Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`. `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
+Spoločný základ stránok o účtoch vo `views.py`: `AccountBase` (správca + PIN), `AccountOnServer` (jeden účet jedného servera).
+
+Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
 
 ## Cesta úlohy
 
