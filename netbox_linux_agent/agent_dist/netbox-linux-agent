@@ -3694,7 +3694,7 @@ def cron_places():
     """[(file, account or "" when the line has its own column with it)]"""
     rows = [("/etc/crontab", "")] + [(x, "") for x in sorted(glob.glob("/etc/cron.d/*"))]
     for where in ("/var/spool/cron/crontabs/", "/var/spool/cron/"):
-        rows += [(where + x, x) for x in (sorted(os.listdir(where)) if os.path.isdir(where) else []) if not x.startswith((".", "tmp.")) and os.path.isfile(where + x)]
+        rows += [(x, os.path.basename(x)) for x in sorted(glob.glob(where + "*")) if not os.path.basename(x).startswith("tmp.")]  # glob never fails, whatever the directory is
     return [x for x in rows if os.path.isfile(x[0])]
 
 

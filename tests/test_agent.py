@@ -1152,7 +1152,7 @@ class BaseEquipment(unittest.TestCase):
             put("/opt/plain", "")
             put("/var/lib/dpkg/status", "")
             under = lambda f: lambda x, *a, **k: f(d + x if x.startswith(("/etc", "/opt", "/var")) else x, *a, **k)  # noqa: E731
-            for where, names in ((nla.os.path, ("isfile", "isdir", "exists", "islink")), (nla.os, ("stat", "listdir")), (nla, ("read",))):
+            for where, names in ((nla.os.path, ("isfile", "isdir", "exists", "islink")), (nla.os, ("stat",)), (nla, ("read",))):
                 for name in names:
                     self.enterContext(mock.patch.object(where, name, under(getattr(where, name))))
             self.enterContext(mock.patch.object(nla.glob, "glob", lambda x, real=nla.glob.glob: [y[len(d):] for y in real(d + x)]))
@@ -2009,7 +2009,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.63", "3dd7e8ec9a72a2bc4a041da68d25f17cdf94b5f0a1711bb16aad701c557ee599"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.63", "5dc124d3e05e615db01b74726996d5aa79fa813a2a683192485cae8a0a8a74d0"))
 
 
 class RequirementsFile(unittest.TestCase):
