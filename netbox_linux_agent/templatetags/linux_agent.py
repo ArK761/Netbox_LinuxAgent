@@ -417,7 +417,7 @@ def cron_why(value):
     """Why a line cannot be written, and the notes of the agent."""
     code, _, x = value.partition(" ")
     return {"no_user": _t(f"účet {x} na serveri nie je", f"there is no account {x} on the server"), "blocked": _t(f"{x} sa z NetBoxu spúšťať nedá. Daj to do skriptu na serveri a sem napíš jeho cestu", f"{x} cannot be started from NetBox. Put it into a script on the server and write its path here"),
-            "missing": _t(f"{x} na serveri nie je", f"{x} is not on the server"), "not_exec": _t(f"{x} sa nedá spustiť, chýba právo x", f"{x} cannot be started, the right x is missing"),
+            "missing": _t(f"príkaz {x} na serveri nie je", f"the command {x} is not on the server"), "not_exec": _t(f"{x} sa nedá spustiť, chýba právo x", f"{x} cannot be started, the right x is missing"),
             "need_script": _t(f"za {x} patrí celá cesta ku skriptu", f"the whole path of a script belongs after {x}"), "not_safe": _t(f"{x} môže zmeniť aj niekto iný ako root, pod rootom sa nespustí", f"somebody else than root can change {x}, it does not run as root"),
             "time_daemon": _t(f"na serveri je {x}, s ntpdate by kolidoval. Odinštaluj ho v Základnej výbave", f"{x} is on the server, it is in the way of ntpdate. Uninstall it in the basic equipment"),
             "inside": _t(f"ten istý program je aj v zložitejšom riadku v {x}, ten ostane", f"the same program is also in a longer line in {x}, that one stays"),
@@ -426,6 +426,12 @@ def cron_why(value):
 
 @register.filter
 def missing_program(value):
-    """The program a link for installing can be made for."""
+    """The program that is not on the server; its package is said by the filter package."""
     code, _, x = value.partition(" ")
     return x if code == "missing" and re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x) else "cron" if code == "no_cron" else ""
+
+
+@register.filter
+def package(server, program):
+    from .. import offers
+    return offers.package(server, program)

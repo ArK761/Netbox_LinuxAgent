@@ -45,6 +45,12 @@ def known(servers):
     return dict(Server.objects.filter(pk__in=[x.pk for x in servers]).exclude(offers=None).values_list("name", "offers__digest"))
 
 
+def package(server, program):
+    """The package of this server with that program, "" = its list has none: a name that does not exist is never shown."""
+    text = _text(server.offers.digest) if server.offers_id else ""
+    return next((x for x in [program, *_inside().get(program, [])] if f"\n{x}\t" in text), "")
+
+
 def find(servers, word, most=50):
     """[{value, text}] of what can be installed there; by the name or by what it does. All the words have to be there."""
     words, have = word.lower().split(), known(servers)

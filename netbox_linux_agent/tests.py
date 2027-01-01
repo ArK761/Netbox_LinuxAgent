@@ -859,6 +859,9 @@ class BaseEquipment(Base):
 
     def test_cron_from_netbox(self):
         """Common cron with chosen servers (owner, 0.9.64): check, PIN + 2FA, apply exactly what was shown, put back."""
+        import hashlib
+
+        from . import offers
         from .models import CronEntry
 
         self.client.force_login(self.admin)
@@ -879,6 +882,12 @@ class BaseEquipment(Base):
         plan = {"rows": [{"name": "TimeSyncro", "state": "replace", "line": "*/5 * * * * root /usr/sbin/ntpdate -4 a.sk b.sk", "old": [{"file": "/etc/crontab", "line": "0 1 * * * root ntpdate <old>"}], "notes": ["time_daemon chrony"]},
                          {"name": "x", "state": "bad", "why": "missing ntpdate"}, {"state": "odd"}], "change": True, "digest": "d" * 64}
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
+        self.assertNotContains(self.client.get(tab), 'name="install"')  # no list of packages yet, so no name is guessed
+        for text, real in (("mc\tfiles", ""), ("ntpsec-ntpdate\tset time", "ntpsec-ntpdate"), ("ntpdate\told\nntpsec-ntpdate\tx", "ntpdate")):
+            offers.save(self.srv, hashlib.sha256(text.encode()).hexdigest(), text)
+            html = self.client.get(tab).content.decode()
+            self.assertEqual(re.findall(r'name="install" value="\d+:([^"]*)"', html), [real] if real else [])
+            self.assertEqual(f"Nainštalovať {real}</button>" in html, bool(real))
         for url in (page, tab):
             for text in ("ntpdate &lt;old&gt;", "na serveri je chrony", f'name="install" value="{self.srv.pk}:ntpdate"'):
                 self.assertContains(self.client.get(url), text)
