@@ -804,6 +804,17 @@ class BaseEquipment(Base):
             Server.objects.update(agent_version=__version__, base={**empty, **more})
             for page in (reverse("plugins:netbox_linux_agent:base_equipment"), reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk])):
                 (self.assertContains if done else self.assertNotContains)(self.client.get(page), "Hotovo, má všetko")
+        tab = reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk])  # not as if everything was right (owner, 0.9.75)
+        job = Job.objects.create(server=self.srv, action="base_check", status="running", params={"packages": [], "remove": ["ntp"]})
+        self.agent(f"job/{job.pk}/", {"status": "ok", "output": "NOTES: not_here", "base": {"notes": ["not_here ntp|ntpsec-ntpdate, python3-ntp"]}})
+        said, job = "ntp na serveri nie je, sú tam: ntpsec-ntpdate, python3-ntp", Job.objects.get()
+        self.assertEqual(job.detail, f"Chceš odinštalovať: ntp · {said} · Iba kontrola, nič sa nemení")
+        self.assertNotContains(self.client.get(reverse("plugins:netbox_linux_agent:job", args=[job.pk])), "not_here")
+        base = Server.objects.get().base
+        Server.objects.update(base={**base, "params": empty["params"]})
+        self.assertContains(self.client.get(tab), said)
+        self.assertNotContains(self.client.get(tab), "Hotovo, má všetko")
+        Job.objects.all().delete()
         for x in NOT_DONE:
             self.assertNotEqual(note_text(x + " a b"), x + " a b")
         self.client.post(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]), {"do": "own", "packages": "mc", "minutes": 5})

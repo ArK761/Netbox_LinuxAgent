@@ -2014,7 +2014,7 @@ class BaseEquipmentView(PluginView):
             own = srv.base_own
             rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)),
                          "own": bool(own or srv.mirror),
-                         "lacks": bool(b and (b.get("unknown") or b.get("conflicts") or any(x.split()[0] in NOT_DONE for x in b.get("notes", [])))), "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
+                         "lacks": bool(b and (b.get("unknown") or b.get("conflicts") or any(x.split()[0] in NOT_DONE for x in b.get("notes", [])))), "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "absent": any(x.startswith("not_here ") for x in b.get("notes", [])), "notes": [note_text(x) for x in b.get("notes", [])]})
         if not form:
             here, url = self.here(servers), offers.known(servers) and reverse("plugins:netbox_linux_agent:" + ("server_offers" if only else "offers"), args=[only.pk] if only else [])
             form = BaseOwnForm(common=common, here=here, url=url, initial={"minutes": common["minutes"], **only.base_own, "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here, url=url)
@@ -2304,6 +2304,7 @@ def note_text(note):
         "renamed": t(f"{rest.replace(' ', ' sa tu volá ', 1)}", f"{rest.replace(' ', ' is called here ', 1)}"),
         "similar": t(f"{rest.replace(' ', ' tu nie je, podobné: ', 1)}", f"{rest.replace(' ', ' is not here, similar: ', 1)}"),
         "must_stay": t(f"{name} sa neodinštaluje" + (f", server potrebuje: {why}" if why else ", závisia od neho iné balíky"), f"{name} is not uninstalled" + (f", the server needs: {why}" if why else ", other packages need it")),
+        "not_here": t(f"{name} na serveri nie je" + (f", sú tam: {why}" if why else ""), f"{name} is not on the server" + (f", there are: {why}" if why else "")),
         "no_package": t(f"{rest.replace(' ', ': ', 1)} nepatrí žiadnemu balíku, agent súbory nemaže", f"{rest.replace(' ', ': ', 1)} belongs to no package, the agent deletes no files"),
         "remove_only_apt": t("odinštalovanie ide iba na Debiane a Ubuntu", "uninstalling is only for Debian and Ubuntu"),
         "no_time": t("POZOR: serveru nebude nič nastavovať čas, kódy z mobilu časom prestanú sedieť", "WARNING: nothing will set the time of the server, codes from the phone stop working after a while"),

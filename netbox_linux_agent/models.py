@@ -337,7 +337,7 @@ class Job(models.Model):
     action = models.CharField(max_length=20)
     packages = models.JSONField(default=list, blank=True)
     params = models.JSONField(default=dict, blank=True)  # user, key, fp of the account actions
-    plan = models.JSONField(default=dict, blank=True)  # base_apply: what the check said would change, only to be shown, the agent does not get it
+    plan = models.JSONField(default=dict, blank=True)  # base_apply: what the check said would change, base_check: what it found; only to be shown, the agent does not get it
     status = models.CharField(max_length=10, default="queued")  # queued, sent, running, ok, failed, cancelled
     output = models.TextField(blank=True)
     user = models.ForeignKey(django_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
@@ -370,7 +370,16 @@ class Job(models.Model):
     def changes(self):
         """The basic equipment: only what really changes, never the whole wish (owner, 0.9.72)."""
         if self.action == "base_check":
-            return [t("Iba kontrola, nič sa nemení", "Only a check, nothing changes")]
+            from .views import note_text
+
+            p, rows = self.plan, []
+            if self.params.get("remove"):  # what was wanted has to be written there (owner, 0.9.75)
+                rows.append(t("Chceš odinštalovať: ", "To uninstall: ") + ", ".join(self.params["remove"]))
+            if p:
+                rows += [t("Po Použiť sa odinštaluje: ", "Apply will uninstall: ") + ", ".join(p["removes"] + p["drop"])] if p["removes"] or p["drop"] else []
+                rows += [t("Po Použiť sa nainštaluje: ", "Apply will install: ") + ", ".join(p["install"])] if p["install"] else []
+                rows += [note_text(x) for x in p["notes"]]
+            return rows + [t("Iba kontrola, nič sa nemení", "Only a check, nothing changes")]
         if self.action != "base_apply":
             return []
         p, rows = self.plan, [t("Odinštaluje: ", "Uninstalls: ") + (", ".join(self.packages) or t("nič", "nothing"))]
@@ -381,6 +390,11 @@ class Job(models.Model):
             rows += [f"ntpdate {self.params.get('time', '')}"] if p["cron"] else []
             rows += [t("Zrkadlo: ", "Mirror: ") + p["mirror"]] if p["mirror"] else []
         return rows
+
+    @property
+    def found(self):
+        """A check whose result is already told in words, the text of the agent would only repeat it."""
+        return self.action == "base_check" and self.status == "ok" and bool(self.plan)
 
     @classmethod
     def seen_by(cls, user):

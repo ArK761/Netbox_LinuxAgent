@@ -12,5 +12,5 @@
 {% elif job.action == 'dist_upgrade' and job.packages %}<p>{% t "Potvrdené na odstránenie" "Approved for removal" %}: {{ job.packages|join:", " }}</p>
 {% elif job.packages and not job.changes %}<p>{{ job.packages|join:", " }}</p>{% endif %}
 {% if job.status == 'queued' %}<p class="text-secondary">{% t "Agent si úlohu vyzdvihne pri najbližšom kontakte." "The agent takes the job at its next contact." %}</p>{% endif %}
-{% if job.output %}<div class="card"><pre class="m-0 p-3" style="white-space:pre-wrap">{{ job.output }}</pre></div>{% endif %}
+{% if job.output and not job.found %}<div class="card"><pre class="m-0 p-3" style="white-space:pre-wrap">{{ job.output }}</pre></div>{% endif %}
 {% endblock %}

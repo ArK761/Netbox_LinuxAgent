@@ -1153,7 +1153,7 @@ class BaseEquipment(unittest.TestCase):
             plan = lambda *names, **k: nla.base_plan({"packages": ["wanted"], "time": "", "minutes": 5, "remove": list(names), **k})  # noqa: E731
             self.assertEqual(plan("htop", "apachectl", "nothing")["drop"], ["apache2", "apache2-data", "htop"])
             self.assertEqual(plan("cover")["drop"], ["cover", "htop"])  # the package of this name and the one with the program
-            for name, note in (("sudo", "must_stay sudo|sudo"), ("lib", "must_stay lib|sudo"), ("base", "must_stay base|base"), ("swap", "must_stay swap|"), ("tool", "no_package tool /usr/local/bin/tool")):
+            for name, note in (("sudo", "must_stay sudo|sudo"), ("lib", "must_stay lib|sudo"), ("base", "must_stay base|base"), ("swap", "must_stay swap|"), ("tool", "no_package tool /usr/local/bin/tool"), ("nothing", "not_here nothing|"), ("apache", "not_here apache|apache2, apache2-data")):
                 res = plan(name)
                 self.assertEqual((res["drop"], res["notes"]), ([], [note]), name)
             self.assertIn("no_time", plan("chrony")["notes"])
@@ -2182,7 +2182,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.74", "4e9baab8c6148a25566e256a484334d82121886cffe58c3a65b6219279e380b0"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.75", "6d2b6d0e27957838c288d2dc06d1f3128ffbd4e8740a7f3acbbe723d86f40f29"))
 
 
 class RequirementsFile(unittest.TestCase):

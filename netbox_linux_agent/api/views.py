@@ -301,7 +301,10 @@ class JobView(AgentView):
                 if status == "ok" and not srv.active_job:
                     Job.objects.create(server=srv, action="cron_check", user=job.user, params={"entries": srv.cron_want()})
             elif job.action in Job.BASE_ACTIONS and isinstance(data.get("base"), dict):
-                Server.objects.filter(pk=self.server.pk).update(base=clean_base(data["base"], job.params))
+                base = clean_base(data["base"], job.params)
+                Server.objects.filter(pk=self.server.pk).update(base=base)
+                if job.action == "base_check":  # the job says what it found (owner, 0.9.75)
+                    Job.objects.filter(pk=job.pk).update(plan={k: base[k] for k in ("install", "removes", "drop", "notes")})
             elif job.action in Job.CRON_ACTIONS and isinstance(data.get("base"), dict):
                 said, srv = data["base"].get("cron"), Server.objects.get(pk=self.server.pk)
                 copy = str(said.get("backup") or "")[:60] if isinstance(said, dict) and "backup" in said else None  # without a new one the last copy stays

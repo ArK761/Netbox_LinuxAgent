@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.74"
+VERSION = "0.9.75"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -4563,6 +4563,8 @@ def drop_plan(names, have_now, wanted, notes):
         found, path = find_package(name, have_now)
         if path and not found:
             notes.append("no_package %s %s" % (name, path))  # a file without a package: the agent deletes no files
+        elif not found:  # never as if everything was right (owner, 0.9.75)
+            notes.append("not_here %s|%s" % (name, ", ".join(sorted((x for x in have_now if name in x), key=lambda x: (not x.startswith(name), len(x), x))[:6])))
         wish += found
     wish = sorted(set(wish))
     if not wish:

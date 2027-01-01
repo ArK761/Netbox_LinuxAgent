@@ -1,5 +1,4 @@
-# 0.9.74
+# 0.9.75
 
-- Z cronu sa dá cez NetBox zmazať **aj riadok s `#`**
-- PIN sa pýta hneď pod riadkom, ktorý mažeš
+- Kontrola pri Inštalovať / Odinštalovať napíše, **čo chceš odinštalovať**, a keď to na serveri nie je, povie to a ukáže podobné balíky, ktoré tam sú. Predtým ukázala zelené „Hotovo, má všetko“
 - **Treba aktualizovať agenta**
