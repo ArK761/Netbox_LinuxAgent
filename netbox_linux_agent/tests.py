@@ -716,10 +716,10 @@ class BaseEquipment(Base):
         self.client.post(url, {"do": "apply", **srv})
         self.assertEqual(Job.objects.count(), 2)  # another wish needs a new check
         mine = url + f"?server={self.srv.pk}"  # its own mirror is only for this server
-        self.client.post(mine, {"do": "mirror", "mirror": "file:/x"})
+        self.client.post(mine, {"do": "own", "minutes": 5, "mirror": "file:/x"})
         self.srv.refresh_from_db()
         self.assertEqual(self.srv.mirror, "")
-        self.client.post(mine, {"do": "mirror", "mirror": "http://mirror.firma.sk/debian"})
+        self.client.post(mine, {"do": "own", "minutes": 5, "mirror": "http://mirror.firma.sk/debian"})
         self.client.post(mine, {"do": "check", **srv})
         job = Job.objects.latest("pk")
         self.assertEqual(job.params["mirrors"], {"debian": "http://mirror.firma.sk/debian", "ubuntu": "http://mirror.firma.sk/debian"})
@@ -731,6 +731,56 @@ class BaseEquipment(Base):
         self.assertEqual(Job.objects.count(), 2)
         self.client.force_login(get_user_model().objects.create_user("bob"))
         self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_own_settings_and_uninstalling(self):
+        """Every server can differ and anything can be uninstalled, on test servers and with PIN + 2FA (owner, 0.9.62)."""
+        self.client.force_login(self.admin)
+        url = reverse("plugins:netbox_linux_agent:base_equipment")
+        mine, common = url + f"?server={self.srv.pk}", {"do": "save", "base_time": "time.sk", "base_minutes": 5}
+        want = lambda: Server.objects.get(pk=self.srv.pk).base_want(Settings.load().base_params)  # noqa: E731
+        self.agent("checkin/", {"version": "0.9.61"})
+        self.client.post(url, {**common, "base_packages": ["mc", "htop"], "base_remove": ["htop"]})
+        self.client.post(url, {**common, "base_packages": ["mc"], "base_remove": ["a b;c"]})
+        self.assertEqual(Settings.load().base_remove, "")
+        self.client.post(url, {**common, "base_packages": ["mc", "htop"], "base_remove": ["telnetd", "ftp"]})
+        self.assertEqual((want()["packages"], want().get("remove")), (["mc", "htop"], None))  # not a test server
+        self.assertContains(self.client.get(url), "iba na testovacích")
+        Server.objects.update(testing=True)
+        self.assertEqual(want()["remove"], ["telnetd", "ftp"])
+        self.client.post(url, {"do": "check", "pk": self.srv.pk})
+        self.assertEqual(Job.objects.count(), 0)  # an old agent would not uninstall
+        for bad in ({"packages": ["x"], "remove": ["x"]}, {"remove": ["-x"]}, {"time": "x y"}, {"minutes": 7}):
+            self.client.post(mine, {"do": "own", "minutes": 5, **bad})
+        self.assertEqual(Server.objects.get().base_own, {})
+        self.client.post(mine, {"do": "own", "minutes": 10, "packages": ["nmap", "ftp"], "remove": ["mc"], "skip": ["telnetd"], "time": "10.0.0.1"})
+        self.assertEqual({k: want().get(k) for k in ("packages", "remove", "time", "minutes")}, {"packages": ["htop", "nmap", "ftp"], "remove": ["mc"], "time": "10.0.0.1", "minutes": 10})
+        self.client.post(mine, {"do": "own", "minutes": 5, "no_time": "on", "remove": ["mc"]})
+        self.assertEqual(want()["time"], "")
+        for page in (url, mine):
+            self.assertEqual(self.client.get(page).status_code, 200)
+        self.assertContains(self.client.get(url), "Má vlastné nastavenie")
+
+        self.agent("checkin/", {"version": "0.9.62"})
+        self.client.post(mine, {"do": "check", "pk": self.srv.pk})
+        job = self.agent("checkin/", {"version": "0.9.62"})["job"]
+        self.assertEqual(job["params"]["remove"], ["telnetd", "ftp", "mc"])
+        self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"drop": ["mc", "mc-data"], "notes": ["must_stay sudo|sudo", "no_package tool /usr/local/bin/tool"]}})
+        page = self.client.get(mine)
+        for text in ("mc, mc-data", "server potrebuje: sudo", "agent súbory nemaže", 'data-pin="2"'):
+            self.assertContains(page, text)
+        apply = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
+        with apply("Wrong PIN."):
+            self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
+        srv = Server.objects.get()
+        self.assertIsNone(views.queue(srv, "base_apply", ["mc"], None, srv.base_want(Settings.load().base_params))[0])
+        self.assertEqual(Job.objects.count(), 1)
+        with apply(""):
+            self.client.post(mine, {"do": "apply", "pk": self.srv.pk, "packages": "sudo"})
+            self.assertEqual(Job.objects.latest("pk").packages, ["mc", "mc-data"])
+            Job.objects.latest("pk").delete()
+            Server.objects.update(testing=False)
+            self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
+        self.assertEqual(Job.objects.count(), 1)
 
 PGP_KEY = """-----BEGIN PGP PUBLIC KEY BLOCK-----
 

@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.61"
+VERSION = "0.9.62"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -4019,6 +4019,77 @@ def simulate(names, action="install"):
     return code == 0, [x.split()[1] for x in out.splitlines() if x.startswith("Remv ")]
 
 
+# What nobody uninstalls from NetBox: without it the server does not start, nobody gets in or the agent is gone. Packages the distribution calls
+# essential or required and the shells of the accounts come on top.
+KEEP_PACKAGES = (r"^(linux-(image|modules|generic|virtual|base|firmware|signed|raspi|kvm|aws|azure|gcp).*|grub.*|shim.*|efibootmgr|systemd(?!-timesyncd).*|libsystemd.*|udev|dbus.*|init|init-system-helpers|"
+                 r"openssh-.*|ssh|sudo.*|libpam.*|libnss-.*|sssd.*|python3|python3-minimal|python3\.\d+(-minimal)?|libpython3.*|cron|cron-daemon-common|cronie|systemd-cron|apt|apt-utils|dpkg|"
+                 r"ca-certificates|openssl|qrencode|iproute2|ifupdown.*|netplan.*|network-manager|networkd-dispatcher|isc-dhcp-client|dhcpcd.*|resolvconf|openresolv|"
+                 r"initramfs-tools.*|dracut.*|lvm2|cryptsetup.*|mdadm|multipath-tools|open-iscsi|kmod|e2fsprogs|xfsprogs|btrfs-progs|zfs.*|passwd|login|adduser|bash|dash|tzdata)\Z")
+
+
+def owners(path):
+    """The packages a file belongs to. /usr/bin/x may be written down as /bin/x."""
+    names = {path, os.path.realpath(path)}
+    names |= {x[4:] for x in names if x.startswith("/usr/")} | {"/usr" + x for x in names if x.startswith(("/bin/", "/sbin/", "/lib"))}
+    res = set()
+    for x in sorted(names):
+        for line in run(["dpkg", "-S", "--", x], 60)[1].splitlines():
+            who, _, file = line.partition(": ")
+            if file == x and not line.startswith("diversion "):
+                res |= {re.sub(r":.*", "", y.strip()) for y in who.split(",")}
+    return res
+
+
+def find_package(name, have_now):
+    """(packages, path): a package, a program and a service of this name on this server. All of them: nginx may be only a cover of nginx-light."""
+    unit = name if name.endswith(".service") else name + ".service"
+    found = [shutil.which(name, path=ENV["PATH"] + ":/usr/games"), run(["systemctl", "show", "-p", "FragmentPath", "--value", "--", unit], 20)[1].strip()]
+    found = [x for x in found if x and x.startswith("/") and os.path.exists(x)]
+    return sorted(({name} | {y for x in found for y in owners(x)}) & set(have_now)), (found or [""])[0]
+
+
+def removal(names):
+    """(possible, [what goes]) of apt-get remove; a removal that would install something else is not the one that was wanted."""
+    code, out = run(["apt-get", "-s", "remove"] + names, 300)
+    return code == 0 and not re.search(r"^Inst ", out, re.M), sorted({x.split()[1].split(":")[0] for x in out.splitlines() if x.startswith("Remv ")})
+
+
+def protected(gone, wanted):
+    """Which of these packages have to stay."""
+    rows = [x.split("\t") for x in run(["dpkg-query", "-W", "-f", "${Package}\t${Essential}\t${Priority}\t${Protected}\n", "--"] + gone)[1].splitlines()]
+    hard = {r[0] for r in rows if len(r) != 4 or "yes" in (r[1], r[3]) or r[2] == "required"}
+    return [x for x in gone if x in hard or x in wanted or re.match(KEEP_PACKAGES, x)]
+
+
+def drop_plan(names, have_now, wanted, notes):
+    """All packages that would go away; nothing is changed. What cannot go stays and the reason is in the notes."""
+    wish, good = [], []
+    for name in names:
+        found, path = find_package(name, have_now)
+        if path and not found:
+            notes.append("no_package %s %s" % (name, path))  # a file without a package: the agent deletes no files
+        wish += found
+    wish = sorted(set(wish))
+    if not wish:
+        return []
+    wanted = wanted | {y for x in {u.pw_shell for u in pwd.getpwall()} if os.path.exists(x) for y in owners(x)}  # nobody loses the shell
+    possible, gone = removal(wish)
+    if possible and not protected(gone, wanted):  # mostly everything is right at once
+        return gone
+    for x in wish:
+        possible, gone = removal([x])
+        keep = protected(gone, wanted) if gone else []
+        if not possible or keep:
+            notes.append("must_stay %s|%s" % (x, ", ".join(keep)))
+        else:
+            good.append(x)
+    possible, gone = removal(good) if good else (True, [])
+    if not possible or gone and protected(gone, wanted):
+        notes.append("must_stay %s|" % ", ".join(good))
+        return []
+    return gone
+
+
 def base_params(params):
     """The wish from NetBox, everything checked again here."""
     names = params.get("packages") or []
@@ -4027,6 +4098,9 @@ def base_params(params):
     server, minutes = params.get("time") or "", params.get("minutes")
     if server and (not isinstance(server, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z", server) or minutes not in CRON_TIMES):
         raise ValueError("bad time server")
+    drop = params.get("remove") or []
+    if not isinstance(drop, list) or len(drop) > 100 or not all(isinstance(x, str) and re.match(r"^[a-z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in drop) or set(drop) & set(names):
+        raise ValueError("bad name of a package to remove")
     return list(dict.fromkeys(names)), server, minutes
 
 
@@ -4273,12 +4347,21 @@ def base_plan(params):
             need = [x for x in need if x not in bad]
             if bad & {"cron", "ntpdate", "ntpsec-ntpdate"}:
                 removes, cron = [], False
-    return {"install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
+    drop = []
+    if params.get("remove"):
+        if manager() != "apt":
+            notes.append("remove_only_apt")
+        else:
+            daemons = {x for x, roles in have_now.items() if x in TIME_DAEMONS or "time-daemon" in roles}
+            drop = [x for x in drop_plan([x for x in params["remove"] if x not in removes], have_now, set(names) | ({"ntpdate", "ntpsec-ntpdate"} if server else set()), notes) if x not in removes]
+            if not server and daemons and daemons <= set(drop):
+                notes.append("no_time")
+    return {"drop": drop, "install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
             "sources": ["%s (%s)" % (re.sub(r"//[^/@]*@", "//***@", u), origin or "?") for u, origin, _main in repositories()] if manager() == "apt" else []}
 
 
 def base_text(plan):
-    rows = [("MIRROR", plan["mirror"].get("from", []) + ["->", plan["mirror"]["to"]] if plan["mirror"] else []), ("INSTALLING", plan["install"]), ("NOT IN THE REPOSITORIES", plan["unknown"]), ("REMOVING", plan["removes"]),
+    rows = [("MIRROR", plan["mirror"].get("from", []) + ["->", plan["mirror"]["to"]] if plan["mirror"] else []), ("INSTALLING", plan["install"]), ("NOT IN THE REPOSITORIES", plan["unknown"]), ("REMOVING", plan["removes"] + plan["drop"]),
             ("CONFLICTS, skipped", ["%s (%s)" % (c["name"], ", ".join(c["with"]) or "cannot be installed") for c in plan["conflicts"]]), ("NOTES", plan["notes"])]
     text = ["%s: %s" % (title, " ".join(x)) for title, x in rows if x] + (["CRON: ntpdate, %s" % plan["time"]] if plan["cron"] else [])
     return "\n".join(text) or "nothing to do"
@@ -4292,7 +4375,7 @@ def time_cron(server, minutes):
 def base_apply(params, approved, progress):
     """Exactly what NetBox showed. The time daemon goes away only after ntpdate really got an answer from the server."""
     plan, out = base_plan(params), []
-    if not set(plan["removes"]) <= set(approved):
+    if not set(plan["removes"] + plan["drop"]) <= set(approved):
         return "failed", "something else would be removed now than you approved, nothing changed. Check it again.\n\n" + base_text(plan)
 
     def step(cmd):
@@ -4326,6 +4409,12 @@ def base_apply(params, approved, progress):
             if not step(["apt-get"] + [o for o in APT_OPTS if o != "--no-remove"] + ["remove"] + plan["removes"]):
                 return "failed", "\n".join(out)
         step(["ntpdate", "-4", server])
+    if plan["drop"]:  # the settings of the packages stay, and nothing but what was shown goes away
+        possible, gone = removal(plan["drop"])
+        if not possible or not set(gone) <= set(plan["drop"]):
+            return "failed", "\n".join(out) + "\nsomething else would be removed now, the packages stay: " + " ".join(sorted(set(gone) - set(plan["drop"])))
+        if not step(["apt-get"] + [o for o in APT_OPTS if o != "--no-remove"] + ["remove"] + plan["drop"]):
+            return "failed", "\n".join(out)
     return "ok", "\n".join(out) or "nothing to do"
 
 

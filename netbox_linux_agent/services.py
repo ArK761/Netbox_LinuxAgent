@@ -24,7 +24,7 @@ def _strs(value, limit=100, n=300):
 def clean_base(plan, params):
     """The plan of the basic equipment from an agent, together with the wish it belongs to."""
     m = plan["mirror"] if isinstance(plan.get("mirror"), dict) else {}
-    return {**{k: _strs(plan.get(k), 200, 200) for k in ("install", "unknown", "removes", "notes")}, "cron": bool(plan.get("cron")), "time": _s(plan.get("time"), 253),
+    return {**{k: _strs(plan.get(k), 200, 200) for k in ("install", "unknown", "removes", "drop", "notes")}, "cron": bool(plan.get("cron")), "time": _s(plan.get("time"), 253),
             "conflicts": [{"name": _s(c.get("name")), "with": _strs(c.get("with"), 50, 200)} for c in _dicts(plan.get("conflicts"), 100)], "params": params,
             "sources": _strs(plan.get("sources"), 100, 300),
             "mirror": {"from": _strs(m.get("from"), 20, 300), "to": _s(m.get("to"), 200)} if m.get("to") else {}}

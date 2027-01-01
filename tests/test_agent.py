@@ -1097,6 +1097,47 @@ class BaseEquipment(unittest.TestCase):
             self.assertFalse(os.path.exists(d + "/time"))
             self.assertFalse([x for x in done if "remove" in x])
 
+    def test_uninstall(self):
+        """A package, a program or a service (owner, 0.9.62); never what the server or the login stands on, never a file."""
+        needs = {"htop": ["htop"], "apache2": ["apache2", "apache2-data"], "lib": ["lib", "sudo"], "wanted": ["wanted"], "swap": ["swap"], "sudo": ["sudo"], "base": ["base"]}
+        with tempfile.TemporaryDirectory() as d:
+            done = self.on(d, have=(*needs, "apache2-data", "chrony", "cover"))
+            ways = {"/usr/sbin/apachectl": {"apache2"}, "/usr/bin/cover": {"htop"}, "/usr/local/bin/tool": set()}
+
+            def run(cmd, *a, **k):
+                if cmd[:3] == ["apt-get", "-s", "remove"]:
+                    gone = sorted({y for x in cmd[3:] for y in needs.get(x, [x])})
+                    return 0, "".join("Remv %s [1]\n" % x for x in gone) + ("Inst other (1)\n" if "swap" in cmd else "")
+                if cmd[0] == "dpkg-query":
+                    return 0, "".join("%s\t%s\toptional\t\n" % (x, "yes" if x == "base" else "no") for x in cmd[cmd.index("--") + 1:])
+                return 0, ""
+            for name, value in (("run", run), ("owners", lambda p: ways.get(p, set())), ("KEEP_PACKAGES", nla.KEEP_PACKAGES)):
+                self.enterContext(mock.patch.object(nla, name, value))
+            self.enterContext(mock.patch.object(nla.shutil, "which", lambda n, path="": next((x for x in ways if x.endswith("/" + n)), None)))
+            self.enterContext(mock.patch.object(nla.os.path, "exists", lambda x, real=os.path.exists: x in ways or real(x)))
+            plan = lambda *names, **k: nla.base_plan({"packages": ["wanted"], "time": "", "minutes": 5, "remove": list(names), **k})  # noqa: E731
+            self.assertEqual(plan("htop", "apachectl", "nothing")["drop"], ["apache2", "apache2-data", "htop"])
+            self.assertEqual(plan("cover")["drop"], ["cover", "htop"])  # the package of this name and the one with the program
+            for name, note in (("sudo", "must_stay sudo|sudo"), ("lib", "must_stay lib|sudo"), ("base", "must_stay base|base"), ("swap", "must_stay swap|"), ("tool", "no_package tool /usr/local/bin/tool")):
+                res = plan(name)
+                self.assertEqual((res["drop"], res["notes"]), ([], [note]), name)
+            self.assertIn("no_time", plan("chrony")["notes"])
+            self.assertEqual(plan("chrony", time="time.example")["drop"], [])  # goes with the time, after the server answered
+            self.assertEqual(done, [])
+            wish = {"packages": [], "time": "", "minutes": 5, "remove": ["apache2"]}
+            self.assertEqual(nla.base_apply(wish, ["apache2"], None)[0], "failed")  # apache2-data was not shown
+            self.assertEqual(done, [])
+            self.assertEqual(nla.base_apply(wish, ["apache2", "apache2-data"], None)[0], "ok")
+            self.assertEqual((done[0][-3:], len(done)), (["remove", "apache2", "apache2-data"], 1))
+            for bad in (["-o"], ["a;b"], "mc", [1], ["wanted"]):
+                self.assertRaises(ValueError, plan, **{"remove": bad}) if isinstance(bad, str) else self.assertRaises(ValueError, plan, *bad)
+
+    def test_what_has_to_stay(self):
+        for x in ("linux-image-amd64", "systemd", "openssh-server", "sudo", "python3", "python3.13-minimal", "libpam-google-authenticator", "grub-pc", "cron", "apt", "netplan.io", "bash"):
+            self.assertRegex(x, nla.KEEP_PACKAGES)
+        for x in ("systemd-timesyncd", "ntp", "apache2", "python3-pip", "vim", "nmap", "telnetd", "crony"):
+            self.assertNotRegex(x, nla.KEEP_PACKAGES)
+
     def test_only_checked_values(self):
         for bad in ({"packages": ["-o"]}, {"packages": ["a;b"]}, {"packages": ["a\n"]}, {"packages": "mc"}, {"time": "x y", "minutes": 5}, {"time": "x\n* * * * * root id", "minutes": 5},
                     {"time": "x", "minutes": 7}, {"time": "-x", "minutes": 5}, {"time": "x", "minutes": "5"}):
@@ -1920,7 +1961,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.61", "ab773c334d56121bd48fc344ae4ea8bcb2c221955dc36b7dbcd864d066253889"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.62", "f12e0579588974a121fef387f48562ebec763589c47ca1e65d5512fc6a6408f8"))
 
 
 class RequirementsFile(unittest.TestCase):

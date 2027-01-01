@@ -9,6 +9,7 @@ from django import forms
 from utilities.forms.fields import DynamicModelChoiceField
 from virtualization.models import VirtualMachine
 
+from .catalog import PROGRAMS
 from . import access, logins, pgp, times
 from .accounts import can_manage, pin_installed
 from .companies import group_paths
@@ -154,6 +155,94 @@ def package_names(value):
     return " ".join(dict.fromkeys(names))
 
 
+class Pick(forms.SelectMultiple):
+    """Names of packages: offered while typing (catalog.py, base_equipment.html), any other can be typed. In the database a text with spaces."""
+
+    def __init__(self, more=()):
+        super().__init__(attrs={"class": "no-ts form-select", "data-pick": "1"})
+        self.more = more  # [(name, text)] only for this field
+
+    def value_from_datadict(self, data, files, name):
+        return " ".join(data.getlist(name) if hasattr(data, "getlist") else [data.get(name) or ""])
+
+    def format_value(self, value):
+        value = value.replace(",", " ").split() if isinstance(value, str) else list(value or [])
+        texts = {**dict(self.more), **{k: f"{k} – {t(*v)}" for k, v in PROGRAMS.items()}}
+        self.choices = sorted({**texts, **{x: texts.get(x, x) for x in value}}.items())
+        return value
+
+
+def both(one, two):
+    """The same name cannot be installed and uninstalled."""
+    same = set(one.split()) & set(two.split())
+    if same:
+        raise forms.ValidationError(t("To isté nemôže byť nainštalované aj odinštalované: ", "The same cannot be installed and uninstalled: ") + ", ".join(sorted(same)))
+
+
+def time_server(value):
+    value = value.strip()
+    if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", value):
+        raise forms.ValidationError(t("Zadaj názov alebo IPv4 adresu.", "Write a name or an IPv4 address."))
+    return value
+
+
+class BaseOwnForm(forms.Form):
+    """What is different on one server (Server.base_own, owner, 0.9.62)."""
+    packages, remove, skip = (forms.CharField(required=False) for _ in range(3))
+    time = forms.CharField(required=False, max_length=253)
+    minutes = forms.TypedChoiceField(coerce=int, choices=[(x, str(x)) for x in (5, 10, 15, 30, 60)])
+    no_time = forms.BooleanField(required=False)
+    mirror = forms.CharField(required=False, max_length=200)
+
+    def __init__(self, *args, common, here=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        for name, widget in (("packages", Pick()), ("remove", Pick(here)), ("skip", Pick())):
+            self.fields[name].widget = widget
+        self.fields["skip"].widget.attrs["data-pick"] = "common"
+        names = common["packages"] + common.get("remove", [])
+        self.fields["skip"].widget.format_value = lambda value: self._skip(value, names)
+        for name, label, hint in (
+                ("packages", t("Navyše nainštalovať", "Install besides"), t("Iba na tomto serveri.", "Only on this server.")),
+                ("remove", t("Navyše odinštalovať", "Uninstall besides"), t("Balík, služba alebo binárka. Iba na tomto serveri.", "A package, a service or a program. Only on this server.")),
+                ("skip", t("Tu nerobiť", "Not here"), t("Čo zo spoločného nastavenia tu neplatí.", "What of the common settings is not valid here.")),
+                ("time", t("Vlastný časový server", "Own time server"), t("Prázdne = spoločný.", "Empty = the common one.") + (f" ({common['time']})" if common["time"] else "")),
+                ("minutes", t("Čas každých (minút)", "Time every (minutes)"), ""),
+                ("no_time", t("Čas tu neriešiť", "Leave the time alone here"), ""),
+                ("mirror", t("Vlastné zrkadlo", "Own mirror"), t("Napríklad zrkadlo firmy. Prázdne = spoločné zrkadlo.", "For example the mirror of a company. Empty = the common mirror."))):
+            self.fields[name].label, self.fields[name].help_text = label, hint
+
+    def _skip(self, value, names):
+        value = value.split() if isinstance(value, str) else list(value or [])
+        self.fields["skip"].widget.choices = [(x, x) for x in dict.fromkeys(names + value)]
+        return value
+
+    def clean_packages(self):
+        return package_names(self.cleaned_data["packages"])
+
+    def clean_remove(self):
+        return package_names(self.cleaned_data["remove"])
+
+    def clean_skip(self):
+        return package_names(self.cleaned_data["skip"])
+
+    def clean_time(self):
+        return time_server(self.cleaned_data["time"])
+
+    def clean_mirror(self):
+        return mirror_url(self.cleaned_data["mirror"])
+
+    def clean(self):
+        d = self.cleaned_data
+        both(d.get("packages", ""), d.get("remove", ""))
+        return d
+
+    def own(self):
+        """For Server.base_own, {} = nothing is different."""
+        d = self.cleaned_data
+        res = {**{k: d[k].split() for k in ("packages", "remove", "skip") if d[k]}, **({"no_time": True} if d["no_time"] else {"time": d["time"], "minutes": d["minutes"]} if d["time"] else {})}
+        return res
+
+
 class BaseEquipmentForm(forms.ModelForm):
     """What every server should have."""
 
@@ -163,12 +252,12 @@ class BaseEquipmentForm(forms.ModelForm):
 
     class Meta:
         model = Settings
-        fields = ("base_debian", "base_ubuntu", "base_packages", "base_time", "base_minutes")
-        widgets = {"base_packages": forms.Textarea(attrs={"rows": 2})}
+        fields = ("base_debian", "base_ubuntu", "base_packages", "base_remove", "base_time", "base_minutes")
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, here=(), **kwargs):
         super().__init__(*args, **kwargs)
         st = self.instance
+        self.fields["base_packages"].widget, self.fields["base_remove"].widget = Pick(), Pick(here)
         lists = mirrors()
         used = [x for x in (st.base_debian, st.base_ubuntu) if x]
         self.fields["country"].choices = [("", "—")] + [(c, c) for c in lists]
@@ -182,7 +271,8 @@ class BaseEquipmentForm(forms.ModelForm):
             self.fields[name].widget.attrs["class"] = "no-ts form-select"
         for name, label, hint in (
                 ("base_debian", t("Zrkadlo pre Debian", "Mirror for Debian"), hint), ("base_ubuntu", t("Zrkadlo pre Ubuntu", "Mirror for Ubuntu"), hint),
-                ("base_packages", t("Balíky", "Packages"), t("Názvy oddelené medzerou. Čo na serveri už je, sa preskočí.", "Names with spaces between them. What a server already has is skipped.")),
+                ("base_packages", t("Nainštalovať", "Install"), t("Začni písať a vyber. Čo v zozname nie je, dopíš a stlač Enter. Čo na serveri už je, sa preskočí.", "Start typing and choose. Type what is not in the list and press Enter. What a server already has is skipped.")),
+                ("base_remove", t("Odinštalovať", "Uninstall"), t("Balík, služba alebo binárka. Zatiaľ iba na testovacích serveroch. Nastavenia programu na serveri ostanú.", "A package, a service or a program. Only on test servers for now. The settings of the program stay on the server.")),
                 ("base_time", t("Časový server", "Time server"), t("Adresa pre ntpdate v crone. Prázdne = čas sa nerieši.", "Address for ntpdate in cron. Empty = the time is left alone.")),
                 ("base_minutes", t("Čas každých (minút)", "Time every (minutes)"), "")):
             self.fields[name].label, self.fields[name].help_text = label, hint
@@ -199,11 +289,16 @@ class BaseEquipmentForm(forms.ModelForm):
     def clean_base_packages(self):
         return package_names(self.cleaned_data["base_packages"])
 
+    def clean_base_remove(self):
+        return package_names(self.cleaned_data["base_remove"])
+
+    def clean(self):
+        d = super().clean() or self.cleaned_data
+        both(d.get("base_packages") or "", d.get("base_remove") or "")
+        return d
+
     def clean_base_time(self):
-        value = self.cleaned_data["base_time"].strip()
-        if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", value):
-            raise forms.ValidationError(t("Zadaj názov alebo IPv4 adresu.", "Write a name or an IPv4 address."))
-        return value
+        return time_server(self.cleaned_data["base_time"])
 
 
 class SourceForm(forms.ModelForm):

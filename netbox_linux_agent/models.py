@@ -53,6 +53,7 @@ class Settings(models.Model):
     agent_source = models.TextField(blank=True, default="", editable=False)
     # basic equipment of a server (BaseEquipmentView)
     base_packages = models.TextField(blank=True, default="mc wget curl htop net-tools tcpdump")
+    base_remove = models.TextField(blank=True, default="")
     base_time = models.CharField(max_length=253, blank=True, default="")
     base_minutes = models.PositiveSmallIntegerField(default=5, choices=[(x, str(x)) for x in (5, 10, 15, 30, 60)])
     base_debian = models.CharField(max_length=200, blank=True, default="")  # mirrors
@@ -93,7 +94,8 @@ class Settings(models.Model):
 
     @property
     def base_params(self):
-        return {"packages": list(dict.fromkeys(self.base_packages.split())), "time": self.base_time, "minutes": self.base_minutes,
+        remove = list(dict.fromkeys(self.base_remove.split()))
+        return {**({"remove": remove} if remove else {}), "packages": list(dict.fromkeys(self.base_packages.split())), "time": self.base_time, "minutes": self.base_minutes,
                 "mirrors": {"debian": self.base_debian, "ubuntu": self.base_ubuntu}}
 
     @property
@@ -126,6 +128,7 @@ class Server(models.Model):
     no_update_since = models.DateTimeField(null=True, blank=True, editable=False)  # switched on or last confirmed
     mirror = models.CharField(max_length=200, blank=True, default="", editable=False)  # own mirror of this server instead of the common one
     base = models.JSONField(default=dict, blank=True, editable=False)  # what base_check found: plan + params
+    base_own = models.JSONField(default=dict, blank=True, editable=False)  # what is different on this server: {packages, remove, skip, time, minutes, no_time}
     frozen = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account: {by, at, state, left}}, NetBox does not change them at all
     ignored = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account of the system: what the administrator does not want to see}
     # reported by the agent
@@ -177,6 +180,23 @@ class Server(models.Model):
     def forget_waiting(cls):
         """Whoever asked for approval and has been silent for a day, asks again when it comes back."""
         cls.objects.filter(status="pending", last_seen__lt=timezone.now() - timedelta(days=1)).delete()
+
+    def base_want(self, common):
+        """The wish for this server: the common one and what is different here (owner, 0.9.62). The own one is stronger."""
+        own = self.base_own
+        plus, minus, skip = (own.get(k, []) for k in ("packages", "remove", "skip"))
+        packages = [x for x in common["packages"] if x not in {*skip, *minus}] + plus
+        remove = [x for x in common.get("remove", []) if x not in {*skip, *packages}] + minus
+        want = {**{k: v for k, v in common.items() if k != "remove"}, "packages": list(dict.fromkeys(packages))}
+        if remove and self.testing:  # uninstalling is only for test servers until the owner releases it
+            want["remove"] = list(dict.fromkeys(remove))
+        if self.mirror:
+            want["mirrors"] = {"debian": self.mirror, "ubuntu": self.mirror}
+        if own.get("no_time"):
+            want["time"] = ""
+        elif own.get("time"):
+            want.update(time=own["time"], minutes=own["minutes"])
+        return want
 
     @classmethod
     def free_name(cls, base):
@@ -315,7 +335,7 @@ class Job(models.Model):
             p = self.params
             if p.get("kernel"):
                 return p["kernel"]
-            return " · ".join(x for x in (" ".join(p.get("packages", [])), f"ntpdate {p['time']}" if p.get("time") else "", *filter(None, (p.get("mirrors") or {}).values()), "- " + " ".join(self.packages) if self.packages else "") if x)
+            return " · ".join(x for x in (" ".join(p.get("packages", [])), f"ntpdate {p['time']}" if p.get("time") else "", *filter(None, (p.get("mirrors") or {}).values()), "- " + " ".join(self.packages) if self.packages else "", "- " + " ".join(p["remove"]) if p.get("remove") and not self.packages else "") if x)
         return ", ".join(self.packages)
 
     @classmethod

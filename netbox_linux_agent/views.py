@@ -24,7 +24,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 
 from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ops, ownpin, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
-from .forms import (BaseEquipmentForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
+from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
 from .i18n import clock, date, stamp, t
 from .models import PIN_MANY, AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
@@ -145,6 +145,11 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
         if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
+        if action == "base_apply" and (params or {}).get("remove"):  # uninstalling (owner, 0.9.62)
+            if not now.testing:
+                return None, t("Odinštalovanie ide zatiaľ iba na testovacích serveroch.", "Uninstalling works only on test servers for now.")
+            if now.base.get("drop") and not confirmed:
+                return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
         job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
@@ -1989,54 +1994,68 @@ class BaseEquipmentView(PluginView):
     perm = "manage_server"
 
     @staticmethod
-    def want(srv, params):
-        """The wish for this server: the common one, only with its own mirror when it has some."""
-        return {**params, "mirrors": {"debian": srv.mirror, "ubuntu": srv.mirror}} if srv.mirror else params
+    def here(servers):
+        """What can be uninstalled is offered too: packages and services of these servers."""
+        names = {n: f"{n} – {x[:80]}" if x else n for n, x in Package.objects.filter(server__in=servers).order_by("name").values_list("name", "summary").distinct()[:20000]}
+        for srv in servers:
+            for x in srv.services:
+                names.setdefault(x["name"].removesuffix(".service"), x["name"].removesuffix(".service") + " – " + t("služba", "a service"))
+        return [(k, v) for k, v in names.items() if re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", k)]
+
+    def one(self, request):
+        """The server of ?server=, None = the page of all."""
+        only = request.GET.get("server", "")
+        return get_object_or_404(Server, pk=only, status="approved") if only.isdecimal() else None
 
     def get(self, request, form=None):
-        common, only = Settings.load().base_params, request.GET.get("server", "")
-        rows = []
-        for srv in Server.objects.filter(status="approved", enabled=True).order_by("testing", "name"):
-            if only.isdecimal() and str(srv.pk) != only:
-                continue
-            b = srv.base if srv.base.get("params") == self.want(srv, common) else {}
-            rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < (0, 8, 8),
-                         "todo": bool(b and (b["install"] or b["removes"] or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
-        return render(request, TPL + "base_equipment.html", {"form": form or BaseEquipmentForm(instance=Settings.load()), "rows": rows, "only": only, "mirrors": mirrors()})
+        common, only = Settings.load().base_params, self.one(request)
+        servers, rows = [only] if only else list(Server.objects.filter(status="approved", enabled=True).order_by("testing", "name")), []
+        for srv in servers:
+            want = srv.base_want(common)
+            b = srv.base if srv.base.get("params") == want else {}
+            own = srv.base_own
+            rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)),
+                         "not_removed": not srv.testing and bool(common.get("remove") or own.get("remove")), "own": bool(own or srv.mirror),
+                         "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
+        if not form:
+            here = self.here(servers)
+            form = BaseOwnForm(common=common, here=here, initial={"minutes": common["minutes"], **only.base_own, "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here)
+        return render(request, TPL + "base_equipment.html", {"form": form, "rows": rows, "only": only, "common": common, "mirrors": mirrors()})
 
     def post(self, request):
-        do, back = request.POST.get("do"), request.get_full_path()
-        if do == "save":
+        do, back, only = request.POST.get("do"), request.get_full_path(), self.one(request)
+        if do == "save" and not only:
             form = BaseEquipmentForm(request.POST, instance=Settings.load())
             if not form.is_valid():
                 return self.get(request, form)
             st = form.save()
-            audit.log("base_settings", None, request, f"{st.base_debian or '—'} · {st.base_ubuntu or '—'} · {st.base_packages} · {st.base_time or '—'} · {st.base_minutes}")
+            audit.log("base_settings", None, request, f"{st.base_debian or '—'} · {st.base_ubuntu or '—'} · {st.base_packages} · - {st.base_remove or '—'} · {st.base_time or '—'} · {st.base_minutes}")
             messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo, najprv ich skontroluj.", "Saved. Nothing has changed on the servers yet, check them first."))
             return redirect(back)
-        if do == "mirror":
-            srv = get_object_or_404(Server, pk=request.GET["server"] if request.GET.get("server", "").isdecimal() else 0)
-            try:
-                srv.mirror = mirror_url(request.POST.get("mirror", ""))
-            except ValidationError as e:
-                messages.error(request, e.messages[0])
-                return redirect(back)
-            srv.save(update_fields=["mirror"])
-            audit.log("base_settings", srv, request, srv.mirror or "—")
+        if do == "own" and only:
+            form = BaseOwnForm(request.POST, common=Settings.load().base_params)
+            if not form.is_valid():
+                return self.get(request, form)
+            only.base_own, only.mirror = form.own(), form.cleaned_data["mirror"]
+            only.save(update_fields=["base_own", "mirror"])
+            audit.log("base_settings", only, request, " · ".join(x for x in (only.mirror, *(f"{k}: {' '.join(v) if isinstance(v, list) else v}" for k, v in only.base_own.items())) if x) or "—")
             messages.success(request, t("Uložené. Teraz server skontroluj.", "Saved. Now check the server."))
             return redirect(back)
         if do not in ("check", "apply"):
             raise Http404
         common, n = Settings.load().base_params, 0
-        pks = [x for x in request.POST.getlist("pk") if x.isdecimal()]
+        pks, right = [x for x in request.POST.getlist("pk") if x.isdecimal()], None
         for srv in Server.objects.filter(status="approved", pk__in=pks):
-            want = self.want(srv, common)
-            if version_of(srv.agent_version) < (0, 8, 8):
+            want = srv.base_want(common)
+            if version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)):
                 job, why = None, t("Najprv aktualizuj agenta.", "Update the agent first.")
             elif do == "apply" and srv.base.get("params") != want:
                 job, why = None, t("Najprv server skontroluj.", "Check the server first.")
             else:  # what may be removed comes from the check in the database, never from the form
-                job, why = queue(srv, "base_" + do, srv.base["removes"] if do == "apply" else [], request, want)
+                gone = srv.base["removes"] + srv.base.get("drop", []) if do == "apply" else []
+                if do == "apply" and srv.base.get("drop") and right is None:  # asked once for all the servers
+                    right = accounts.confirm(request)
+                job, why = (None, right) if do == "apply" and srv.base.get("drop") and right else queue(srv, "base_" + do, gone, request, want, confirmed=right == "")
             n += bool(job)
             if job is None:
                 messages.error(request, f"{srv.name}: {why}")
@@ -2106,6 +2125,7 @@ class SourceView(AccountBase):
 
 def note_text(note):
     code, _, rest = note.partition(" ")
+    name, _, why = rest.partition("|")
     return {
         "time_only_apt": t("čas cez ntpdate ide iba na Debiane a Ubuntu", "the time with ntpdate is only for Debian and Ubuntu"),
         "mirror_arch": t("zrkadlo sa nemení, tento procesor má vlastný archív", "the mirror stays, this processor has its own archive"),
@@ -2114,6 +2134,10 @@ def note_text(note):
         "container": t("kontajner, čas má od hostiteľa", "a container, it has the time of its host"),
         "no_ntpdate": t("ntpdate nie je v repozitári", "ntpdate is not in the repositories"),
         "cron_exists": t(f"ntpdate už je v crone: {rest}, druhý sa nepridá", f"ntpdate is already in cron: {rest}, no second one is added"),
+        "must_stay": t(f"{name} sa neodinštaluje" + (f", server potrebuje: {why}" if why else ", závisia od neho iné balíky"), f"{name} is not uninstalled" + (f", the server needs: {why}" if why else ", other packages need it")),
+        "no_package": t(f"{rest.replace(' ', ': ', 1)} nepatrí žiadnemu balíku, agent súbory nemaže", f"{rest.replace(' ', ': ', 1)} belongs to no package, the agent deletes no files"),
+        "remove_only_apt": t("odinštalovanie ide iba na Debiane a Ubuntu", "uninstalling is only for Debian and Ubuntu"),
+        "no_time": t("POZOR: serveru nebude nič nastavovať čas, kódy z mobilu časom prestanú sedieť", "WARNING: nothing will set the time of the server, codes from the phone stop working after a while"),
         "gives_time": t("POZOR: tento server možno dáva čas iným (port 123)", "WARNING: this server may give the time to others (port 123)"),
     }.get(code, note)
 
