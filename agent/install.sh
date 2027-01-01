@@ -129,7 +129,10 @@ while :; do
   code="$(ask enroll/ "$(conf KEY)" "$WORK/answer")" pause=60
   sum="$(value sha256)" reason="$(value reason)"
   if [ "$code" != 200 ]; then
-    if [ "$code" = 000 ]; then say "PROBLEM: NetBox is not reachable: $(tail -n 1 "$WORK/error")"; else say "PROBLEM: NetBox answered $code, is the plugin there and new enough?"; fi
+    if [ "$code" = 000 ]; then  # the reason is the first line of curl, the rest is only advice
+      why="$(head -n 1 "$WORK/error" | tr -cd '[:print:]' | cut -c 1-200)"
+      case "$why" in "curl: (60)"*) say "PROBLEM: this server does not trust the certificate of NetBox: $why" ;; *) say "PROBLEM: NetBox is not reachable: $why" ;; esac
+    else say "PROBLEM: NetBox answered $code, is the plugin there and new enough?"; fi
   elif [ "${#sum}" = 64 ]; then
     if whole "$sum"; then say "the whole agent is here"; exec "$BIN"; fi
     say "PROBLEM: $PROBLEM"

@@ -1885,13 +1885,27 @@ class Rights(unittest.TestCase):
 
 class PlainFrame(unittest.TestCase):
     def test_every_console_can_show_it(self):
-        """Before the code: no colours, only ASCII, no wider than a window of 80 characters (owner, 0.9.58)."""
-        for lang in ("sk", "en"):
-            text = nla.plain_frame(nla.WORDS[lang]["own_reset"])
-            self.assertRegex(text, r"\A[\n -~]+\Z")
-            rows = text.split("\n")
-            self.assertEqual((rows[0], len({len(x) for x in rows[1:]})), ("", 1))  # ssh writes the name of the account into the empty line
-            self.assertLessEqual(len(rows[1]), 80)
+        """No colours, only ASCII, no wider than a window of 80 characters (owner, 0.9.58), and nothing of the text is lost."""
+        for lang, words in nla.WORDS.items():
+            texts = [v for k, v in words.items() if isinstance(v, str)] + list(words["own_why"].values())
+            for text in texts:
+                for head in (False, True):
+                    frame = nla.plain_frame(text, head)
+                    self.assertRegex(frame, r"\A[\n -~]+\Z")
+                    rows = frame.split("\n")
+                    self.assertEqual((rows[0], len({len(x) for x in rows[1:]})), ("", 1))  # ssh writes the name of the account into the empty line
+                    self.assertLessEqual(len(rows[1]), 80)
+                    self.assertEqual(" ".join(x[3:-3].strip() for x in rows[2:-1] if x[0] == "|").split(), text.split())
+            self.assertEqual(nla.plain_frame(words["own_reset"], True).split("\n")[3][:2], "+-")
+
+    def test_every_message_has_a_frame(self):
+        """Owner, 0.9.61. Without one: the row in the phone above the question, the question for the PIN and the title of the menu."""
+        text = (ROOT / "agent_dist" / "netbox-linux-agent").read_text()
+        bare = re.findall(r'(?:print|show)\((?!plain_frame)[^\n]*?\b(?:w|words)\[\(?"(\w+)"', text)
+        self.assertEqual(sorted(set(bare) - {"own_bad"}), ["m_", "m_exit", "m_head", "m_none", "o_row", "row"])
+        with mock.patch.object(nla.os, "open", return_value=9), mock.patch.object(nla.os, "close"), mock.patch.object(nla.os, "write") as out:
+            nla.tell_tty("/dev/pts/1", "a\r\nb")
+        self.assertRegex(out.call_args[0][1].decode(), r"\A\r\n\+=+\+\r\n\|  a +\|\r\n\|  b +\|\r\n\+=+\+\r\n\Z")
 
 
 class SameAsPlugin(unittest.TestCase):
@@ -1906,7 +1920,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.60", "40a1887cdb1e3d6c94044be45fa94f42d88f387b22db6a262a405a88ae6aa4c7"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.61", "ab773c334d56121bd48fc344ae4ea8bcb2c221955dc36b7dbcd864d066253889"))
 
 
 class RequirementsFile(unittest.TestCase):

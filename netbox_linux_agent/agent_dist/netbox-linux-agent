@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.60"
+VERSION = "0.9.61"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -954,7 +954,7 @@ def tell_tty(tty, text):
         return
     try:
         fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-        os.write(fd, ("\r\n%s\r\n" % text).encode())
+        os.write(fd, (plain_frame(text) + "\n").replace("\n", "\r\n").encode())
         os.close(fd)
     except OSError:
         pass
@@ -2101,7 +2101,7 @@ WORDS = {  # what the person reads in the window, without diacritics
     "sk": {"hello": "Prve prihlasenie na server %s, ucet %s\nTeraz si nastavite kod z mobilu. Potom vas server odpoji a prihlasite sa este raz.", "closed": "Nastavenie nie je povolene alebo uz vyprsalo. Zavolajte spravcovi.",
            "tty": "Prvy raz sa prihlaste cez PuTTY alebo ssh, nie cez WinSCP.", "pin": "Cely aktivacny kod (16 znakov spolu, pri pisani ho nevidno, plati iba teraz): ",
            "badpin": "Nespravny aktivacny kod.", "scan": "1. V mobile vymazte stare riadky %s, ak tam nejake su. Uz neplatia.\n2. V aplikacii Google alebo Microsoft Authenticator naskenujte tento QR kod.\n   Pribudne riadok %s:", "row": "Riadok v mobile: %s",
-           "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc: %s", "code": "3. Napiste 6 cislic z riadku %s: ",
+           "typed": "Ak sa to neda naskenovat, opiste do aplikacie tento kluc:\n%s", "code": "3. Napiste 6 cislic z riadku %s: ",
            "badcode": "Nespravny kod. Pockajte na dalsi. Ak sa to opakuje, skontrolujte cas v mobile.",
            "done": "HOTOVO, kod z mobilu je nastaveny.\n\n  Server vas teraz odpoji. Je to spravne, nic sa nepokazilo.\n  PRIHLASTE SA ESTE RAZ, rovnako ako teraz:\n\n"
                    "  1. ten isty prikaz alebo PuTTY\n  2. %s\n     (pockajte, kym sa cislo v mobile zmeni, kazde plati iba raz)\n\n  Aktivacny kod bol iba na jedno pouzitie, server ho uz nikdy nevypyta.", "enter": "Stlacte Enter a server vas odpoji: ",
@@ -2131,7 +2131,7 @@ WORDS = {  # what the person reads in the window, without diacritics
     "en": {"hello": "First login to the server %s, account %s\nNow you set up the code from the phone. Then the server disconnects you and you log in once more.", "closed": "The setup is not allowed or it has expired. Call the administrator.",
            "tty": "Use PuTTY or ssh for the first login, not WinSCP.", "pin": "The whole activation code (16 characters together, not shown, only this once): ",
            "badpin": "Wrong activation code.", "scan": "1. Delete the old rows %s in the phone, if there are any. They do not work any more.\n2. Scan this QR code with Google or Microsoft Authenticator.\n   You get the row %s:", "row": "Row in the phone: %s",
-           "typed": "If it cannot be scanned, type this key into the application: %s", "code": "3. Type the 6 digits of the row %s: ",
+           "typed": "If it cannot be scanned, type this key into the application:\n%s", "code": "3. Type the 6 digits of the row %s: ",
            "badcode": "Wrong code. Wait for the next one. If it repeats, check the time on the phone.",
            "done": "DONE, the code from the phone is set up.\n\n  The server disconnects you now. That is right, nothing went wrong.\n  LOG IN ONCE MORE, the same way as now:\n\n"
                    "  1. the same command or PuTTY\n  2. %s\n     (wait until the number in the phone changes, each one works only once)\n\n  The activation code was for one use, the server never asks for it again.", "enter": "Press Enter and the server disconnects you: ",
@@ -2576,13 +2576,13 @@ def login_check(what):
         return 1
     blocked, cal = u.get("blocked", 0) > now, times().get(name)
     if cal and what not in ("bad", "miss") and not time_open(cal, now) and (now >= time_cut(cal, now) or not os.environ.get("PAM_SERVICE", "").startswith("sudo")):
-        print(words["t_closed"] % name)  # sudo still works in the last 30 minutes
+        print(plain_frame(words["t_closed"] % name))  # sudo still works in the last 30 minutes
         return 1
     if what == "gate":
         if blocked:  # no code is asked (owner, 0.9.31). From the next login on her key opens only the window with the reason
             if now - u.get("told", 0) > 10:  # ssh tries it again by itself, once is enough
                 login_state(lambda st: st["users"][name].update(told=int(now)))
-                print(words["blocked"])
+                print(plain_frame(words["blocked"]))
             return 1
         own = st.get("own_pin")
         if own:
@@ -2590,25 +2590,25 @@ def login_check(what):
                 u = own_sync().get(name) or u
             if os.environ.get("PAM_SERVICE", "").startswith("sudo"):
                 if own_stale(u):
-                    print(words["own_old" if u.get("own") else "own_none"])
+                    print(plain_frame(words["own_old" if u.get("own") else "own_none"]))
                     return 1
                 if 0 <= now - u.get("last", 0) < 120:
-                    print(words["own_bad"])
+                    print(plain_frame(words["own_bad"]))
                 return 0
             if login_coded(name, u):
                 return 0
             if own_stale(u) and not u.get("late"):  # WinSCP that ends at the code gets its mail too (owner, 0.9.46); sshd waits two minutes, a window meanwhile = no mail
                 login_state(lambda st: st["users"][name].update(late=int(now) + 70))
             if u.get("own") and own_stale(u):
-                print(words["own_today"])
+                print(plain_frame(words["own_today"]))
             if login_known(name, u, st):
                 return 0
             if not u.get("own"):  # why it asks again (owner, 0.9.41): who has not read the mail must learn it here
-                print(plain_frame(words["own_reset"]) if u.get("own_at") else words["own_first"])
+                print(plain_frame(words["own_reset"], True) if u.get("own_at") else plain_frame(words["own_first"]))
         if u.get("row"):
             print(words["row"] % u["row"])
         if 0 <= now - u.get("last", 0) < 120:
-            print(words["own_wrong" if own and u.get("own") else "wrong"])
+            print(plain_frame(words["own_wrong" if own and u.get("own") else "wrong"]))
         return 0
     if what == "known":
         return 0 if not blocked and login_known(name, u, st) else 1
@@ -2619,7 +2619,7 @@ def login_check(what):
     if what == "ask":  # the code was right. 0 = no PIN is asked for
         if not st.get("own_pin") or not u.get("own"):
             return 0 if own_check(name, u, st, "", False) else 1
-        print((words["own_bad"] + "\n" if login_coded(name, u) else "") + words["own_ask"])
+        print((plain_frame(words["own_bad"]) + "\n" if login_coded(name, u) else "") + words["own_ask"])
         here = my_sshd(name)
         login_state(lambda st: st["users"][name].update(coded=here and here + [int(now)]))
         return 1
@@ -2786,16 +2786,16 @@ def own_why(pin, own, recent, many=6):
 
 def own_choose(name, w):
     """Asked until it is good, twice the same. Saved here and at once carried by NetBox to the other servers."""
-    print("\n" + w["own_head"])
+    print(plain_frame(w["own_head"], True) + "\n")
     while True:
         u = login_state()["users"][name]
         own, recent = u.get("own"), u.get("recent", [])
         pin = re.sub(r"\s", "", getpass.getpass(w["own_new"]))
         why = own_why(pin, own, recent, own_many(u))
         if why:
-            print(w["own_why"][why].replace("{n}", str(own_many(u))))
+            print(plain_frame(w["own_why"][why].replace("{n}", str(own_many(u)))))
         elif re.sub(r"\s", "", getpass.getpass(w["own_again"])) != pin:
-            print(w["own_diff"])
+            print(plain_frame(w["own_diff"]))
         else:
             break
     salt = secrets.token_hex(16)
@@ -2805,7 +2805,7 @@ def own_choose(name, w):
         data["users"][name].update(own=new, recent=(([own["hash"]] if own else []) + recent)[:OWN_MANY])
     login_state(change)
     own_sync(8)
-    print("\n" + w["own_done"] + "\n")
+    print(plain_frame(w["own_done"]) + "\n")
 
 
 def own_window():
@@ -2826,7 +2826,7 @@ def own_window():
     here = my_sshd(name)
     if not here or here != (u.get("proved") or [])[:2] or time.time() - u["proved"][2] > 300:  # the server remembered the login, so whoever sits here has shown only the key
         if not u.get("own"):
-            print(w["own_none"])
+            print(plain_frame(w["own_none"]))
             return 0
         while True:
             typed = re.sub(r"\s", "", getpass.getpass(w["own_was"]))
@@ -2837,7 +2837,7 @@ def own_window():
                 break
             os.environ.update(PAM_USER=name, PAM_SERVICE="sudo")
             login_check("miss")  # counted like every other try, the fifth one disconnects
-            print(w["own_bad"])
+            print(plain_frame(w["own_bad"]))
         if login_state()["users"][name].get("blocked", 0) > time.time():  # blocked meanwhile by other windows
             return 3
         login_state(lambda data: data["users"][name].update(tries=0, last=0))
@@ -2868,7 +2868,7 @@ def own_door():
         if own_stale(login_state()["users"].get(name) or {}):
             if not tty:
                 login_state(lambda data: data["users"][name].update(late=int(time.time()) - 61))  # NetBox writes a mail
-                print(WORDS.get(st.get("lang"), WORDS["sk"])["own_door"], file=sys.stderr)  # ssh and scp show it, sftp does not: it was above the code, and in the mail
+                print(plain_frame(WORDS.get(st.get("lang"), WORDS["sk"])["own_door"]), file=sys.stderr)  # ssh and scp show it, sftp does not: it was above the code, and in the mail
             return 1
     login_state(lambda data: data["users"][name].pop("late", None))
     in_group(name, NEWPIN_GROUP, False)
@@ -3103,7 +3103,7 @@ def login_window():
     name, st = os.environ.get("SUDO_USER", ""), login_state()
     u, w, cover = st["users"].get(name), WORDS.get(st.get("lang"), WORDS["sk"]), st.get("cover", "")
     if not u or name not in members(SETUP_GROUP):
-        print(w["closed"])
+        print(plain_frame(w["closed"]))
         return 1
     cal = times().get(name)
     if cal and not time_open(cal, time.time()):
@@ -3114,13 +3114,13 @@ def login_window():
         return time_wait(w)
     if u.get("held"):  # it has just opened, the agent is a few seconds late
         time_hold(name, False)
-        print("\n%s\n" % w["t_again"])
+        print(plain_frame(w["t_again"]) + "\n")
         return time_wait(w)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(w["tty"])
+        print(plain_frame(w["tty"]))
         login_state(lambda data: data["users"][name].update(late=int(time.time()) - 61))  # WinSCP does not show this text, so NetBox writes a mail
         return 1
-    print("\n" + w["hello_again" if u.get("again") else "hello"] % (cover, name) + "\n")
+    print(plain_frame(w["hello_again" if u.get("again") else "hello"] % (cover, name)) + "\n")
     if u.get("ready"):  # the last time it was cut off in the very last step
         return login_finish(name, w)
 
@@ -3131,7 +3131,7 @@ def login_window():
     while True:
         pin = allowed()
         if not pin:
-            print(w["closed"])
+            print(plain_frame(w["closed"]))
             return 1
         if not pin["hash"]:
             break
@@ -3148,21 +3148,21 @@ def login_window():
         login_state(judge)
         if passed == [True]:
             break
-        print(w["badpin"])
+        print(plain_frame(w["badpin"]))
     secret = base64.b32encode(secrets.token_bytes(20)).decode()
     row = "%s %s" % (cover, time.strftime("%d.%m. %Hh%M"))  # after a reset the old row is still in the phone and must not look the same (owner, 0.9.25)
-    print("\n" + w["scan"] % (cover, row) + "\n")
+    print(plain_frame(w["scan"] % (cover, row)) + "\n")
     sys.stdout.flush()
     if have("qrencode"):  # through stdin: the arguments of a program can be seen by everybody on the server
         uri = "otpauth://totp/%s%%20(%s)?secret=%s" % (row.replace(" ", "%20"), name, secret)
         subprocess.run(["qrencode", "-t", "ANSIUTF8", "-m", "2"], input=uri.encode(), env=ENV, timeout=20)
-    print("\n" + w["typed"] % " ".join(secret[i:i + 4] for i in range(0, 32, 4)) + "\n")
+    print(plain_frame(w["typed"] % " ".join(secret[i:i + 4] for i in range(0, 32, 4))) + "\n")
     while True:
         code, step = re.sub(r"\s", "", input(w["code"] % row)), int(time.time()) // 30
         used = next((s for s in (step, step - 1, step + 1) if hmac.compare_digest(totp(secret, s).encode(), code.encode("utf-8", "replace"))), None)
         if used is not None:
             break
-        print(w["badcode"])
+        print(plain_frame(w["badcode"]))
     # the code that was just used does not work for a second time
     write_private(os.path.join(login_dir(), name), '%s\n" RATE_LIMIT 30 30\n" WINDOW_SIZE 3\n" DISALLOW_REUSE %d\n" TOTP_AUTH\n' % (secret, used))
 
@@ -3399,7 +3399,7 @@ def show_log(name, unit):
 def person_update(name, w):
     """All packages, nothing is asked. It writes into a file and has no terminal, so it goes on when the person is disconnected in the middle."""
     if not yes(load_conf()["ALLOW_UPDATES"]) or read(NO_UPDATE_FILE).strip() == "true":
-        print("\n" + w["m_update_no"])
+        print(plain_frame(w["m_update_no"]))
         return 1
     def show(text):
         try:
@@ -3425,7 +3425,7 @@ def person_update(name, w):
                 time.sleep(0 if data else 0.3)
             code = p.returncode
     menu_note(name, "update" if code == 0 else "update_failed", "")
-    show("\n" + w["m_updated" if code == 0 else "m_update_bad"] + "\n")
+    show(plain_frame(w["m_updated" if code == 0 else "m_update_bad"]) + "\n")
     return code
 
 
@@ -3440,7 +3440,7 @@ def login_may(words):
         return 0
     if words == ["update"] and r.get("update"):
         return person_update(name, w)
-    print(w["m_no"])
+    print(plain_frame(w["m_no"]))
     return 1
 
 
@@ -3485,7 +3485,7 @@ def login_menu():
     if name not in st["users"] or name not in members(MENU_GROUP):
         return 1
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(w["m_tty"], file=sys.stderr)
+        print(plain_frame(w["m_tty"]), file=sys.stderr)
         return 1
     print("\n".join(x for x in read(NOTICE_FILE).split("\n") if w["o_row"] not in x))  # sshd does not show it before a command of its own; the menu is just here
     while True:
@@ -3503,18 +3503,18 @@ def login_menu():
         if typed == "0":
             return 0
         if not re.match(r"^[0-9]{1,3}\Z", typed) or not 1 <= int(typed) <= len(items):
-            print("\n" + w["m_bad"])
+            print(plain_frame(w["m_bad"]))
             continue
         what, x = items[int(typed) - 1]
         if (what, x) not in menu_items(name) or (console_why(x) if what == "go" else x and unit_why(x)):  # taken away while the menu was open
-            print("\n" + w["m_no"])
+            print(plain_frame(w["m_no"]))
             continue
         short = re.sub(r"\.service$", "", x)
         if what == "go":
-            print("\n" + w["m_in"] % x + "\n")
+            print(plain_frame(w["m_in"] % x) + "\n")
             sys.stdout.flush()
             console(name, x)
-            print("\n" + w["m_back"])
+            print(plain_frame(w["m_back"]))
         elif what == "log":
             show_log(name, x)
         elif what != "start" and input("\n" + w["m_sure" if what == "restart" else "m_sure_" + what].replace("%s", short)).strip().lower() not in ("a", "ano", "y", "yes"):
@@ -3525,7 +3525,7 @@ def login_menu():
                 signal.signal(s, lambda *a: sys.exit(1))
         elif what == "reboot":
             menu_note(name, "reboot", "")
-            print("\n" + w["m_rebooting"])
+            print(plain_frame(w["m_rebooting"]))
             run(["systemctl", "reboot"], 60)
         else:
             good = run(["systemctl", what, "--", x], 180)[0] == 0
@@ -3533,7 +3533,7 @@ def login_menu():
                 time.sleep(2)
                 good = run(["systemctl", "is-failed", "--quiet", x])[0] != 0
             menu_note(name, what if good else what + "_failed", x)
-            print("\n" + w[("m_stopped" if what == "stop" else "m_ok") if good else "m_failed"] % short)
+            print(plain_frame(w[("m_stopped" if what == "stop" else "m_ok") if good else "m_failed"] % short))
 
 
 def root_runs():
@@ -3607,9 +3607,9 @@ def login_finish(name, w):
     shell = st["users"][name].get("shell") or "/bin/bash"
     if run(["usermod", "-s", shell, name])[0] or not in_group(name, SETUP_GROUP, False) or login_good(name):
         in_group(name, SETUP_GROUP, True)
-        print(w["failed"])
+        print(plain_frame(w["failed"]))
         return 1
-    print("\n%s\n  %s\n%s\n" % ("=" * 66, w["done"] % (w["step_own" if st.get("own_pin") and st["users"][name].get("own") else "step"] % (st["users"][name].get("row") or st.get("cover", ""))), "=" * 66))
+    print(plain_frame(w["done"] % (w["step_own" if st.get("own_pin") and st["users"][name].get("own") else "step"] % (st["users"][name].get("row") or st.get("cover", ""))), True) + "\n")
     signal.alarm(120)  # everything is saved already, this is only the time to read it: PuTTY closes its window at once
     try:
         input(w["enter"])
@@ -4848,7 +4848,7 @@ class Agent:
         return ans
 
 
-def notice_frame(text, colour=True, border="32", inside=""):
+def notice_frame(text, colour=True, border="32", inside="", head=True):
     """The text in a frame, the first line is the title. border, inside = numbers of colours. The colours are only from here, control characters from the text are thrown away."""
     rows = ["".join(c for c in x if c.isprintable()).rstrip()[:74] for x in text.strip("\r\n").split("\n")[:20]]
     if not any(rows):
@@ -4857,13 +4857,19 @@ def notice_frame(text, colour=True, border="32", inside=""):
     side = paint(border, "\u2551")
     body = ["%s  %s  %s" % (side, paint("1;32" if i == 0 else inside, x.ljust(width)), side) for i, x in enumerate(rows)]
     line = "\u2550" * (width + 4)
-    body.insert(1, paint(border, "\u255f" + "\u2500" * (width + 4) + "\u2562"))
+    if head:
+        body.insert(1, paint(border, "\u255f" + "\u2500" * (width + 4) + "\u2562"))
     return "\n".join(["", paint(border, "\u2554" + line + "\u2557"), *body, paint(border, "\u255a" + line + "\u255d"), "", ""])
 
 
-def plain_frame(text):
-    """The same frame before the code is typed (owner, 0.9.58): no colours, sshd does not let them through, and only ASCII, ssh without UTF-8 would print numbers."""
-    return notice_frame(text, False).translate({0x2551: "|", 0x2550: "=", 0x2500: "-", **dict.fromkeys((0x2554, 0x2557, 0x255a, 0x255d, 0x255f, 0x2562), "+")}).rstrip("\n")
+def plain_frame(text, head=False):
+    """EVERY message of the agent for a person has a frame (owner, 0.9.61); only questions, lists to choose from and the QR code have none. No colours:
+    sshd does not let them through before the login, and only ASCII: ssh without UTF-8 would print numbers. head = the first line is a title."""
+    rows = text.replace("\r", "").strip("\n").split("\n")
+    if head and len(rows) > 1 and not rows[1]:
+        del rows[1]
+    rows = [y for x in rows for y in textwrap.wrap(x, 72, subsequent_indent=" " * (len(x) - len(x.lstrip()))) or [""]]
+    return notice_frame("\n".join(rows), False, head=head).translate({0x2551: "|", 0x2550: "=", 0x2500: "-", **dict.fromkeys((0x2554, 0x2557, 0x255a, 0x255d, 0x255f, 0x2562), "+")}).rstrip("\n")
 
 
 NOTICE_FILE = "/etc/motd.d/netbox-linux-agent"
@@ -4924,13 +4930,13 @@ def options_text(w):
         for i, (what, cmd, *_) in enumerate(rows, 1):
             text += "printf '  %%2s  %%-34s %%s\\n' %d '%s' '%s'\n" % (i, what, cmd)
         text += "printf '  %%2s  %%s\\n\\n%%s' 0 '%s' '%s'\nread -r _nla\ncase \"$_nla\" in\n" % (w["m_exit"], w["m_ask"])
-        return text + "".join("%d) %s ;;\n" % (i, cmd) for i, (*_, cmd) in enumerate(rows, 1)) + "0|'') ;;\n*) printf '%%s\\n' '%s' ;;\nesac\nunset _nla\n" % w["m_bad"]
+        return text + "".join("%d) %s ;;\n" % (i, cmd) for i, (*_, cmd) in enumerate(rows, 1)) + "0|'') ;;\n*) printf '%%s\\n' '%s' ;;\nesac\nunset _nla\n" % plain_frame(w["m_bad"])
     account = w["o_account"] + " "
     return ("case $- in *i*) command -v menu >/dev/null 2>&1 || menu() {\n"
             "if [ \"$(id -u)\" = 0 ]; then\n" + branch([(account + x, "su - " + x) for x in names]) +
             "else case \" $(id -nG) \" in *\" sudo \"*|*\" wheel \"*)\n" + branch([("root", "sudo -i")] + [(account + x, "sudo -iu " + x) for x in names]) +
             ";;\n*) case \"$(id -un)\" in\n" + "".join("'%s')\n%s;;\n" % (x, branch(mine(r))) for x, r in sorted(rights().items()) if x in people and x in here and any(r.values())) +
-            "*) printf '\\n%%s: %%s\\n%%s\\n\\n' '%s' \"$(id -un)\" '%s' ;;\nesac ;;\nesac; fi\n} ;; esac\n" % (w["o_none"], w["o_back"]))
+            "*) printf '%s\n\n' \"$(id -un)\" ;;\nesac ;;\nesac; fi\n} ;; esac\n" % plain_frame(w["o_none"] + ": " + "@" * 32 + "\n" + w["o_back"]).replace("@" * 32, "%-32s"))
 
 
 def write_root_hint():
@@ -4940,7 +4946,7 @@ def write_root_hint():
         return
     text = ("# netbox-linux-agent: only a text after the login\n"
             "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) case \" $(id -nG 2>/dev/null) \" in *\" sudo \"*|*\" wheel \"*)\n"
-            "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, WORDS.get(st.get("lang"), WORDS["sk"])["root_own"] if st.get("own_pin") else WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))
+            "printf '%%s\\n\\n' '%s'\n;; esac ;; esac ;; esac\n") % (LOGIN_GROUP, plain_frame(textwrap.dedent(WORDS.get(st.get("lang"), WORDS["sk"])["root_own"] if st.get("own_pin") else WORDS.get(st.get("lang"), WORDS["sk"])["root"] % re.sub("[^A-Z0-9]", "", st["cover"]))))
     if st.get("own_pin"):  # the PIN of the day; when it cannot be asked for here the login goes on, only sudo refuses
         text = ("# netbox-linux-agent: the PIN of the day and a text after the login\n"
                 "case $- in *i*) case \" $(id -nG 2>/dev/null) \" in *\" %s \"*) sudo -n %s --login-newpin; [ $? != 3 ] || exit ;; esac ;; esac\n") % (LOGIN_GROUP, os.path.realpath(__file__)) + text.partition("\n")[2]
@@ -4949,7 +4955,7 @@ def write_root_hint():
         window = time_open(cal, now)
         if window and name in st["users"]:
             rows = [words["t_bound"] % name, cal["rule"], words["t_till"] % time_until(window, cal, words)]
-            text += "case $- in *i*) case \"$(id -un 2>/dev/null)\" in %s) printf '%%s\\n\\n' %s\n;; esac ;; esac\n" % (shlex.quote(name), shlex.quote("\n".join("  " + x for x in rows)))
+            text += "case $- in *i*) case \"$(id -un 2>/dev/null)\" in %s) printf '%%s\\n\\n' %s\n;; esac ;; esac\n" % (shlex.quote(name), shlex.quote(plain_frame("\n".join(rows))))
     text += options_text(words)
     with TIME_LOCK:
         if read(path) != text:
