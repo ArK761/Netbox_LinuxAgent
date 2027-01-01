@@ -74,6 +74,19 @@ Spoločný základ stránok o účtoch vo `views.py`: `AccountBase` (správca + 
 
 Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
 
+## Kde sa pýta kód z mobilu (2FA) a kto to chcel
+
+Zapísané po 0.9.70: kód pri crone a odinštalovaní bol v mape omylom ako želanie majiteľa. **Nový krok s kódom iba po jeho áno.** Základ je PIN správcu.
+
+| Kde | Kto to chcel |
+|---|---|
+| zmazať účet, zmazať zálohu, odomknúť prevádzkový účet | majiteľ |
+| obálka (nové heslo roota, kto ho smie vidieť, zobraziť) | návrh, majiteľ sa k nemu nevyjadril |
+| rozbaliť a obnoviť zálohu účtu | návrh |
+| nový účet programu, Kto smie dnu, Iba zvnútra, Práva sudo | návrh |
+| vypnúť hlášku pre root, iný zdroj balíkov | návrh |
+| cron, odinštalovanie | iba PIN (majiteľ, 0.9.68 a 0.9.71) |
+
 ## Cesta úlohy
 
 stránka → `queue()` vo views.py (jediný strážca: test. server, zamrazený prevádzkový účet, NEAKTUALIZOVAŤ) → `Job` → agent si ju vezme pri checkin (Nastavenia, predvolene do 60 s) → výsledok → inventory → stránka sa prekreslí.
@@ -96,7 +109,7 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
   - **Iný názov balíka** rieši agent (`OTHER_NAMES`, `other_name`): ntpdate → `ntpsec-ntpdate`; keď to nie je isté, nič neinštaluje a ukáže podobné. Zelené „Hotovo, má všetko“ iba keď sa naozaj splnilo všetko (`NOT_DONE`)
   - Uloženie nastavenia jedného servera ho hneď samo skontroluje, ostáva iba Použiť (0.9.65)
   - **Každý server sa môže líšiť** (majiteľ, 0.9.62): záložka **Základná výbava** pri serveri (majiteľ, 0.9.63: všetko pre jeden server je pri ňom), `servers/<pk>/base/`, `server_equipment.html` → `Server.base_own` (navyše nainštalovať, navyše odinštalovať, tu nerobiť, vlastný čas, čas neriešiť) a `Server.mirror`. Výsledné želanie počíta iba `Server.base_want`, vlastné má prednosť
-  - **Odinštalovať** hocičo (majiteľ, 0.9.62, **na všetkých serveroch od 0.9.70**): balík, službu aj binárku, agent nájde jej balík (`find_package`). Skontrolovať ukáže presný zoznam (`drop`), Použiť pýta PIN + 2FA raz za všetky označené servery a agent neodstráni nič, čo v zozname nebolo. Nastavenia programu ostanú (`apt remove`, nikdy purge), súbor bez balíka agent nemaže
+  - **Odinštalovať** hocičo (majiteľ, 0.9.62, **na všetkých serveroch od 0.9.70**): balík, službu aj binárku, agent nájde jej balík (`find_package`). Skontrolovať ukáže presný zoznam (`drop`), Použiť pýta **iba PIN** (majiteľ, 0.9.71; kód z mobilu bol návrh, nie požiadavka) raz za všetky označené servery a agent neodstráni nič, čo v zozname nebolo. Nastavenia programu ostanú (`apt remove`, nikdy purge), súbor bez balíka agent nemaže
   - nikdy: `KEEP_PACKAGES` (jadro, systemd, SSH, sudo, PAM, Python, cron, apt, sieť, disky), balíky, ktoré distribúcia volá essential alebo required, shelly účtov a to, čo sa má podľa výbavy nainštalovať; platí to aj pre balíky, ktoré by zmizli s nimi
 - **Pridanie:** príkaz dá na server iba malú inštalačku (bash v `agent/install.sh`) → `enroll/` ohlási meno a systém a čaká → Potvrdiť s PIN-om → odpoveď nesie token a odtlačok → stiahne sa celý agent (`self/`), overí sa a inštalačku nahradí. Keď sa to nepodarí, dôvod vidno na stránke servera (`system.problem`). Kým sa server k NetBoxu nedostane, dôvod napíše na obrazovku servera: prvý riadok `curl`, pri chybe 60 že neverí certifikátu (0.9.61). Najviac 5 čakajúcich z jednej adresy, čakajúci bez kontaktu zmizne po dni.
 - **Token** v databáze nie je: je tam iba náhodné číslo, token sa z neho vyrobí so `SECRET_KEY` (`Server.next_token`).

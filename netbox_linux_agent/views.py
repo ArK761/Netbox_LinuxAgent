@@ -121,7 +121,7 @@ class ServersView(PluginView):
 
 def queue(server, action, packages, request, params=None, line=False, confirmed=False, ended=False):
     """(job or None, why not). One active job per server; line = wait behind it (keys of an ended person, more users of one server at once);
-    confirmed = PIN + 2FA (cron: the PIN) were entered for this action; ended = the key of an ended person, the only thing that may happen to a frozen account."""
+    confirmed = PIN + 2FA (cron and uninstalling: the PIN) were entered for this action; ended = the key of an ended person, the only thing that may happen to a frozen account."""
     whole = request is None or accounts.can_manage(request.user)
     if not whole and not accounts.servers_of(request.user).filter(pk=server.pk).exists():
         return None, t("Na tento server nemáš právo.", "You have no right to this server.")
@@ -146,7 +146,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
         if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if action == "base_apply" and (params or {}).get("remove") and now.base.get("drop") and not confirmed:  # uninstalling (owner, 0.9.62; on all servers since 0.9.70)
-            return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
+            return None, t("Treba PIN.", "The PIN is needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
         job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
@@ -2058,7 +2058,7 @@ class BaseEquipmentView(PluginView):
             else:  # what may be removed comes from the check in the database, never from the form
                 gone = srv.base["removes"] + srv.base.get("drop", []) if do == "apply" else []
                 if do == "apply" and srv.base.get("drop") and right is None:  # asked once for all the servers
-                    right = accounts.confirm(request)
+                    right = accounts.confirm(request, second=False)  # only the PIN (owner, 0.9.71)
                 job, why = (None, right) if do == "apply" and srv.base.get("drop") and right else queue(srv, "base_" + do, gone, request, want, confirmed=right == "")
             n += bool(job)
             if job is None:

@@ -773,11 +773,12 @@ class BaseEquipment(Base):
         self.assertEqual(job["params"]["remove"], ["telnetd", "ftp", "mc"])
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"drop": ["mc", "mc-data"], "notes": ["must_stay sudo|sudo", "no_package tool /usr/local/bin/tool"]}})
         page = self.client.get(mine)
-        for text in ("mc, mc-data", "server potrebuje: sudo", "agent súbory nemaže", 'data-pin="2"'):
+        for text in ("mc, mc-data", "server potrebuje: sudo", "agent súbory nemaže", 'data-pin="1"'):
             self.assertContains(page, text)
         apply = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
-        with apply("Wrong PIN."):
+        with apply("Wrong PIN.") as asked:
             self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
+        self.assertEqual(asked.call_args.kwargs, {"second": False})  # only the PIN (owner, 0.9.71)
         srv = Server.objects.get()
         self.assertIsNone(views.queue(srv, "base_apply", ["mc"], None, srv.base_want(Settings.load().base_params))[0])
         self.assertEqual(Job.objects.count(), 1)

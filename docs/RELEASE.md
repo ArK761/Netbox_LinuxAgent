@@ -1,4 +1,4 @@
-# 0.9.70
+# 0.9.71
 
-- **Zápis do cronu a odinštalovanie balíkov idú na všetkých serveroch**, nielen na testovacích. PIN, ukážka zmien vopred a záloha cronu ostávajú
+- Odinštalovanie balíkov pýta **iba PIN**, kód z mobilu už nie
 - Agent sa nemení
