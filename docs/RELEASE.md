@@ -1,4 +1,4 @@
-# 0.9.71
+# 0.9.72
 
-- Odinštalovanie balíkov pýta **iba PIN**, kód z mobilu už nie
+- Úloha Základnej výbavy ukazuje **iba to, čo sa naozaj zmení**: „Odinštaluje: …“ a „Nainštaluje: …“, nie celý spoločný zoznam
 - Agent sa nemení

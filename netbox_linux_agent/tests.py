@@ -785,6 +785,12 @@ class BaseEquipment(Base):
         with apply(""):
             self.client.post(mine, {"do": "apply", "pk": self.srv.pk, "packages": "sudo"})
             self.assertEqual(Job.objects.latest("pk").packages, ["mc", "mc-data"])
+            job = Job.objects.latest("pk")
+            page = self.client.get(reverse("plugins:netbox_linux_agent:job", args=[job.pk]))
+            self.assertContains(page, "<div>Odinštaluje: mc, mc-data</div><div>Nainštaluje: nič</div>")  # not the whole wish (owner, 0.9.72)
+            self.assertNotContains(page, "htop")
+            self.assertEqual(job.detail, "Odinštaluje: mc, mc-data · Nainštaluje: nič")
+            self.assertNotIn("plan", self.agent("checkin/", {"version": "0.9.62"})["job"])
             Job.objects.latest("pk").delete()
         self.assertEqual(Job.objects.count(), 1)
 

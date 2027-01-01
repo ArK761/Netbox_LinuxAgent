@@ -149,7 +149,8 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Treba PIN.", "The PIN is needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
-        job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
+        base = now.base if action == "base_apply" and now.base.get("params") == params else {}
+        job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {}, plan={"install": base["install"], "cron": base["cron"], "mirror": base.get("mirror", {}).get("to", "")} if base else {})
         if not whole and not Job.objects.restrict(request.user, "add").filter(pk=job.pk).exists():  # a constraint of the NetBox permission
             job.delete()
             return None, t("Na túto úlohu nemáš právo.", "You have no right to this job.")

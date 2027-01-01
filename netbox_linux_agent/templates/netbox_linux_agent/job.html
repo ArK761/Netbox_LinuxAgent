@@ -5,12 +5,12 @@
 {% block control-buttons %}<a class="btn" href="{{ job.server.get_absolute_url }}" title="{% t 'Otvorí server tejto úlohy.' 'Opens the server of this job.' %}">{{ job.server.name }}</a>{% if active and perms.netbox_linux_agent.add_job %}<form method="post" action="{% url 'plugins:netbox_linux_agent:job_cancel' job.pk %}">{% csrf_token %}<button class="btn" title="{% t 'Úloha, ktorá ešte len čaká, sa nespustí. Čo už agent robí, sa zrušiť nedá.' 'A job that still waits does not start. What the agent already does cannot be cancelled.' %}">{% t "Zrušiť úlohu" "Cancel job" %}</button></form>{% endif %}{% endblock %}
 {% block content %}
 <p>{{ job.status|status }} {% t "Zadal" "Requested by" %} {{ job.user|default:"—" }}, {{ job.created|dts }}{% if job.finished %} · {% t "dokončené" "finished" %} {{ job.finished|dts }}{% endif %}</p>
-{% if job.params %}<p>{{ job.detail }}</p>{% endif %}
+{% if job.changes %}{% for x in job.changes %}<div>{{ x }}</div>{% endfor %}<div class="mb-3"></div>{% elif job.params %}<p>{{ job.detail }}</p>{% endif %}
 {% if job.action == 'dist_check' and job.status == 'ok' and job.output|slice:':17' != 'nothing to update' %}
 <div class="alert alert-{% if job.packages %}danger{% else %}success{% endif %}">{% if job.packages %}<strong>{% t "Odstránia sa tieto balíčky" "These packages will be removed" %} ({{ job.packages|length }}):</strong> {{ job.packages|join:", " }}{% else %}{% t "Nič sa neodstráni." "Nothing will be removed." %}{% endif %}</div>
 {% if perms.netbox_linux_agent.add_job and not job.server.no_update %}<form method="post" class="mb-3" action="{% url 'plugins:netbox_linux_agent:server_run' job.server.pk %}">{% csrf_token %}<input type="hidden" name="check" value="{{ job.pk }}"><button class="btn btn-danger" name="action" value="dist_upgrade" data-ask="{% t 'Spustiť dist-upgrade na tomto serveri?' 'Run dist-upgrade on this server?' %}">{% t "Potvrdiť a spustiť dist-upgrade" "Approve and run dist-upgrade" %}</button></form>{% endif %}
 {% elif job.action == 'dist_upgrade' and job.packages %}<p>{% t "Potvrdené na odstránenie" "Approved for removal" %}: {{ job.packages|join:", " }}</p>
-{% elif job.packages %}<p>{{ job.packages|join:", " }}</p>{% endif %}
+{% elif job.packages and not job.changes %}<p>{{ job.packages|join:", " }}</p>{% endif %}
 {% if job.status == 'queued' %}<p class="text-secondary">{% t "Agent si úlohu vyzdvihne pri najbližšom kontakte." "The agent takes the job at its next contact." %}</p>{% endif %}
 {% if job.output %}<div class="card"><pre class="m-0 p-3" style="white-space:pre-wrap">{{ job.output }}</pre></div>{% endif %}
 {% endblock %}

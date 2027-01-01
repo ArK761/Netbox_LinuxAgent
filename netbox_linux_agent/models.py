@@ -333,6 +333,7 @@ class Job(models.Model):
     action = models.CharField(max_length=20)
     packages = models.JSONField(default=list, blank=True)
     params = models.JSONField(default=dict, blank=True)  # user, key, fp of the account actions
+    plan = models.JSONField(default=dict, blank=True)  # base_apply: what the check said would change, only to be shown, the agent does not get it
     status = models.CharField(max_length=10, default="queued")  # queued, sent, running, ok, failed, cancelled
     output = models.TextField(blank=True)
     user = models.ForeignKey(django_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
@@ -356,11 +357,24 @@ class Job(models.Model):
         if self.action in self.CRON_ACTIONS:
             return ", ".join(x["name"] for x in self.params.get("entries", []))
         if self.action in self.BASE_ACTIONS:
-            p = self.params
-            if p.get("kernel"):
-                return p["kernel"]
-            return " · ".join(x for x in (" ".join(p.get("packages", [])), f"ntpdate {p['time']}" if p.get("time") else "", *filter(None, (p.get("mirrors") or {}).values()), "- " + " ".join(self.packages) if self.packages else "", "- " + " ".join(p["remove"]) if p.get("remove") and not self.packages else "") if x)
+            return " · ".join(self.changes)
         return ", ".join(self.packages)
+
+    @property
+    def changes(self):
+        """The basic equipment: only what really changes, never the whole wish (owner, 0.9.72)."""
+        if self.action == "base_check":
+            return [t("Iba kontrola, nič sa nemení", "Only a check, nothing changes")]
+        if self.action != "base_apply":
+            return []
+        p, rows = self.plan, [t("Odinštaluje: ", "Uninstalls: ") + (", ".join(self.packages) or t("nič", "nothing"))]
+        if self.params.get("kernel") or self.params.get("must"):
+            return [t("Nainštaluje: ", "Installs: ") + (self.params.get("kernel") or ", ".join(self.params["packages"]))]
+        if p:  # jobs from before 0.9.72 do not know it
+            rows.append(t("Nainštaluje: ", "Installs: ") + (", ".join(p["install"]) or t("nič", "nothing")))
+            rows += [f"ntpdate {self.params.get('time', '')}"] if p["cron"] else []
+            rows += [t("Zrkadlo: ", "Mirror: ") + p["mirror"]] if p["mirror"] else []
+        return rows
 
     @classmethod
     def seen_by(cls, user):
