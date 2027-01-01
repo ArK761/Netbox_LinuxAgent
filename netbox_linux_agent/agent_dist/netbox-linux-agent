@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.69"
+VERSION = "0.9.73"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -54,7 +54,7 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
@@ -3736,12 +3736,19 @@ def crons():
 
 
 def cron_texts():
-    """The text of every file of cron as "cat" shows it, /etc/crontab first (owner, 0.9.68); only passwords are hidden."""
+    """The text of every file of cron as "cat" shows it, /etc/crontab first (owner, 0.9.68); only passwords are hidden.
+    lines = the commands that may be deleted from NetBox (cron_drop): number of the line, account, what is wrong with it, name when it is from NetBox."""
     rows = []
+    try:
+        found = cron_known()
+    except OSError:  # a file went away meanwhile
+        found = []
+    wrong = {(x["file"], x["when"], x["user"], x["command"]): x["problem"] for x in crons()}
     for path in [x for x, _user in cron_places()] + ["/etc/anacrontab"]:
-        text = read(path, 20000).strip("\n")
+        text = read(path, 20000).rstrip("\n")
         if text.strip() and not os.path.basename(path).startswith("."):
-            rows.append({"file": path[:300], "text": "\n".join(no_secrets(x) for x in text.split("\n"))})
+            rows.append({"file": path[:300], "text": "\n".join(no_secrets(x) for x in text.split("\n")),
+                         "lines": [{"n": n, "user": user[:100], "name": name, "problem": wrong.get((path, when, user, no_secrets(cmd)), "")} for at, n, when, user, cmd, name in found if at == path]})
     return rows[:60]
 
 
@@ -3858,6 +3865,12 @@ def cron_foreign():
             if m and "run-parts" not in m.group(3):
                 rows.append((path, n, " ".join(m.group(1).split()), owner or m.group(2), m.group(3).strip()))
     return rows
+
+
+def cron_known():
+    """cron_foreign and the name of our line at the end, "" = written by hand or left by a program. Without the file of the basic equipment."""
+    ours = {n + 1: name for name, n in cron_ours().items()}
+    return [x + (ours.get(x[1], "") if x[0] == CRON_TABLE else "",) for x in cron_foreign() if x[0] != TIME_CRON]
 
 
 def cron_words(cmd):
@@ -3987,13 +4000,8 @@ def cron_hash(path):
     return hashlib.sha256(cron_read(path).encode("utf-8", "surrogateescape")).hexdigest() if os.path.isfile(path) else ""
 
 
-def cron_apply(params):
-    """(status, text, name of the copy)"""
-    plan, new, names = cron_work(params)
-    if plan["digest"] != params.get("plan"):
-        return "failed", "cron on the server is other than it was at the check, nothing changed. Check it again.\n\n" + cron_text(plan), ""
-    if not plan["change"]:
-        return "ok", "nothing to do", ""
+def cron_save(new):
+    """(name of the copy, "" or why not): a copy of the whole cron, then the new files, all or none"""
     was = {path: cron_read(path) for path, _user in cron_places()}  # the whole cron, not only what changes
     copy = "cron-%s.json" % time.strftime("%Y%m%d-%H%M%S")
     after = {path: hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest() for path, text in new.items()}
@@ -4005,7 +4013,51 @@ def cron_apply(params):
         for path in new:
             if cron_hash(path) == after[path]:
                 cron_write(path, was.get(path, ""))
-        return "failed", "cron was not changed, the old one is back: %s" % e, ""
+        return "", "cron was not changed, the old one is back: %s" % e
+    return copy, ""
+
+
+def cron_drop(params):
+    """One line of cron goes away (owner, 0.9.73), with the "## name ##" right above it. Only a line NetBox has shown and only when it is
+    still there the same; never run-parts of the system, and a line from NetBox only when NetBox does not want it here any more.
+    What the line started stays on the server."""
+    path, n, line = params.get("file"), params.get("n"), params.get("line")
+    if not isinstance(path, str) or type(n) is not int or not isinstance(line, str):
+        raise ValueError("bad line of cron")
+    found = next((x for x in cron_known() if x[:2] == (path, n)), None)
+    lines = cron_read(path).split("\n") if found else []
+    if not found or found[3] != params.get("user") or no_secrets(lines[n]) != line:
+        return "failed", "the line is not there any more as it was shown, nothing changed", ""
+    if found[5] and found[5] in [x["name"] for x in cron_entries(params)]:
+        return "failed", "NetBox still wants this line here, nothing changed", ""
+    gone = {n}
+    if n and re.match(r"^## .+ ##\s*$", lines[n - 1]) and lines[n - 1] not in CRON_HEADS:
+        gone.add(n - 1)
+        if n > 1 and not lines[n - 2].strip():
+            gone.add(n - 2)
+    left = [x for k, x in enumerate(lines) if k not in gone]
+    if found[5]:  # a heading with nothing under it
+        names = sorted(set(cron_ours()) - {found[5]})
+        for k in reversed([k for k, x in enumerate(left) if x in CRON_HEADS and not re.match(r"^## .+ ##$", (left + ["", ""])[k + 1]) or x in CRON_HEADS and (left + [""])[k + 1] in CRON_HEADS]):
+            del left[k - 1 if k and not left[k - 1].strip() else k:k + 1]
+    copy, why = cron_save({path: "\n".join(left)})
+    if why:
+        return "failed", why, ""
+    if found[5]:
+        put(CRON_OURS, json.dumps(names).encode())
+    return "ok", "deleted from %s: %s\n\ncopy of the old cron: %s/%s" % (path, line, CRON_BACKUPS, copy), copy
+
+
+def cron_apply(params):
+    """(status, text, name of the copy)"""
+    plan, new, names = cron_work(params)
+    if plan["digest"] != params.get("plan"):
+        return "failed", "cron on the server is other than it was at the check, nothing changed. Check it again.\n\n" + cron_text(plan), ""
+    if not plan["change"]:
+        return "ok", "nothing to do", ""
+    copy, why = cron_save(new)
+    if why:
+        return "failed", why, ""
     put(CRON_OURS, json.dumps(names).encode())
     return "ok", "%s\n\ncopy of the old cron: %s/%s" % (cron_text(plan), CRON_BACKUPS, copy), copy
 
@@ -5204,13 +5256,13 @@ class Agent:
                 except (OSError, ValueError) as e:
                     log("inventory after the job failed: %s" % e)
                 return status, text
-            if job["action"] in ("cron_check", "cron_apply", "cron_restore"):
+            if job["action"] in ("cron_check", "cron_apply", "cron_restore", "cron_drop"):
                 params = job.get("params") or {}
                 if job["action"] == "cron_check":
                     plan = cron_plan(params)
                     self.base = {"cron": plan}
                     return "ok", cron_text(plan)
-                status, text, saved = cron_apply(params) if job["action"] == "cron_apply" else cron_restore(params)
+                status, text, saved = {"cron_apply": cron_apply, "cron_restore": cron_restore, "cron_drop": cron_drop}[job["action"]](params)
                 self.base = {"cron": dict(cron_plan(params), backup=saved)}
                 try:
                     self.send_inventory()

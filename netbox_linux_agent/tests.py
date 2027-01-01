@@ -882,7 +882,7 @@ class BaseEquipment(Base):
         self.agent("inventory/", {**INV, "crons": rows, "cron_files": [{"file": "/etc/cron.d/x", "text": "30 2 * * * root /opt/<b>x</b>.sh"}, "bad", {"file": "/etc/crontab", "text": text}]})
         self.assertEqual(Job.objects.get().action, "cron_check")  # the first time with the new agent it looks by itself
         html = self.client.get(url).content.decode()
-        self.assertIn(f'<pre class="mb-0">{escape(text)}</pre>', html)  # as "cat /etc/crontab" shows it (owner, 0.9.68)
+        self.assertIn(f'<pre class="mb-0">{escape(text)}\n</pre>', html)  # as "cat /etc/crontab" shows it (owner, 0.9.68)
         self.assertLess(html.index("/etc/crontab"), html.index("/etc/cron.d/x"))
         for x in ("/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
             self.assertIn(x, html)
@@ -890,6 +890,48 @@ class BaseEquipment(Base):
             self.assertNotIn(x, html)
         with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
             self.assertNotEqual(self.client.get(url).status_code, 200)
+
+    def test_old_line_of_cron_goes_away(self):
+        """The bin at an old command: the PIN, one line, never of a frozen account (owner, 0.9.73)."""
+        self.client.force_login(self.admin)
+        tab, path = reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk]), "/etc/crontab"
+        self.agent("checkin/", {"version": __version__})
+        files = [{"file": path, "text": "## a ##\n0 3 * * * root /opt/<b>.sh\n1 1 * * * web /opt/w", "lines": [{"n": 1, "user": "root", "problem": "missing /opt/<b>.sh"}, {"n": 2, "user": "web", "problem": ""}, {"n": 9, "user": "root"}, "bad"]}]
+        self.agent("inventory/", {**INV, "cron_files": files})
+        Server.objects.update(frozen={"web": {}})
+        html = self.client.get(tab).content.decode()
+        self.assertEqual(html.count('name="drop"'), 1)
+        self.assertIn("/opt/&lt;b&gt;.sh na serveri nie je", html)
+        self.assertNotIn("/opt/<b>", html)
+        confirm = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
+        with confirm("Wrong PIN.") as asked:
+            self.client.post(tab, {"drop": f"1:{path}"})
+        self.assertEqual(asked.call_args.kwargs, {"second": False})
+        with confirm(""):
+            for bad in (f"2:{path}", f"9:{path}", f"0:{path}", "1:/etc/passwd", "x"):
+                self.client.post(tab, {"drop": bad})
+            self.client.post(reverse("plugins:netbox_linux_agent:cron"), {"drop": f"1:{path}"})
+            self.assertEqual(Job.objects.count(), 0)
+            self.client.post(tab, {"drop": f"1:{path}"})
+        job = self.agent("checkin/", {"version": __version__})["job"]
+        self.assertEqual((job["action"], job["params"]), ("cron_drop", {"entries": [], "file": path, "n": 1, "user": "root", "line": "0 3 * * * root /opt/<b>.sh"}))
+        self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [], "ours": [], "digest": "e" * 64, "backup": "cron-20270101-120000.json"}}})
+        self.assertContains(self.client.get(tab), "Vrátiť späť")
+        self.assertEqual(views.queue(self.srv, "cron_drop", [], None, {})[0], None)  # never without the PIN
+
+        from .models import CronEntry
+        Job.objects.all().delete()
+        CronEntry.objects.create(name="Glob", when="1 1 * * *", user="root", command="/opt/g", everywhere=True)
+        CronEntry.objects.create(name="Ind", when="1 1 * * *", user="root", command="/opt/i", only=self.srv)
+        line = lambda n, name: {"n": n, "user": "root", "name": name, "problem": ""}  # noqa: E731
+        Server.objects.update(cron_files=[{"file": path, "text": "1 1 * * * root /opt/g\n1 1 * * * root /opt/i\n1 1 * * * root /opt/left", "lines": [line(0, "Glob"), line(1, "Ind"), line(2, "Gone")]}])
+        html = self.client.get(tab).content.decode()  # NetBox knows what each one is
+        self.assertEqual((html.count('name="drop"'), html.count("INDIVIDUAL, iba"), html.count("Starý príkaz"), html.count("GLOBAL: je na")), (2, 1, 1, 1))
+        with confirm(""):
+            self.client.post(tab, {"drop": f"0:{path}"})  # a common one never from the page of one server
+            self.assertEqual((Job.objects.count(), CronEntry.objects.count()), (0, 2))
+            self.client.post(tab, {"drop": f"1:{path}"})
+        self.assertEqual(([x["name"] for x in Job.objects.get().params["entries"]], list(CronEntry.objects.values_list("name", flat=True))), (["Glob"], ["Glob"]))
 
     def test_common_cron_is_stronger(self):
         """The menu Cron has only the common ones; a common one that collides with the own one of a server deletes it (owner, 0.9.68)."""

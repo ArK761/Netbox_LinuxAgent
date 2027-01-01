@@ -5,5 +5,5 @@
 {% block content %}
 <div class="card"><div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Názov" "Name" %}</th><th>{% t "Adresa" "Address" %}</th><th>{% t "Balíky" "Packages" %}</th><th>{% t "Servery" "Servers" %}</th></tr></thead><tbody>
 {% for s in rows %}<tr><td><a href="{{ s.get_absolute_url }}"><strong>{{ s.name }}</strong></a></td><td>{{ s.url }} {{ s.suite }} {{ s.components }}</td><td>{{ s.packages|default:"—" }}</td><td>{% for p in s.places.all %}{{ p.server.name }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td></tr>
-{% empty %}<tr><td colspan="4" class="text-secondary">{% t "Zatiaľ žiadny. Sem patria firemné balíky alebo napríklad Docker. Zrkadlo Debianu a Ubuntu sa nastavuje v Základnej výbave." "None yet. Packages of a company or for example Docker belong here. The mirror of Debian and Ubuntu is set in the basic equipment." %}</td></tr>{% endfor %}</tbody></table></div></div>
+{% empty %}<tr><td colspan="4" class="text-secondary">{% t "Zatiaľ žiadny. Sem patria firemné balíky alebo napríklad Docker. Zrkadlo Debianu a Ubuntu sa nastavuje v Inštalovať / Odinštalovať." "None yet. Packages of a company or for example Docker belong here. The mirror of Debian and Ubuntu is set in the basic equipment." %}</td></tr>{% endfor %}</tbody></table></div></div>
 {% endblock %}

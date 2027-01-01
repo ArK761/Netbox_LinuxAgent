@@ -1,6 +1,6 @@
 {% extends 'netbox_linux_agent/base.html' %}
 {% load linux_agent form_helpers %}
-{% block title %}{% t "Základná výbava" "Basic equipment" %}{% endblock %}
+{% block title %}{% t "Inštalovať / Odinštalovať" "Install / Uninstall" %}{% endblock %}
 {% block content %}
 <form method="post" class="card mb-3" id="la-want"><h2 class="card-header">{% t "Čo má mať každý server" "What every server should have" %}</h2><div class="card-body">{% csrf_token %}{% render_form form %}</div><div class="card-footer"><button class="btn btn-primary" name="do" value="save" title="{% t 'Uloží, čo má mať každý server. Na serveroch sa tým ešte nič nezmení.' 'Saves what every server should have. Nothing changes on the servers yet.' %}">{% t "Uložiť" "Save" %}</button></div></form>
 <form method="post" class="card" id="la-base">{% csrf_token %}<div class="table-responsive"><table class="table card-table"><thead><tr><th class="w-1"><input class="form-check-input" type="checkbox" aria-label="{% t 'Označiť všetky' 'Tick all' %}" onclick="this.closest('table').querySelectorAll('tbody input:not(:disabled)').forEach(x=>x.checked=this.checked)"></th><th>Server</th><th>{% t "Čo sa stane" "What will happen" %}</th></tr></thead><tbody data-live="rows">

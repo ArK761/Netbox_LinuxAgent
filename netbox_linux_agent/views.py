@@ -143,7 +143,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore") and not confirmed:
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore", "cron_drop") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if action == "base_apply" and (params or {}).get("remove") and now.base.get("drop") and not confirmed:  # uninstalling (owner, 0.9.62; on all servers since 0.9.70)
             return None, t("Treba PIN.", "The PIN is needed.")
@@ -2084,16 +2084,47 @@ class CronView(PluginView):
     def get(self, request, pk=None):
         if pk:
             srv = get_object_or_404(Server, pk=pk, status="approved")
-            r, entries = self.row(srv), list(CronEntry.objects.filter(Q(only=srv) | Q(only=None) & (Q(everywhere=True) | Q(servers=srv))).distinct())
+            r, entries = self.row(srv), srv.cron_entries_here()
             if r["b"]:  # one line for one name
                 r["b"] = {**r["b"], "rows": [{**x, "entry": next((y for y in entries if y.name == x["name"]), None)} for x in r["b"]["rows"]]}
-            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": r, "problems": [x for x in srv.crons if x["problem"]],
-                                                              "files": sorted(srv.cron_files, key=lambda x: x["file"] != "/etc/crontab"), "entries": entries})
+            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": r, "problems": [x for x in srv.crons if x["problem"] and x["file"] not in {f["file"] for f in srv.cron_files if f.get("lines")}],
+                                                              "files": [{"file": f["file"], "lines": self.lines(srv, f, entries)} for f in sorted(srv.cron_files, key=lambda x: x["file"] != "/etc/crontab")], "entries": entries})
         rows = [self.row(x) for x in Server.objects.filter(status="approved", enabled=True).order_by("-testing", "name")]
         entries = CronEntry.objects.filter(only=None).prefetch_related("servers")  # here only the common ones, the own ones are at their servers (owner, 0.9.68)
         common = {r["server"].pk for r in rows if any(x.everywhere for x in entries)} | {y.pk for x in entries for y in x.servers.all()}
         own = set(CronEntry.objects.exclude(only=None).values_list("only", flat=True))
         return render(request, TPL + "cron.html", {"entries": entries, "rows": [r for r in rows if r["server"].pk in common or r["server"].cron_ours and not r["server"].pk in own or r["b"].get("gone")]})
+
+    @staticmethod
+    def lines(srv, f, entries):
+        """[{text, n, kind, entry, problem}] of one file (owner, 0.9.73). kind: common and own = from NetBox, old = by hand or nobody wants it
+        any more, "" = nothing to delete here."""
+        known, names, rows = {x["n"]: x for x in f.get("lines", [])}, {x.name: x for x in entries}, []
+        for n, text in enumerate(f["text"].split("\n")):
+            x = known.get(n)
+            entry = names.get(x["name"]) if x and x["name"] else None
+            kind = "" if not x or x["user"] in srv.frozen and not entry else "old" if not entry else "own" if entry.only_id else "common"
+            rows.append({"text": text, "n": n, "kind": kind, "entry": entry, "problem": x["problem"] if x else ""})
+        return rows
+
+    def drop(self, request, srv):
+        """Delete one line: what it is comes from the database, the page sends only which one. A common one is deleted only in the menu Cron."""
+        n, _, path = request.POST["drop"].partition(":")
+        f = next((x for x in srv.cron_files if x["file"] == path), None)
+        row = next((x for x in self.lines(srv, f, srv.cron_entries_here()) if str(x["n"]) == n and x["kind"] in ("own", "old")), None) if f else None
+        if not row:
+            return t("Ten riadok sa tu zmazať nedá.", "That line cannot be deleted here.")
+        if why := accounts.confirm(request, second=False):
+            audit.log("cron_refused", srv, request, "drop", ok=False)
+            return why
+        entry = row["entry"]
+        user = next(x["user"] for x in f["lines"] if x["n"] == row["n"])
+        want = [x for x in srv.cron_want() if not entry or x["name"] != entry.name]
+        job, why = queue(srv, "cron_drop", [], request, {"entries": want, "file": path, "n": row["n"], "user": user, "line": row["text"]}, confirmed=True)
+        if job and entry:  # the own one of this server ends in NetBox too
+            audit.log("cron_deleted", srv, request, f"{entry.name} · {entry.when} {entry.user} {entry.command}")
+            entry.delete()
+        return why
 
     @classmethod
     def check(cls, request, servers):
@@ -2112,6 +2143,12 @@ class CronView(PluginView):
                 messages.error(request, f"{srv.name}: {why}")
             else:
                 messages.success(request, t("Inštaluje sa. Výsledok sa tu ukáže sám.", "Being installed. The result is shown here by itself."))
+            return redirect(request.get_full_path())
+        if pk and request.POST.get("drop"):
+            if why := self.drop(request, get_object_or_404(Server, pk=pk, status="approved")):
+                messages.error(request, why)
+            else:
+                messages.success(request, t("Maže sa. Výsledok sa tu ukáže sám.", "Being deleted. The result is shown here by itself."))
             return redirect(request.get_full_path())
         if do not in ("check", "apply", "restore"):
             raise Http404

@@ -1193,6 +1193,7 @@ class BaseEquipment(unittest.TestCase):
             self.enterContext(mock.patch.object(nla.glob, "glob", lambda x, real=nla.glob.glob: [y[len(d):] for y in real(d + x)]))
             self.enterContext(mock.patch.object(nla.shutil, "which", lambda n, path="": None))
             rows = {(x["when"], x["user"], x["command"]): (x["file"], x["problem"]) for x in nla.crons()}
+            self.enterContext(mock.patch.object(nla, "cron_known", lambda: []))
             files = {x["file"]: x["text"] for x in nla.cron_texts()}
             self.assertEqual(list(files)[0], "/etc/crontab")
             self.assertEqual(files["/etc/crontab"], "SHELL=/bin/sh\nPATH=/opt/tools:/bin\n# x\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n5 4 * * sun root /opt/gone.sh")
@@ -1294,6 +1295,38 @@ class BaseEquipment(unittest.TestCase):
             self.assertEqual((work[1][ours], [x["name"] for x in work[0]["gone"]]), ("", ["Old"]))
             os.truncate(ours, 0)
 
+            nla.cron_write(tab, full + "\n## Zaloha ##\n0 3 * * * %s %s/preč --password=abc\n# mine\n17 * * * * root run-parts /etc/x\n" % (me, d))
+            lines = full.count("\n") + 2
+            shown = next(x for x in nla.cron_texts() if x["file"] == tab)
+            self.assertEqual([(x["n"], x["user"]) for x in shown["lines"] if x["n"] >= lines], [(lines, me)])  # not run-parts
+            self.assertEqual([x["n"] for x in shown["lines"] if x["name"] == "TimeSyncro"], [nla.cron_ours()["TimeSyncro"] + 1])
+            self.assertIn("missing", shown["lines"][-1]["problem"])
+            drop = {"entries": [], "file": tab, "n": lines, "user": me, "line": shown["text"].split("\n")[lines]}
+            self.assertNotIn("abc", drop["line"])
+            with mock.patch.object(nla, "CRON_BACKUPS", d + "/copies3"):
+                for bad in ({"n": lines + 2}, {"n": nla.cron_ours()["TimeSyncro"] + 1}, {"line": "x"}, {"user": "root2"}, {"file": "/etc/passwd", "n": 0}):
+                    self.assertEqual(nla.cron_drop(dict(drop, **bad))[0], "failed")
+                self.assertRaises(ValueError, nla.cron_drop, dict(drop, n="1"))
+                whole = nla.cron_read(tab)
+                status, text, saved = nla.cron_drop(drop)
+                self.assertEqual((status, nla.cron_read(tab)), ("ok", full + "# mine\n17 * * * * root run-parts /etc/x\n"))  # the comment above it went too
+                self.assertNotIn("abc", text)
+                self.assertEqual(nla.cron_drop(drop)[0], "failed")
+                if not os.getuid():  # the copy has to be of root
+                    self.assertEqual(nla.cron_restore({"backup": saved})[0], "ok")
+                    self.assertEqual(nla.cron_read(tab), whole)
+            nla.cron_write(tab, full)
+            with mock.patch.object(nla, "CRON_BACKUPS", d + "/copies4"):  # the line from NetBox: only when NetBox does not want it any more
+                n = nla.cron_ours()["TimeSyncro"] + 1
+                mine = {"entries": wish["entries"], "file": tab, "n": n, "user": me, "line": full.split("\n")[n]}
+                self.assertEqual(nla.cron_drop(mine)[0], "failed")
+                self.assertEqual(nla.cron_read(tab), full)
+                status, _text, saved = nla.cron_drop(dict(mine, entries=[]))
+                self.assertEqual((status, nla.cron_ours(), nla.cron_read(tab).strip()), ("ok", {}, full.split("\n\n## Individual")[0]))  # also the empty heading
+                self.assertFalse(nla.cron_plan({"entries": []})["change"])
+                if not os.getuid():  # the copy has to be of root
+                    self.assertEqual(nla.cron_restore({"backup": saved})[0], "ok")
+                    self.assertEqual((nla.cron_read(tab), list(nla.cron_ours())), (full, ["TimeSyncro"]))
             for bad in ("../x", "cron-1.json", None):
                 self.assertRaises(ValueError, nla.cron_restore, {"backup": bad})
             if not os.getuid():  # the copy has to be of root
@@ -2144,7 +2177,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.69", "79fd70f5436100ed6a0ec0f435ad5b8fa62be7cd9d22629450d0666e53026156"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.73", "f85720f6ee88909c7d6dae2f52a0acb4b0e82cfc529fdbedd9d8bb6d745cd024"))
 
 
 class RequirementsFile(unittest.TestCase):

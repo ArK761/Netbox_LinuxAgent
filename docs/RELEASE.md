@@ -1,4 +1,6 @@
-# 0.9.72
+# 0.9.73
 
-- Úloha Základnej výbavy ukazuje **iba to, čo sa naozaj zmení**: „Odinštaluje: …“ a „Nainštaluje: …“, nie celý spoločný zoznam
-- Agent sa nemení
+- **Príkaz sa dá z cronu zmazať cez NetBox**: server → Cron → kôš pri riadku → PIN. NetBox sám zistí, čo to je: **Global** sa maže v menu Cron pre všetky servery, **Individual** sa zmaže zo servera aj z NetBoxu, starý príkaz iba zo servera. Agent pred tým spraví zálohu, dá sa vrátiť späť
+- Keď program z cronu na serveri nie je, je to napísané hneď pri riadku
+- Základná výbava sa volá **Inštalovať / Odinštalovať**
+- **Treba aktualizovať agenta**
