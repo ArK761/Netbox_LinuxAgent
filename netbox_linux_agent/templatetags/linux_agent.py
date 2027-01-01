@@ -183,6 +183,7 @@ def action(value):
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
             "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),
             "base_check": _t("Kontrola základnej výbavy", "Check of the basic equipment"), "base_apply": _t("Základná výbava", "Basic equipment"),
+            "cron_check": _t("Kontrola cronu", "Check of cron"), "cron_apply": _t("Zápis do cronu", "Writing to cron"), "cron_restore": _t("Cron vrátiť späť", "Cron back as it was"),
             "source_set": _t("Pridať zdroj balíkov", "Add a source of packages"), "source_off": _t("Vypnúť zdroj balíkov", "Switch off a source of packages"),
             "dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
             "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
@@ -239,6 +240,7 @@ def event(e):
         "person_call": _t("Telefonát: overenie prvej polovice aktivačného kódu", "Call: check of the first half of the activation code"), "person_verified": _t("Mail osoby je overený", "Mail of the person verified"),
         "person_own_key": _t("Osoba dodala vlastný kľúč", "The person gave an own key"), "person_end": _t("Osoba ukončená", "Person ended"), "person_reopen": _t("Osoba znova otvorená", "Person opened again"),
         "person_texts": _t("Zmenené maily osobám", "Mails for persons changed"),
+        "cron_saved": _t("Cron uložený v NetBoxe", "Cron saved in NetBox"), "cron_deleted": _t("Cron zmazaný z NetBoxu", "Cron deleted from NetBox"), "cron_refused": _t("Cron: zlý PIN alebo kód", "Cron: wrong PIN or code"),
         "source_saved": _t("Zdroj balíkov uložený", "Source of packages saved"), "source_deleted": _t("Zdroj balíkov zmazaný z NetBoxu", "Source of packages deleted from NetBox"),
         "source_refused": _t("Pridanie zdroja odmietnuté (PIN alebo 2FA)", "Adding of a source refused (PIN or 2FA)"),
         "base_settings": _t("Zmenená základná výbava", "Basic equipment changed"),
@@ -408,3 +410,22 @@ def cron_problem(value):
 @register.filter
 def cron_bad(server):
     return sum(1 for x in server.crons if x["problem"] and x["problem"] != "ignored")
+
+
+@register.filter
+def cron_why(value):
+    """Why a line cannot be written, and the notes of the agent."""
+    code, _, x = value.partition(" ")
+    return {"no_user": _t(f"účet {x} na serveri nie je", f"there is no account {x} on the server"), "blocked": _t(f"{x} sa z NetBoxu spúšťať nedá. Daj to do skriptu na serveri a sem napíš jeho cestu", f"{x} cannot be started from NetBox. Put it into a script on the server and write its path here"),
+            "missing": _t(f"{x} na serveri nie je", f"{x} is not on the server"), "not_exec": _t(f"{x} sa nedá spustiť, chýba právo x", f"{x} cannot be started, the right x is missing"),
+            "need_script": _t(f"za {x} patrí celá cesta ku skriptu", f"the whole path of a script belongs after {x}"), "not_safe": _t(f"{x} môže zmeniť aj niekto iný ako root, pod rootom sa nespustí", f"somebody else than root can change {x}, it does not run as root"),
+            "time_daemon": _t(f"na serveri je {x}, s ntpdate by kolidoval. Odinštaluj ho v Základnej výbave", f"{x} is on the server, it is in the way of ntpdate. Uninstall it in the basic equipment"),
+            "inside": _t(f"ten istý program je aj v zložitejšom riadku v {x}, ten ostane", f"the same program is also in a longer line in {x}, that one stays"),
+            "no_cron": _t("na serveri nie je cron, nič by sa nespustilo", "there is no cron on the server, nothing would start")}.get(code, value)
+
+
+@register.filter
+def missing_program(value):
+    """The program a link for installing can be made for."""
+    code, _, x = value.partition(" ")
+    return x if code == "missing" and re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x) else "cron" if code == "no_cron" else ""

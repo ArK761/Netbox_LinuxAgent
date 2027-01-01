@@ -1,6 +1,7 @@
-# 0.9.63
+# 0.9.64
 
-- **Základná výbava je záložka pri serveri:** nastavenie iba pre tento server, čo sa stane, Skontrolovať a Použiť na jednom mieste
-- **Cron je záložka pri serveri:** kedy, pod kým, aký príkaz a z ktorého súboru. Aj `/etc/cron.d/`, `cron.daily` a podobné, crontaby účtov a časovače systemd. Červeným označí, čo na serveri nie je alebo sa nedá spustiť. Heslá v príkazoch agent skryje
-- Pri čase cez ntpdate vidno vopred presný riadok, ktorý pribudne do cronu
-- **Treba aktualizovať agenta** tlačidlom pri serveri
+- **Nové menu Cron:** príkaz zadáš raz (názov, kedy, pod kým, čo) a vyberieš, na ktorých serveroch bude. Jeden server sa dá nastaviť aj v jeho záložke Cron
+- Agent najprv ukáže, čo sa zmení: rovnaký príkaz nechá, iný s tým istým programom prepíše. Chýbajúci program má tlačidlo Nainštalovať, pri ntpdate upozorní na iný časový démon
+- **Pred každou zmenou záloha cronu** a tlačidlo Vrátiť späť
+- Zápis iba s PIN-om a 2FA, zatiaľ iba na testovacích serveroch. Iba jeden program s parametrami, zložitejšie veci patria do skriptu na serveri
+- **Treba aktualizovať agenta**

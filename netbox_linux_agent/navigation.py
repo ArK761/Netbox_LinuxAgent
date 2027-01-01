@@ -14,6 +14,7 @@ menu = PluginMenu(
         _item("testing", "Testovacie servery", "Test servers", "view_server"),
         _item("packages", "Hľadať balíčky", "Find packages", "view_server"),
         _item("base_equipment", "Základná výbava", "Basic equipment", "manage_server"),
+        _item("cron", "Cron", "Cron", "manage_server"),
         _item("sources", "Zdroje balíkov", "Sources of packages", "manage_server"),
         _item("companies", "Firmy", "Companies", "manage_server"),
         _item("important", "Dôležité účty", "Important accounts", "manage_server"),

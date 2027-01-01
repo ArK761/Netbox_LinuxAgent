@@ -147,6 +147,8 @@ class Server(models.Model):
     users = models.JSONField(default=list, blank=True, editable=False)
     services = models.JSONField(default=list, blank=True, editable=False)
     crons = models.JSONField(default=list, blank=True, editable=False)  # what starts by the clock: [{kind, when, user, command, file, problem}]
+    cron_plan = models.JSONField(default=dict, blank=True, editable=False)  # what cron_check found + params + backup
+    CRON_FILE = "/etc/cron.d/netbox-linux-agent-cron"  # the same in the agent
     ports = models.JSONField(default=list, blank=True, editable=False)
     stamp = models.PositiveBigIntegerField(default=0, editable=False)  # restored.py
     restored = models.JSONField(default=dict, blank=True, editable=False)
@@ -181,6 +183,16 @@ class Server(models.Model):
     def forget_waiting(cls):
         """Whoever asked for approval and has been silent for a day, asks again when it comes back."""
         cls.objects.filter(status="pending", last_seen__lt=timezone.now() - timedelta(days=1)).delete()
+
+    def cron_want(self):
+        """The cron of this server by NetBox (CronEntry)."""
+        rows = CronEntry.objects.filter(models.Q(everywhere=True) | models.Q(servers=self)).distinct()
+        return [{"name": x.name, "when": x.when, "user": x.user, "command": x.command, "replace": x.replace} for x in rows]
+
+    @property
+    def cron_ours(self):
+        """Something from NetBox is in its cron."""
+        return any(x["file"] == self.CRON_FILE for x in self.crons)
 
     def base_want(self, common):
         """The wish for this server: the common one and what is different here (owner, 0.9.62). The own one is stronger."""
@@ -300,12 +312,13 @@ class Job(models.Model):
     objects = RestrictedQuerySet.as_manager()
     # THE ONLY actions; the agent has the same list (tests compare them)
     ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
     ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only through accounts.py: administrator + PIN
     BASE_ACTIONS = ("base_check", "base_apply")  # only from the page of the basic equipment
+    CRON_ACTIONS = ("cron_check", "cron_apply", "cron_restore")  # only from the page of cron; all but the check with PIN + 2FA
     SOURCE_ACTIONS = ("source_set", "source_off")  # only from the page of the source; source_set only with PIN + 2FA
-    TEST_ACTIONS = ("user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only on test servers (Server.testing) until the owner releases them for all
-    UPDATE_ACTIONS = ("update_all", "update_security", "update_packages", "dist_check", "dist_upgrade", "base_check", "base_apply", "source_set", "source_off")  # refused with Server.no_update
+    TEST_ACTIONS = ("cron_apply", "cron_restore", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only on test servers (Server.testing) until the owner releases them for all
+    UPDATE_ACTIONS = ("update_all", "update_security", "update_packages", "dist_check", "dist_upgrade", "base_check", "base_apply", "cron_apply", "cron_restore", "source_set", "source_off")  # refused with Server.no_update
     ACTIVE = ("queued", "sent", "running")
 
     server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="jobs")
@@ -332,6 +345,8 @@ class Job(models.Model):
             return " · ".join(x for x in (self.params.get("user", ""), "sudo" if self.params.get("sudo") else "", {True: "on", False: "off"}.get(self.params.get("on"), ""), key[2] if len(key) > 2 else self.params.get("comment", ""), self.params.get("fp", ""), self.params.get("note", "")) if x)
         if self.action in self.SOURCE_ACTIONS:
             return " · ".join(x for x in (self.params.get("name", ""), self.params.get("url", ""), " ".join(self.params.get("packages", []))) if x)
+        if self.action in self.CRON_ACTIONS:
+            return ", ".join(x["name"] for x in self.params.get("entries", []))
         if self.action in self.BASE_ACTIONS:
             p = self.params
             if p.get("kernel"):
@@ -346,7 +361,7 @@ class Job(models.Model):
 
         if can_manage(user):
             return cls.objects.all()
-        return cls.objects.restrict(user, "view").filter(server__in=Server.objects.restrict(user, "view")).exclude(action__in=cls.ACCOUNT_ACTIONS)
+        return cls.objects.restrict(user, "view").filter(server__in=Server.objects.restrict(user, "view")).exclude(action__in=cls.ACCOUNT_ACTIONS + cls.CRON_ACTIONS)
 
 
 class AuditEvent(models.Model):
@@ -615,6 +630,26 @@ class Source(models.Model):
     def params(self):
         return {"source": self.pk, "name": self.name, "url": self.url, "suite": self.suite, "components": self.components, "key": self.key,
                 "packages": self.packages.split(), "replace": self.replace}
+
+
+class CronEntry(models.Model):
+    """One line of cron for chosen servers (owner, 0.9.64). On the server it is "## name ##" and the line in Server.CRON_FILE."""
+    name = models.CharField(max_length=60, unique=True)
+    when = models.CharField(max_length=100)
+    user = models.CharField(max_length=32, default="root")
+    command = models.CharField(max_length=500)
+    replace = models.BooleanField(default=True)  # the same program with other arguments in cron of the server is replaced
+    everywhere = models.BooleanField(default=False)
+    servers = models.ManyToManyField(Server, blank=True, related_name="cron_entries")
+
+    class Meta:
+        ordering = ("name",)
+
+    def __str__(self):
+        return self.name
+
+    def get_absolute_url(self):
+        return reverse("plugins:netbox_linux_agent:cron_entry", args=[self.pk])
 
 
 class SourceOnServer(models.Model):

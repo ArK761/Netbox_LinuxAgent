@@ -20,11 +20,11 @@ PLUGINS = ["netbox_linux_agent"]
 ```
 Inštalácia aj aktualizácia:
 ```bash
-sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.63" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
+sudo bash -c 'source /opt/netbox/venv/bin/activate && pip install --upgrade --force-reinstall --no-deps "git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.64" && cd /opt/netbox/netbox && python manage.py linux_agent_update && systemctl restart netbox netbox-rq'
 ```
 Príkaz zapíše do `/opt/netbox/local_requirements.txt` aj tento riadok (ostatné nechá tak), aby plugin ostal po aktualizácii NetBoxu:
 ```
-netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.63
+netbox-linux-agent @ git+https://github.com/ArK761/Netbox_LinuxAgent.git@0.9.64
 ```
 
 ## 2. Agent (každý Linux server)
@@ -95,6 +95,7 @@ PIN (a 2FA, ak ju máš) zadáš raz a platí, kým s NetBoxom pracuješ. Časy 
 - **Čo práve beží**, vidno hore na stránke servera aj v zozname: čaká, beží, hotovo a zmizne. Stránka sa obnoví sama.
 - **Testovacie servery** majú vlastnú stránku a medzi produkčnými sa neukazujú.
 - **Zdroje balíkov:** ďalší zdroj s vlastným podpisovým kľúčom (balíky firmy, Docker) sa pridá na vybrané servery iba s PIN a 2FA. Rovnaký balík z distribúcie má prednosť, kým to nepovolíš inak. Keď zdroj nejde, agent vráti pôvodný stav.
+- **Cron:** čo sa na serveri spúšťa podľa hodín, a spoločné príkazy pre všetky alebo vybrané servery (zápis zatiaľ iba na testovacích). Pred zmenou agent cron zálohuje a dá sa vrátiť späť.
 - **Základná výbava:** oficiálne zrkadlo podľa štátu (alebo vlastné zrkadlo jedného servera), balíky a čas cez ntpdate v crone, raz nastavené pre všetky servery, každý server sa môže líšiť. Aplikácie sa vyberajú zo zoznamu s vyhľadávaním. Agent sa najprv pozrie a NetBox ukáže, čo pribudne a čo koliduje (podľa údajov samotnej distribúcie), až potom sa to potvrdí pre jeden alebo viac serverov.
 - Hashe hesiel ani samotné SSH kľúče sa neposielajú.
 - **Kto má v NetBoxe právo `add_job`, môže aktualizovať servery. Používateľov, kľúče a audit vidí iba `manage_server`.** Prideľuj ich s rozumom.

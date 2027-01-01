@@ -30,6 +30,19 @@ def clean_base(plan, params):
             "mirror": {"from": _strs(m.get("from"), 20, 300), "to": _s(m.get("to"), 200)} if m.get("to") else {}}
 
 
+CRON_STATES = ("bad", "same", "done", "new", "replace")
+
+
+def clean_cron(plan, params):
+    """What the agent said about cron, with the wish it was made for."""
+    plan = plan if isinstance(plan, dict) else {}
+    line = lambda x: {"file": _s(x.get("file"), 300), "line": _s(x.get("line"), 600)}  # noqa: E731
+    return {"rows": [{"name": _s(x.get("name"), 60), "state": x["state"], "why": _s(x.get("why"), 300), "line": _s(x.get("line"), 700), "notes": _strs(x.get("notes"), 20, 300), "old": [line(y) for y in _dicts(x.get("old"), 50)]}
+                     for x in _dicts(plan.get("rows"), 50) if x.get("state") in CRON_STATES],
+            "gone": [{"name": _s(x.get("name"), 60), "line": _s(x.get("line"), 700)} for x in _dicts(plan.get("gone"), 50)], "notes": _strs(plan.get("notes"), 20, 300),
+            "change": bool(plan.get("change")), "digest": _s(plan.get("digest"), 64), "entries": params.get("entries", [])}
+
+
 def clean_ip(value):
     try:
         return str(ipaddress.ip_address(_s(value, 60).split("%")[0]))

@@ -16,7 +16,7 @@ from .. import audit, backups, events, guard, keylines, logins, ops, ownpin, res
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
-from ..services import clean_base, clean_inventory, link_to_netbox
+from ..services import clean_base, clean_cron, clean_inventory, link_to_netbox
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
 MAX_OUTPUT = 200000
@@ -287,6 +287,11 @@ class JobView(AgentView):
                 self.kernel(job, data.get("base"))
             elif job.action in Job.BASE_ACTIONS and isinstance(data.get("base"), dict):
                 Server.objects.filter(pk=self.server.pk).update(base=clean_base(data["base"], job.params))
+            elif job.action in Job.CRON_ACTIONS and isinstance(data.get("base"), dict):
+                said, srv = data["base"].get("cron"), Server.objects.get(pk=self.server.pk)
+                copy = str(said.get("backup") or "")[:60] if isinstance(said, dict) and "backup" in said else None  # without a new one the last copy stays
+                keep = "" if job.action == "cron_restore" and copy == "" else copy or srv.cron_plan.get("backup", "")
+                Server.objects.filter(pk=srv.pk).update(cron_plan={**clean_cron(said, job.params), "backup": keep})
             logins.finished(job)
             if job.action != "user_delete":  # there it is known only to backups whose account it was
                 logins.tell_owner(job)
@@ -304,6 +309,6 @@ class JobView(AgentView):
                 rootpw.finished(job)
             if job.action in Job.SOURCE_ACTIONS and isinstance(data.get("base"), dict):
                 source_state(job, data["base"].get("source_on") is True)
-            last = (job.output.strip().splitlines() or [""])[-1] if job.action not in ("dist_check", "base_check", "user_check") else ""
+            last = (job.output.strip().splitlines() or [""])[-1] if job.action not in ("dist_check", "base_check", "cron_check", "user_check") else ""
             audit.log("done_" + job.action, self.server, detail=f"#{pk} {last[:300]}", ok=job.status == "ok")
         return JsonResponse({"saved": bool(n)})

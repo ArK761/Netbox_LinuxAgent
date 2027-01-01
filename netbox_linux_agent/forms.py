@@ -14,7 +14,7 @@ from . import access, logins, pgp, times
 from .accounts import can_manage, pin_installed
 from .companies import group_paths
 from .i18n import t
-from .models import PIN_MANY, AccessTime, Person, Server, Settings, Source, notice_text
+from .models import PIN_MANY, AccessTime, CronEntry, Person, Server, Settings, Source, notice_text
 from .persons import LOGIN_CHARS, base_login, bad_login, key_text, mail_login, pin_text, shared_mailbox
 
 
@@ -299,6 +299,94 @@ class BaseEquipmentForm(forms.ModelForm):
 
     def clean_base_time(self):
         return time_server(self.cleaned_data["base_time"])
+
+
+class CronForm(forms.ModelForm):
+    """One line of cron. The time is chosen, who wants can write it as in cron."""
+    OFTEN = (("*/5 * * * *", 5), ("*/10 * * * *", 10), ("*/15 * * * *", 15), ("*/30 * * * *", 30))
+    often = forms.ChoiceField()
+    at = forms.TimeField(required=False, widget=forms.TimeInput(attrs={"type": "time"}, format="%H:%M"))
+    day = forms.ChoiceField(required=False)
+    own = forms.CharField(required=False, max_length=100)
+    field_order = ("name", "often", "day", "at", "own", "user", "command", "replace", "everywhere", "servers")
+
+    class Meta:
+        model = CronEntry
+        fields = ("name", "user", "command", "replace", "everywhere", "servers")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["often"].choices = [(x, t(f"každých {n} minút", f"every {n} minutes")) for x, n in self.OFTEN] + [("0 * * * *", t("každú hodinu", "every hour")), ("day", t("denne", "daily")), ("week", t("raz za týždeň", "weekly")), ("own", t("inak", "otherwise"))]
+        self.fields["day"].choices = [(str(n), x) for n, x in enumerate((t("nedeľa", "Sunday"), t("pondelok", "Monday"), t("utorok", "Tuesday"), t("streda", "Wednesday"), t("štvrtok", "Thursday"), t("piatok", "Friday"), t("sobota", "Saturday")))]
+        self.fields["servers"].queryset = Server.objects.filter(status="approved").order_by("name")
+        for name, label, hint in (
+                ("name", t("Názov", "Name"), t("Napríklad TimeSyncro. V crone bude nad príkazom.", "For example TimeSyncro. It is above the command in cron.")),
+                ("often", t("Kedy", "When"), ""), ("day", t("Deň", "Day"), ""), ("at", t("O koľkej", "At"), t("Podľa hodín servera.", "By the clock of the server.")),
+                ("own", t("Čas ako v crone", "Time as in cron"), t("Päť častí, napríklad 0 6,18 * * 1-5", "Five parts, for example 0 6,18 * * 1-5")),
+                ("user", t("Pod kým", "Under whom"), ""),
+                ("command", t("Príkaz", "Command"), t("Jeden program a jeho parametre, alebo cesta ku skriptu na serveri. Zložitejšie veci a heslá patria do skriptu.", "One program and its parameters, or the path of a script on the server. Longer things and passwords belong into a script.")),
+                ("replace", t("Iný riadok s tým istým programom prepísať", "Replace another line with the same program"), t("Vypnuté = starý riadok ostane a tento sa pridá.", "Off = the old line stays and this one is added.")),
+                ("everywhere", t("Na všetkých serveroch", "On all servers"), t("Aj na tých, ktoré pribudnú.", "Also on those that come later.")),
+                ("servers", t("Iba na týchto serveroch", "Only on these servers"), "")):
+            self.fields[name].label, self.fields[name].help_text = label, hint
+        if when := self.instance.when:
+            simple = re.fullmatch(r"(\d+) (\d+) \* \* (\*|[0-6])", when)
+            if when in {x for x, _ in self.fields["often"].choices}:
+                self.initial["often"] = when
+            elif simple:
+                self.initial.update(often="day" if simple[3] == "*" else "week", day=simple[3], at=f"{int(simple[2]):02}:{int(simple[1]):02}")
+            else:
+                self.initial.update(often="own", own=when)
+
+    def clean_name(self):
+        value = " ".join(self.cleaned_data["name"].split())
+        if not re.fullmatch(r"\w[\w .,+()/-]{0,59}", value):
+            raise forms.ValidationError(t("Iba písmená, číslice, medzera a . , + - ( ) /", "Only letters, digits, a space and . , + - ( ) /"))
+        return value
+
+    def clean_user(self):
+        value = self.cleaned_data["user"].strip()
+        if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", value):
+            raise forms.ValidationError(t("Zadaj názov účtu na serveri, napríklad root.", "Write the name of an account on the server, for example root."))
+        return value
+
+    def clean_command(self):
+        value = " ".join(self.cleaned_data["command"].split())
+        if re.match(r"(\S*/)?(ntpdate|sntp|ntpdig)\s", value):  # more servers are separated by spaces there
+            value = " ".join(value.replace(",", " ").split())
+        if re.search(r"(?i)(pass|pwd|secret|token|key|auth|credential)\w*[=:]|://[^/\s]*@|\s-p\S", value):
+            raise forms.ValidationError(t("Heslo do príkazu nepatrí, prečítal by ho každý na serveri. Daj ho do skriptu na serveri.", "A password does not belong into a command, everybody on the server could read it. Put it into a script on the server."))
+        if not re.fullmatch(r"(?a)/?[\w.+-]+(/[\w.+-]+)*( [\w./+@:,=~-]+){0,40}", value) or "=" in value.split(" ")[0]:
+            raise forms.ValidationError(t("Iba jeden program a jeho parametre, bez znakov ; | & > < $ * a úvodzoviek. Zložitejšie veci daj do skriptu na serveri.", "Only one program and its parameters, without ; | & > < $ * and quotes. Put longer things into a script on the server."))
+        return value
+
+    def clean(self):
+        d = super().clean() or self.cleaned_data
+        often, at = d.get("often"), d.get("at")
+        if often in ("day", "week"):
+            if at is None:
+                self.add_error("at", t("Zadaj čas.", "Write the time."))
+                return d
+            when = f"{at.minute} {at.hour} * * {d.get('day') or 1 if often == 'week' else '*'}"
+        else:
+            when = " ".join((d.get("own") or "").split()) if often == "own" else often or ""
+        if not cron_when_ok(when):
+            self.add_error("own", t("Päť častí oddelených medzerou: minúta hodina deň mesiac deň týždňa, napríklad 0 6,18 * * 1-5", "Five parts with spaces: minute hour day month day of the week, for example 0 6,18 * * 1-5"))
+        self.instance.when = when
+        if not d.get("everywhere") and not d.get("servers"):
+            self.add_error("servers", t("Vyber servery, alebo zapni Na všetkých serveroch.", "Choose servers, or switch on On all servers."))
+        return d
+
+
+def cron_when_ok(when):
+    """The same rule as in the agent."""
+    parts = when.split(" ")
+    for part, (low, high) in zip(parts, ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))):
+        for x in part.split(","):
+            m = re.fullmatch(r"(?a)(?:\*|(\d{1,2})(?:-(\d{1,2}))?)(?:/([1-9]\d?))?", x)
+            if not m or any(y is not None and not low <= int(y) <= high for y in m.groups()[:2]) or m[2] and int(m[1]) > int(m[2]):
+                return False
+    return len(parts) == 5
 
 
 class SourceForm(forms.ModelForm):

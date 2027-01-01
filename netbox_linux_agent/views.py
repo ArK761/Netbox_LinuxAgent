@@ -24,10 +24,10 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 
 from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ops, ownpin, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
-from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
+from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, CronForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
 from .i18n import clock, date, stamp, t
-from .models import PIN_MANY, AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
+from .models import PIN_MANY, AccessTime, AccountBackup, AccountOwner, AuditEvent, Caretaker, Company, CompanyAccount, CronEntry, Job, KeyOwner, Package, Person, RootPassword, Server, Settings, Source, version_key, version_of
 from .version import __version__
 from .templatetags.linux_agent import action as action_name
 
@@ -143,7 +143,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set") and not confirmed:
+        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if action == "base_apply" and (params or {}).get("remove"):  # uninstalling (owner, 0.9.62)
             if not now.testing:
@@ -161,7 +161,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
 
 
 class ServerView(PluginView):
-    TABS = ("overview", "updates", "packages", "software", "users", "services", "cron", "jobs", "audit")
+    TABS = ("overview", "updates", "packages", "software", "users", "services", "jobs", "audit")
 
     def get(self, request, pk, tab="overview"):
         if tab not in self.TABS:
@@ -171,7 +171,7 @@ class ServerView(PluginView):
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
         if ctx["admin"]:
             ctx["restored"] = restored.differences(srv)
-        if tab in ("users", "audit", "cron") and not ctx["admin"]:
+        if tab in ("users", "audit") and not ctx["admin"]:
             raise Http404
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
@@ -188,8 +188,6 @@ class ServerView(PluginView):
         elif tab == "audit":  # the small audit, only this server (owner); the big one is AuditView
             ctx["only"] = request.GET.get("only", "")
             ctx["page"] = page_of(request, audit_filter(audit_of(srv).select_related("person"), q, ctx["only"]))
-        elif tab == "cron":  # owner, 0.9.63
-            ctx.update(old=version_of(srv.agent_version) < (0, 9, 63), lists=[(k, [x for x in srv.crons if x["kind"] == k]) for k in ("cron", "timer")])
         elif tab == "jobs":
             ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
         return render(request, TPL + f"server_{tab}.html", ctx)
@@ -336,7 +334,7 @@ class RunView(PluginView):
     def post(self, request, pk):
         srv = self.server(pk)
         action, packages = request.POST.get("action"), []
-        if action not in Job.ACTIONS or action in Job.ACCOUNT_ACTIONS + Job.BASE_ACTIONS + Job.SOURCE_ACTIONS:
+        if action not in Job.ACTIONS or action in Job.ACCOUNT_ACTIONS + Job.BASE_ACTIONS + Job.CRON_ACTIONS + Job.SOURCE_ACTIONS:
             raise Http404
         if action == "update_packages":
             packages = sorted(set(srv.packages.exclude(new_version="").filter(name__in=request.POST.getlist("package")).values_list("name", flat=True)))
@@ -2021,7 +2019,8 @@ class BaseEquipmentView(PluginView):
                          "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
         if not form:
             here = self.here(servers)
-            form = BaseOwnForm(common=common, here=here, initial={"minutes": common["minutes"], **only.base_own, "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here)
+            add = [x for x in [request.GET.get("add", "")] if re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x)]  # from cron: a program that is missing
+            form = BaseOwnForm(common=common, here=here, initial={"minutes": common["minutes"], **only.base_own, "packages": list(dict.fromkeys(only.base_own.get("packages", []) + add)) if only else [], "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here)
         if only:
             return render(request, TPL + "server_equipment.html", {"server": only, "tab": "base", "job": only.active_job, "admin": True, "form": form, "rows": rows, "common": common})
         return render(request, TPL + "base_equipment.html", {"form": form, "rows": rows, "mirrors": mirrors()})
@@ -2068,6 +2067,91 @@ class BaseEquipmentView(PluginView):
         elif not pks:
             messages.error(request, t("Nie je vybraný žiadny server.", "No server is selected."))
         return redirect(back)
+
+
+class CronView(PluginView):
+    """Cron from NetBox (owner, 0.9.64): the lines, and what would change on the servers. With a server it is its tab, with everything that starts there by the clock."""
+    perm, AGENT = "manage_server", (0, 9, 64)
+
+    @classmethod
+    def row(cls, srv):
+        want = srv.cron_want()
+        b = srv.cron_plan if srv.cron_plan.get("entries") == want and srv.cron_plan.get("digest") else {}
+        return {"server": srv, "want": want, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < cls.AGENT, "backup": srv.cron_plan.get("backup", "")}
+
+    def get(self, request, pk=None):
+        if pk:
+            srv = get_object_or_404(Server, pk=pk, status="approved")
+            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": self.row(srv), "older": version_of(srv.agent_version) < (0, 9, 63),
+                                                              "lists": [(k, [x for x in srv.crons if x["kind"] == k]) for k in ("cron", "timer")]})
+        rows = [self.row(x) for x in Server.objects.filter(status="approved", enabled=True).order_by("-testing", "name")]
+        return render(request, TPL + "cron.html", {"entries": CronEntry.objects.prefetch_related("servers"), "rows": [r for r in rows if r["want"] or r["server"].cron_ours or r["backup"]]})
+
+    @classmethod
+    def check(cls, request, servers):
+        """Looking changes nothing, so it starts by itself after saving."""
+        return sum(bool(queue(s, "cron_check", [], request, {"entries": s.cron_want()})[0]) for s in servers if version_of(s.agent_version) >= cls.AGENT)
+
+    def post(self, request, pk=None):
+        do, n = request.POST.get("do"), 0
+        if do not in ("check", "apply", "restore"):
+            raise Http404
+        pks = [pk] if pk else [x for x in request.POST.getlist("pk") if x.isdecimal()]
+        servers = list(Server.objects.filter(status="approved", pk__in=pks))
+        if not servers:
+            messages.error(request, t("Nie je vybraný žiadny server.", "No server is selected."))
+        elif do != "check" and (why := accounts.confirm(request)):
+            audit.log("cron_refused", servers[0] if pk else None, request, do, ok=False)
+            messages.error(request, why)
+            servers = []
+        for srv in servers:
+            r, params = self.row(srv), {"entries": srv.cron_want()}
+            if r["old"]:
+                why = t("Najprv aktualizuj agenta.", "Update the agent first.")
+            elif do == "apply" and not r["b"]:
+                why = t("Najprv server skontroluj.", "Check the server first.")
+            elif do == "restore" and not r["backup"]:
+                why = t("Nie je čo vrátiť.", "There is nothing to put back.")
+            else:
+                params.update({"plan": r["b"]["digest"]} if do == "apply" else {"backup": r["backup"]} if do == "restore" else {})
+                job, why = queue(srv, "cron_" + do, [], request, params, confirmed=do != "check")
+                n += bool(job)
+            if why:
+                messages.error(request, f"{srv.name}: {why}")
+        if n:
+            messages.success(request, t("Zaradené. Výsledok sa tu ukáže do minúty.", "Queued. The result is shown here in a minute."))
+        return redirect(request.get_full_path())
+
+
+class CronEntryView(PluginView):
+    """One line of cron. Saving changes nothing on the servers."""
+    perm = "manage_server"
+
+    def get(self, request, pk=None, form=None):
+        entry = get_object_or_404(CronEntry, pk=pk) if pk else None
+        here = request.GET.get("server", "")
+        return render(request, TPL + "cron_entry.html", {"entry": entry, "form": form or CronForm(instance=entry, initial={} if entry else {"servers": [here] if here.isdecimal() else [], "everywhere": not here})})
+
+    def post(self, request, pk=None):
+        entry, do = get_object_or_404(CronEntry, pk=pk) if pk else None, request.POST.get("do")
+        everyone = Server.objects.filter(status="approved", enabled=True)
+        its = lambda x: set((everyone if x.everywhere else everyone.filter(cron_entries=x)).values_list("pk", flat=True))  # noqa: E731
+        touched = its(entry) if entry else set()
+        if do == "delete" and entry:
+            audit.log("cron_deleted", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command}")
+            entry.delete()
+        elif do == "save":
+            form = CronForm(request.POST, instance=entry)
+            if not form.is_valid():
+                return self.get(request, pk, form)
+            entry = form.save()
+            touched |= its(entry)
+            audit.log("cron_saved", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command} · " + (t("všetky servery", "all servers") if entry.everywhere else ", ".join(x.name for x in entry.servers.all())))
+        else:
+            raise Http404
+        CronView.check(request, everyone.filter(pk__in=touched))
+        messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo. Agent zisťuje, čo sa zmení, potom daj Použiť.", "Saved. Nothing has changed on the servers yet. The agent looks what will change, then choose Apply."))
+        return redirect("plugins:netbox_linux_agent:cron")
 
 
 class SourcesView(AccountBase):

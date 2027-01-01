@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import pwd
 import re
 import tempfile
 import time
@@ -1169,6 +1170,68 @@ class BaseEquipment(unittest.TestCase):
             ("17 * * * *", "root", "/etc/cron.hourly/good"): ("/etc/cron.hourly", ""),  # the time of the line that starts the directory
             ("@daily", "root", "/etc/cron.daily/plain"): ("/etc/cron.daily", "not_exec /etc/cron.daily/plain")})
 
+    def test_cron_from_netbox(self):
+        """Only one program with plain arguments that only root can change; exactly what was shown; a copy before, and back (owner, 0.9.64)."""
+        one = {"name": "TimeSyncro", "when": "*/5 * * * *", "user": "root", "command": "/opt/ntpdate -4 a b", "replace": True}
+        for bad in ({"name": "a\nb"}, {"name": "x ##"}, {"when": "* * * *"}, {"when": "60 * * * *"}, {"when": "*/5 * * * *\n"}, {"when": "9-1 * * * *"}, {"when": "@reboot"}, {"user": "root x"}, {"user": "Root"}, {"command": "x; y"}, {"command": "x\ny"}, {"command": "x $(y)"}, {"command": "x 'y'"},
+                    {"command": "x%y z"}, {"command": "x |y"}, {"command": "x >y"}, {"command": "x  y"}, {"command": "A=1 x"}, {"command": "x *"}, {"command": "x " + "a" * 500}, {"command": "x\n"}, {"command": 1}):
+            self.assertRaises(ValueError, nla.cron_entries, {"entries": [dict(one, **bad)]})
+        self.assertRaises(ValueError, nla.cron_entries, {"entries": [one, one]})
+        me = pwd.getpwuid(os.getuid()).pw_name
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            ours, tab, tool = d + "/netbox-linux-agent-cron", d + "/crontab", d + "/ntpdate"
+            for path, text, mode in ((tab, "1 1 * * * root run-parts /etc/x\n0 3 * * * %s %s -s old >/dev/null 2>&1\n5 5 * * * %s /opt/other\n" % (me, tool, me), 0o640), (tool, "", 0o755), (d + "/plain", "", 0o644), (d + "/s.py", "", 0o644)):
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, mode)
+            os.symlink("/bin/sh", d + "/hidden")
+            for name, value in (("CRON_FILE", ours), ("CRON_BACKUPS", d + "/copies"), ("cron_places", lambda: [(x, "") for x in (tab, ours) if os.path.isfile(x)]), ("installed", lambda: {"chrony": set()}), ("have", lambda x: True),
+                                ("root_only", lambda x: "s.py" not in x), ("backup_dir", lambda x, make=False: os.makedirs(x, exist_ok=True) or x)):
+                self.enterContext(mock.patch.object(nla, name, value))
+            self.enterContext(mock.patch.object(nla.os, "makedirs", lambda x, *a, real=os.makedirs, **k: None if x == "/etc/cron.d" else real(x, *a, **k)))
+            row = lambda command, **k: nla.cron_plan({"entries": [dict(one, user=me, command=command, **k)]})["rows"][0]  # noqa: E731
+            for command, why in (("bash /x", "blocked bash"), ("sudo x", "blocked sudo"), ("/bin/r" "m /x", "blocked r" "m"), (d + "/hidden x", "blocked hidden"), ("env x", "blocked env"), ("find / -delete", "blocked find"), ("/gone x", "missing /gone"), ("gonex", "missing gonex"),
+                                 ("x/y", "missing x/y"), (d + "/plain", "not_exec %s/plain" % d), ("python3 -c x", "need_script python3"), ("python3 /gone.py", "missing /gone.py"), ("/opt/../bin/x", "blocked .."), ("systemctl stop ssh", "blocked systemctl")):
+                self.assertEqual((row(command)["state"], row(command)["why"]), ("bad", why), command)
+            if not os.getuid():
+                self.assertEqual(row("python3 %s/s.py" % d)["why"], "not_safe %s/s.py" % d)
+            self.assertEqual(nla.cron_plan({"entries": [dict(one, user="nobody-here")]})["rows"][0]["why"], "no_user nobody-here")
+            self.assertEqual(row(tool + " -s old", when="0 3 * * *")["state"], "same")  # what only goes to /dev/null is the same
+            self.assertEqual(row(tool + " -4 a", replace=False)["state"], "new")
+            self.assertEqual(row("/gone")["old"], [])
+
+            wish = {"entries": [dict(one, user=me, command=tool + " -4 a b")]}
+            plan, before = nla.cron_plan(wish), nla.cron_read(tab)
+            self.assertEqual((plan["rows"][0]["state"], plan["rows"][0]["notes"], plan["rows"][0]["old"]), ("replace", ["time_daemon chrony"], [{"file": tab, "line": "0 3 * * * %s %s -s old >/dev/null 2>&1" % (me, tool)}]))
+            self.assertEqual(nla.cron_read(tab), before)  # looking changes nothing
+            self.assertEqual(nla.cron_apply(dict(wish, plan="x"))[0], "failed")
+            self.assertEqual(nla.cron_read(tab), before)
+            status, _text, copy = nla.cron_apply(dict(wish, plan=plan["digest"]))
+            line = "*/5 * * * * %s %s -4 a b" % (me, tool)
+            self.assertEqual(status, "ok")
+            self.assertIn('MAILTO=""\n\n## TimeSyncro ##\n%s\n' % line, nla.cron_read(ours))
+            self.assertIn("\n# replaced from NetBox (TimeSyncro): 0 3 * * * ", nla.cron_read(tab))
+            self.assertIn("5 5 * * * %s /opt/other\n" % me, nla.cron_read(tab))
+            self.assertEqual((os.stat(tab).st_mode & 0o777, os.stat(ours).st_mode & 0o777), (0o640, 0o600))
+            with open(d + "/copies/" + copy) as f:
+                self.assertEqual(json.load(f)["files"], {tab: before})
+            again = nla.cron_plan(wish)
+            self.assertEqual((again["rows"][0]["state"], again["change"]), ("done", False))
+            self.assertEqual(nla.cron_apply(dict(wish, plan=again["digest"])), ("ok", "nothing to do", ""))
+            gone = nla.cron_plan({"entries": []})
+            self.assertEqual((gone["gone"], gone["change"]), ([{"name": "TimeSyncro", "line": line}], True))
+
+            for bad in ("../x", "cron-1.json", None):
+                self.assertRaises(ValueError, nla.cron_restore, {"backup": bad})
+            if not os.getuid():  # the copy has to be of root
+                with open(tab, "a") as f:
+                    f.write("# by hand\n")
+                self.assertEqual(nla.cron_restore({"backup": copy})[0], "failed")  # somebody changed it meanwhile
+                nla.cron_write(tab, nla.cron_read(tab).replace("# by hand\n", ""))
+                self.assertEqual(nla.cron_restore({"backup": copy})[0], "ok")
+                self.assertEqual((nla.cron_read(tab), nla.cron_read(ours)), (before, ""))
+
     def test_no_secrets_in_commands(self):
         for x in ("mysqldump -u root -pTajne1 db | gzip", "PGPASSWORD='Ta Tajne1' pg_dump", "curl -u eva:Tajne1 https://x", "curl -H 'Authorization: Bearer Tajne1' x", "wget https://eva:Tajne1@x/f", "/a --token Tajne1",
                   "sshpass -p Tajne1 scp a b:", "php /c.php --key=Tajne1", "curl https://x/?key=Tajne1", "curl https://x/ping/3f2b8c1e-aaaa-4bbb-8ccc-12345Tajne1"):
@@ -2009,7 +2072,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.63", "5dc124d3e05e615db01b74726996d5aa79fa813a2a683192485cae8a0a8a74d0"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.64", "c45858ade6bf64a935a8c38f3bfd278cc86eb034e44bd91b309ad5f0fff94670"))
 
 
 class RequirementsFile(unittest.TestCase):

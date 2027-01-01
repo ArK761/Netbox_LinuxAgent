@@ -1,0 +1,13 @@
+{% extends 'netbox_linux_agent/base.html' %}
+{% load linux_agent form_helpers %}
+{% block title %}{% if entry %}{{ entry.name }}{% else %}{% t "Pridať do cronu" "Add to cron" %}{% endif %}{% endblock %}
+{% block control-buttons %}{% if entry %}<form method="post">{% csrf_token %}<button class="btn btn-danger" name="do" value="delete" data-ask="{% t 'Zmazať z NetBoxu? Na serveroch skončí, až keď dáš Použiť.' 'Delete from NetBox? It ends on the servers only after Apply.' %}">{% t "Zmazať" "Delete" %}</button></form>{% endif %}{% endblock %}
+{% block content %}
+<form method="post" class="card" id="la-cron"><div class="card-body">{% csrf_token %}{% render_form form %}
+<div class="text-secondary mb-1">{% t "V crone bude" "In cron it will be" %}:</div><pre class="mb-0" id="la-look"></pre></div>
+<div class="card-footer"><button class="btn btn-primary" name="do" value="save" title="{% t 'Uloží do NetBoxu. Na serveroch sa zmení až po Použiť.' 'Saves in NetBox. The servers change only after Apply.' %}">{% t "Uložiť" "Save" %}</button> <a class="btn" href="{% url 'plugins:netbox_linux_agent:cron' %}" title="{% t 'Späť na zoznam, nič sa neuloží.' 'Back to the list, nothing is saved.' %}">{% t "Späť" "Back" %}</a></div></form>
+<script>{const F=document.getElementById('la-cron'),E=F.elements,row=n=>E[n].closest('.row,.mb-3');
+const look=()=>{const o=E.often.value,c=o==='day'||o==='week',[h,m]=(E.at.value||'0:0').split(':').map(Number);row('at').hidden=!c;row('day').hidden=o!=='week';row('own').hidden=o!=='own';row('servers').hidden=document.getElementById('id_everywhere').checked;
+const w=c?`${m} ${h} * * ${o==='week'?E.day.value:'*'}`:o==='own'?E.own.value:o;document.getElementById('la-look').textContent=`## ${E.name.value||'…'} ##\n${w} ${E.user.value} ${E.command.value||'…'}`};
+F.addEventListener('input',look);F.addEventListener('change',look);look()}</script>
+{% endblock %}

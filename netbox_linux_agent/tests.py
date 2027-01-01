@@ -797,13 +797,73 @@ class BaseEquipment(Base):
             self.assertEqual(cron_when(raw), text)
         rows = [{"kind": "cron", "when": "30 2 * * *", "user": "root", "command": "/opt/<b>x</b>.sh", "file": "/etc/cron.d/x", "problem": "missing /opt/x.sh"}, "bad", {"kind": "timer", "when": "*-*-* 06:00:00", "user": "root", "command": "/usr/bin/y", "file": "y.timer"}]
         self.agent("inventory/", {**INV, "crons": rows})
-        url = reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "cron"])
+        url = reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk])
         self.client.force_login(self.admin)
         page = self.client.get(url)
         for text in ("denne 02:30", "denne 06:00", "/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
             self.assertContains(page, text)
         with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
-            self.assertEqual(self.client.get(url).status_code, 404)
+            self.assertNotEqual(self.client.get(url).status_code, 200)
+
+    def test_cron_from_netbox(self):
+        """Common cron with chosen servers (owner, 0.9.64): check, PIN + 2FA, apply exactly what was shown, put back."""
+        from .models import CronEntry
+
+        self.client.force_login(self.admin)
+        add, page, tab = reverse("plugins:netbox_linux_agent:cron_add"), reverse("plugins:netbox_linux_agent:cron"), reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk])
+        good = {"do": "save", "name": "TimeSyncro", "often": "*/5 * * * *", "user": "root", "command": "ntpdate -4 a.sk,b.sk", "replace": "on", "everywhere": "on"}
+        for bad in ({"command": "ntpdate x; reboot"}, {"command": "x --password=abc"}, {"command": "A=1 x"}, {"command": "x $(y)"}, {"command": "x\ny|z"}, {"name": "a\nb ## x"}, {"name": "##"}, {"user": "root x"}, {"often": "own", "own": "*/5 * * *"},
+                    {"often": "own", "own": "61 * * * *"}, {"often": "own", "own": "@reboot"}, {"often": "day"}, {"everywhere": ""}, {"command": ""}):
+            self.client.post(add, {**good, **bad})
+            self.assertEqual(CronEntry.objects.filter(command__contains="\n").count() + CronEntry.objects.exclude(name="a b").count(), 0, bad)
+        CronEntry.objects.all().delete()
+        Job.objects.all().delete()
+        self.agent("checkin/", {"version": "0.9.64"})
+        self.client.post(add, good)
+        entry = CronEntry.objects.get()
+        self.assertEqual((entry.command, entry.when), ("ntpdate -4 a.sk b.sk", "*/5 * * * *"))  # ntpdate takes no commas
+        job = self.agent("checkin/", {"version": "0.9.64"})["job"]  # looking starts by itself
+        self.assertEqual((job["action"], job["params"]["entries"][0]["name"]), ("cron_check", "TimeSyncro"))
+        plan = {"rows": [{"name": "TimeSyncro", "state": "replace", "line": "*/5 * * * * root /usr/sbin/ntpdate -4 a.sk b.sk", "old": [{"file": "/etc/crontab", "line": "0 1 * * * root ntpdate <old>"}], "notes": ["time_daemon chrony"]},
+                         {"name": "x", "state": "bad", "why": "missing ntpdate"}, {"state": "odd"}], "change": True, "digest": "d" * 64}
+        self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
+        for url in (page, tab):
+            for text in ("ntpdate &lt;old&gt;", "na serveri je chrony", "?add=ntpdate"):
+                self.assertContains(self.client.get(url), text)
+        self.assertRegex(self.client.get(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]) + "?add=ntpdate").content.decode(), r'<option value="ntpdate"\s+selected')
+        confirm = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
+        n = Job.objects.count()
+        with confirm("Wrong PIN."):
+            self.client.post(tab, {"do": "apply"})
+        srv = Server.objects.get()
+        for action in ("cron_apply", "cron_restore"):
+            Server.objects.update(testing=True)
+            self.assertIsNone(views.queue(srv, action, [], None, {})[0])  # never without PIN + 2FA
+        with confirm(""):
+            Server.objects.update(testing=False)
+            self.client.post(tab, {"do": "apply"})
+            Server.objects.update(testing=True)
+            self.client.post(tab, {"do": "restore"})  # no copy yet
+            self.assertEqual(Job.objects.count(), n)
+            self.client.post(page, {"do": "apply", "pk": self.srv.pk})
+            job = self.agent("checkin/", {"version": "0.9.64"})["job"]
+            self.assertEqual((job["action"], job["params"]["plan"]), ("cron_apply", "d" * 64))
+            self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [{"name": "TimeSyncro", "state": "done"}], "digest": "e" * 64, "backup": "cron-20270101-120000.json"}}})
+            self.assertContains(self.client.get(tab), "je v crone")
+            self.client.post(tab, {"do": "restore"})
+            job = self.agent("checkin/", {"version": "0.9.64"})["job"]
+            self.assertEqual((job["action"], job["params"]["backup"]), ("cron_restore", "cron-20270101-120000.json"))
+            self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [], "digest": "f" * 64, "backup": ""}}})
+        self.assertEqual(Server.objects.get().cron_plan["backup"], "")
+        self.client.post(entry.get_absolute_url(), {**good, "often": "week", "day": "1", "at": "02:30", "everywhere": "", "servers": [self.srv.pk]})
+        self.assertEqual((CronEntry.objects.get().when, Server.objects.get().cron_want()[0]["when"]), ("30 2 * * 1", "30 2 * * 1"))
+        self.assertContains(self.client.get(entry.get_absolute_url()), 'value="02:30"')
+        self.assertEqual(Server.objects.create(name="other", status="approved").cron_want(), [])
+        self.client.post(entry.get_absolute_url(), {"do": "delete"})
+        self.assertEqual(Server.objects.get(pk=self.srv.pk).cron_want(), [])
+        with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
+            for url in (page, tab, add):
+                self.assertNotEqual(self.client.get(url).status_code, 200)
 
 PGP_KEY = """-----BEGIN PGP PUBLIC KEY BLOCK-----
 
