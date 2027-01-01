@@ -161,7 +161,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
 
 
 class ServerView(PluginView):
-    TABS = ("overview", "updates", "packages", "software", "users", "services", "jobs", "audit")
+    TABS = ("overview", "updates", "packages", "software", "users", "services", "cron", "jobs", "audit")
 
     def get(self, request, pk, tab="overview"):
         if tab not in self.TABS:
@@ -171,7 +171,7 @@ class ServerView(PluginView):
         ctx = {"server": srv, "tab": tab, "q": q, "job": srv.active_job, "all": request.GET.get("all") == "1", "admin": accounts.can_manage(request.user)}
         if ctx["admin"]:
             ctx["restored"] = restored.differences(srv)
-        if tab in ("users", "audit") and not ctx["admin"]:
+        if tab in ("users", "audit", "cron") and not ctx["admin"]:
             raise Http404
         if tab == "updates":
             ctx["rows"] = srv.packages.exclude(new_version="").order_by("-security", "name")
@@ -188,6 +188,8 @@ class ServerView(PluginView):
         elif tab == "audit":  # the small audit, only this server (owner); the big one is AuditView
             ctx["only"] = request.GET.get("only", "")
             ctx["page"] = page_of(request, audit_filter(audit_of(srv).select_related("person"), q, ctx["only"]))
+        elif tab == "cron":  # owner, 0.9.63
+            ctx.update(old=version_of(srv.agent_version) < (0, 9, 63), lists=[(k, [x for x in srv.crons if x["kind"] == k]) for k in ("cron", "timer")])
         elif tab == "jobs":
             ctx["page"] = page_of(request, Job.seen_by(request.user).filter(server=srv).select_related("user").defer("output"), 50)
         return render(request, TPL + f"server_{tab}.html", ctx)
@@ -2002,13 +2004,13 @@ class BaseEquipmentView(PluginView):
                 names.setdefault(x["name"].removesuffix(".service"), x["name"].removesuffix(".service") + " – " + t("služba", "a service"))
         return [(k, v) for k, v in names.items() if re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", k)]
 
-    def one(self, request):
-        """The server of ?server=, None = the page of all."""
-        only = request.GET.get("server", "")
-        return get_object_or_404(Server, pk=only, status="approved") if only.isdecimal() else None
+    @staticmethod
+    def one(pk):
+        """The server of the tab, None = the page of all."""
+        return get_object_or_404(Server, pk=pk, status="approved") if pk else None
 
-    def get(self, request, form=None):
-        common, only = Settings.load().base_params, self.one(request)
+    def get(self, request, pk=None, form=None):
+        common, only = Settings.load().base_params, self.one(pk)
         servers, rows = [only] if only else list(Server.objects.filter(status="approved", enabled=True).order_by("testing", "name")), []
         for srv in servers:
             want = srv.base_want(common)
@@ -2020,14 +2022,16 @@ class BaseEquipmentView(PluginView):
         if not form:
             here = self.here(servers)
             form = BaseOwnForm(common=common, here=here, initial={"minutes": common["minutes"], **only.base_own, "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here)
-        return render(request, TPL + "base_equipment.html", {"form": form, "rows": rows, "only": only, "common": common, "mirrors": mirrors()})
+        if only:
+            return render(request, TPL + "server_equipment.html", {"server": only, "tab": "base", "job": only.active_job, "admin": True, "form": form, "rows": rows, "common": common})
+        return render(request, TPL + "base_equipment.html", {"form": form, "rows": rows, "mirrors": mirrors()})
 
-    def post(self, request):
-        do, back, only = request.POST.get("do"), request.get_full_path(), self.one(request)
+    def post(self, request, pk=None):
+        do, back, only = request.POST.get("do"), request.get_full_path(), self.one(pk)
         if do == "save" and not only:
             form = BaseEquipmentForm(request.POST, instance=Settings.load())
             if not form.is_valid():
-                return self.get(request, form)
+                return self.get(request, pk, form)
             st = form.save()
             audit.log("base_settings", None, request, f"{st.base_debian or '—'} · {st.base_ubuntu or '—'} · {st.base_packages} · - {st.base_remove or '—'} · {st.base_time or '—'} · {st.base_minutes}")
             messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo, najprv ich skontroluj.", "Saved. Nothing has changed on the servers yet, check them first."))
@@ -2035,7 +2039,7 @@ class BaseEquipmentView(PluginView):
         if do == "own" and only:
             form = BaseOwnForm(request.POST, common=Settings.load().base_params)
             if not form.is_valid():
-                return self.get(request, form)
+                return self.get(request, pk, form)
             only.base_own, only.mirror = form.own(), form.cleaned_data["mirror"]
             only.save(update_fields=["base_own", "mirror"])
             audit.log("base_settings", only, request, " · ".join(x for x in (only.mirror, *(f"{k}: {' '.join(v) if isinstance(v, list) else v}" for k, v in only.base_own.items())) if x) or "—")
@@ -2044,7 +2048,7 @@ class BaseEquipmentView(PluginView):
         if do not in ("check", "apply"):
             raise Http404
         common, n = Settings.load().base_params, 0
-        pks, right = [x for x in request.POST.getlist("pk") if x.isdecimal()], None
+        pks, right = [only.pk] if only else [x for x in request.POST.getlist("pk") if x.isdecimal()], None
         for srv in Server.objects.filter(status="approved", pk__in=pks):
             want = srv.base_want(common)
             if version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)):

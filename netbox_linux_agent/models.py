@@ -146,6 +146,7 @@ class Server(models.Model):
     software = models.JSONField(default=list, blank=True, editable=False)
     users = models.JSONField(default=list, blank=True, editable=False)
     services = models.JSONField(default=list, blank=True, editable=False)
+    crons = models.JSONField(default=list, blank=True, editable=False)  # what starts by the clock: [{kind, when, user, command, file, problem}]
     ports = models.JSONField(default=list, blank=True, editable=False)
     stamp = models.PositiveBigIntegerField(default=0, editable=False)  # restored.py
     restored = models.JSONField(default=dict, blank=True, editable=False)

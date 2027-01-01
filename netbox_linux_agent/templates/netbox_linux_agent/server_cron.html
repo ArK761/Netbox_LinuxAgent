@@ -1,0 +1,10 @@
+{% extends 'netbox_linux_agent/server_base.html' %}
+{% load linux_agent %}{# What starts by the clock, only to read (owner, 0.9.63). Passwords are hidden by the agent, they never come here. #}
+{% block tab %}
+{% if old %}<div class="alert alert-warning">{% t "Cron pošle agent od verzie 0.9.63. Najprv ho aktualizuj." "The agent sends cron since the version 0.9.63. Update it first." %}</div>{% endif %}
+{% for name, rows in lists %}<div class="card mb-3"><h2 class="card-header">{% if name == "cron" %}Cron{% else %}{% t "Časovače systému (systemd)" "Timers of the system (systemd)" %}{% endif %} <span class="badge text-bg-secondary ms-2">{{ rows|length }}</span></h2>
+<div class="table-responsive"><table class="table table-hover card-table"><thead><tr><th>{% t "Kedy" "When" %}</th><th>{% t "Kto" "Who" %}</th><th>{% t "Príkaz" "Command" %}</th><th>{% t "Odkiaľ" "From" %}</th></tr></thead><tbody>
+{% for x in rows %}<tr><td><strong>{{ x.when|cron_when }}</strong>{% if x.when|cron_when != x.when %}<br><code class="text-secondary">{{ x.when }}</code>{% endif %}</td><td>{{ x.user }}</td><td><code class="text-break">{{ x.command }}</code>{% if x.problem %}<div class="text-red"><i class="mdi mdi-alert"></i> {{ x.problem|cron_problem }}</div>{% endif %}</td><td class="text-secondary">{{ x.file }}</td></tr>
+{% empty %}<tr><td colspan="4" class="text-secondary">—</td></tr>{% endfor %}</tbody></table></div></div>{% endfor %}
+<p class="text-secondary">{% t "Časy sú podľa hodín servera. Heslá v príkazoch agent nahradí hviezdičkami." "Times are by the clock of the server. The agent replaces passwords in commands with stars." %}</p>
+{% endblock %}

@@ -1,4 +1,5 @@
 import datetime
+import re
 
 from django import template
 from django.utils import timezone
@@ -344,3 +345,66 @@ def people_from():
     from ..models import Settings
 
     return Settings.load().people_from
+
+
+def _cron_days(text):
+    """Days of the week of cron in words, None = too complicated."""
+    names = [_t(*x) for x in (("nedeľa", "Sunday"), ("pondelok", "Monday"), ("utorok", "Tuesday"), ("streda", "Wednesday"), ("štvrtok", "Thursday"), ("piatok", "Friday"), ("sobota", "Saturday"))]
+    short = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+    one = lambda x: names[int(x) % 7] if re.fullmatch("[0-7]", x) else names[short.index(x.lower())] if x.lower() in short else None  # noqa: E731
+    parts = []
+    for x in text.split(","):
+        ends = [one(y) for y in x.split("-")]
+        if None in ends or len(ends) > 2:
+            return None
+        parts.append(_t(" až ", " to ").join(ends))
+    return ", ".join(parts)
+
+
+@register.filter
+def cron_when(value):
+    """When it starts, in words. What is not simple stays as it is written in cron."""
+    value = value.strip()
+    if value.startswith("@"):
+        return {"@reboot": _t("po štarte servera", "after the start of the server"), "@hourly": _t("každú hodinu", "every hour"), "@daily": _t("denne", "daily"), "@midnight": _t("denne 00:00", "daily 00:00"),
+                "@weekly": _t("každý týždeň", "weekly"), "@monthly": _t("každý mesiac", "monthly"), "@yearly": _t("raz za rok", "once a year"), "@annually": _t("raz za rok", "once a year")}.get(value, value)
+    if m := re.fullmatch(r"\*-\*-\* (\d\d?(?:,\d\d?)*):(\d\d)(:00)?", value):  # a timer of systemd
+        return _t("denne ", "daily ") + ", ".join(f"{int(x):02}:{m[2]}" for x in m[1].split(","))
+    if m := re.fullmatch(r"anacron (\d+)", value):
+        return _t("denne", "daily") if m[1] == "1" else _t(f"raz za {m[1]} dní", f"once in {m[1]} days")
+    parts = value.split()[:5]
+    if len(parts) < 5 or not all(re.fullmatch(r"[\d*,/\w-]+", x) for x in parts):
+        return value
+    minute, hour, day, month, week = parts
+    raw = " ".join(parts)
+    if day == month == week == "*":
+        if raw == "* * * * *" or minute == "*/1" and hour == "*":
+            return _t("každú minútu", "every minute")
+        if (m := re.fullmatch(r"(?:\*|0-59)/(\d+)", minute)) and hour == "*":
+            return _t(f"každých {m[1]} min", f"every {m[1]} min")
+        if minute.isdecimal() and hour == "*":
+            return _t(f"každú hodinu, minúta {minute}", f"every hour, minute {minute}")
+        if minute.isdecimal() and (m := re.fullmatch(r"\*/(\d+)", hour)):
+            return _t(f"každých {m[1]} h, minúta {minute}", f"every {m[1]} h, minute {minute}")
+    if not minute.isdecimal() or not re.fullmatch(r"\d+(,\d+)*", hour) or month != "*":
+        return raw
+    at = ", ".join(f"{int(x):02}:{int(minute):02}" for x in hour.split(","))
+    if day == week == "*":
+        return _t("denne ", "daily ") + at
+    if day == "*" and (days := _cron_days(week)):
+        return f"{days} {at}"
+    if week == "*" and re.fullmatch(r"\d+(,\d+)*", day):
+        return _t("v mesiaci ", "day of the month ") + ", ".join(f"{x}." for x in day.split(",")) + _t(" deň ", " ") + at
+    return raw
+
+
+@register.filter
+def cron_problem(value):
+    code, _, name = value.partition(" ")
+    return {"missing": _t(f"{name} na serveri nie je, nespustí sa", f"{name} is not on the server, it does not start"), "not_exec": _t(f"{name} sa nedá spustiť, chýba právo x", f"{name} cannot be started, the right x is missing"),
+            "ignored": _t("cron tento súbor preskočí, v názve je bodka alebo iný zakázaný znak", "cron skips this file, there is a dot or another bad character in its name")}.get(code, value)
+
+
+@register.filter
+def cron_bad(server):
+    return sum(1 for x in server.crons if x["problem"] and x["problem"] != "ignored")

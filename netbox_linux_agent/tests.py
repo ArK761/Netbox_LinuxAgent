@@ -711,11 +711,11 @@ class BaseEquipment(Base):
         self.assertEqual((job["action"], job["packages"]), ("base_apply", ["chrony"]))
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {}})
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"install": ["late"]}})
-        self.assertContains(self.client.get(url + f"?server={self.srv.pk}"), "má všetko")
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk])), "má všetko")
         self.client.post(url, {"do": "save", "base_packages": "mc", "base_time": "", "base_minutes": 5})
         self.client.post(url, {"do": "apply", **srv})
         self.assertEqual(Job.objects.count(), 2)  # another wish needs a new check
-        mine = url + f"?server={self.srv.pk}"  # its own mirror is only for this server
+        mine = reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk])  # its own mirror is only for this server
         self.client.post(mine, {"do": "own", "minutes": 5, "mirror": "file:/x"})
         self.srv.refresh_from_db()
         self.assertEqual(self.srv.mirror, "")
@@ -736,7 +736,7 @@ class BaseEquipment(Base):
         """Every server can differ and anything can be uninstalled, on test servers and with PIN + 2FA (owner, 0.9.62)."""
         self.client.force_login(self.admin)
         url = reverse("plugins:netbox_linux_agent:base_equipment")
-        mine, common = url + f"?server={self.srv.pk}", {"do": "save", "base_time": "time.sk", "base_minutes": 5}
+        mine, common = reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]), {"do": "save", "base_time": "time.sk", "base_minutes": 5}
         want = lambda: Server.objects.get(pk=self.srv.pk).base_want(Settings.load().base_params)  # noqa: E731
         self.agent("checkin/", {"version": "0.9.61"})
         self.client.post(url, {**common, "base_packages": ["mc", "htop"], "base_remove": ["htop"]})
@@ -758,6 +758,13 @@ class BaseEquipment(Base):
         self.assertEqual(want()["time"], "")
         for page in (url, mine):
             self.assertEqual(self.client.get(page).status_code, 200)
+        self.assertContains(self.client.get(self.srv.get_absolute_url()), f'href="{mine}"')  # a tab of the server (owner, 0.9.63)
+        other = Server.objects.create(name="other", status="approved", testing=True, agent_version="0.9.62")
+        Server.objects.filter(pk=self.srv.pk).update(agent_version="0.9.62")
+        self.client.post(mine, {"do": "check", "pk": other.pk})  # the tab changes only its server
+        self.assertEqual(list(Job.objects.values_list("server", flat=True)), [self.srv.pk])
+        Job.objects.all().delete()
+        other.delete()
         self.assertContains(self.client.get(url), "Má vlastné nastavenie")
 
         self.agent("checkin/", {"version": "0.9.62"})
@@ -781,6 +788,22 @@ class BaseEquipment(Base):
             Server.objects.update(testing=False)
             self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
         self.assertEqual(Job.objects.count(), 1)
+
+    def test_cron_to_read(self):
+        """What starts by the clock (owner, 0.9.63): in words, the command, and whether it can start at all. Only for administrators."""
+        from .templatetags.linux_agent import cron_when
+        for raw, text in (("*/5 * * * *", "každých 5 min"), ("30 2 * * *", "denne 02:30"), ("0 6,18 * * 1-5", "pondelok až piatok 06:00, 18:00"), ("15 * * * *", "každú hodinu, minúta 15"), ("0 */4 * * *", "každých 4 h, minúta 0"),
+                          ("5 1 1 * *", "v mesiaci 1. deň 01:05"), ("@reboot", "po štarte servera"), ("1-9 5 * 2 *", "1-9 5 * 2 *"), ("0 5 * * sun", "nedeľa 05:00"), ("*/5 * * * * root /usr/sbin/ntpdate -4 x", "každých 5 min")):
+            self.assertEqual(cron_when(raw), text)
+        rows = [{"kind": "cron", "when": "30 2 * * *", "user": "root", "command": "/opt/<b>x</b>.sh", "file": "/etc/cron.d/x", "problem": "missing /opt/x.sh"}, "bad", {"kind": "timer", "when": "*-*-* 06:00:00", "user": "root", "command": "/usr/bin/y", "file": "y.timer"}]
+        self.agent("inventory/", {**INV, "crons": rows})
+        url = reverse("plugins:netbox_linux_agent:server_tab", args=[self.srv.pk, "cron"])
+        self.client.force_login(self.admin)
+        page = self.client.get(url)
+        for text in ("denne 02:30", "denne 06:00", "/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
+            self.assertContains(page, text)
+        with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
+            self.assertEqual(self.client.get(url).status_code, 404)
 
 PGP_KEY = """-----BEGIN PGP PUBLIC KEY BLOCK-----
 

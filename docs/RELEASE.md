@@ -1,6 +1,6 @@
-# 0.9.62
+# 0.9.63
 
-- **Základná výbava, výber aplikácií:** začneš písať a ponúkne takmer 200 aplikácií s popisom. Čo v zozname nie je, dopíšeš
-- **Odinštalovať:** balík, službu aj binárku. Najprv vidno, čo presne zmizne, potom PIN + 2FA. Nastavenia programu na serveri ostanú. Jadro, SSH, sudo, Python, sieť a podobne sa odinštalovať nedajú. Zatiaľ iba na testovacích serveroch
-- **Každý server môže mať vlastné nastavenie:** navyše nainštalovať, navyše odinštalovať, niečo zo spoločného vynechať, vlastný časový server
-- **Treba aktualizovať agenta**, ak chceš odinštalovať
+- **Základná výbava je záložka pri serveri:** nastavenie iba pre tento server, čo sa stane, Skontrolovať a Použiť na jednom mieste
+- **Cron je záložka pri serveri:** kedy, pod kým, aký príkaz a z ktorého súboru. Aj `/etc/cron.d/`, `cron.daily` a podobné, crontaby účtov a časovače systemd. Červeným označí, čo na serveri nie je alebo sa nedá spustiť. Heslá v príkazoch agent skryje
+- Pri čase cez ntpdate vidno vopred presný riadok, ktorý pribudne do cronu
+- **Treba aktualizovať agenta**

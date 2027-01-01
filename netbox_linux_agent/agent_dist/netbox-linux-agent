@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.62"
+VERSION = "0.9.63"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -3644,13 +3644,123 @@ def ports():
             for r in sorted(rows, key=lambda r: (int(r[2]) if r[2].isdigit() else 0, r))]
 
 
+# ---------------------------------------------------------------- what starts by the clock (owner, 0.9.63); only reading
+
+CRON_PARTS = ("hourly", "daily", "weekly", "monthly")
+CRON_WHEN = r"(@\w+|(?:[\d*,/\w-]+\s+){4}[\d*,/\w-]+)\s+"
+NO_PROGRAM = set("cd [ [[ test if then else elif fi for while until do done case esac { } ! exec set unset export source . true false echo printf : eval nice ionice time umask ulimit exit trap wait".split())
+RUNNERS = r"(ba|da|z|k)?sh|python[\d.]*|perl|php[\d.]*|ruby|node"
+
+
+def no_secrets(text):
+    """A whole command for NetBox without passwords: rather too much is hidden than too little."""
+    value = r"""("[^"]*"|'[^']*'|[^\s"';|&]+)"""
+    text = re.sub(r"""(?i)(authorization|x-[\w-]*(?:key|token)[\w-]*)(\s*:\s*)[^"']+""", r"\1\2***", text)
+    text = re.sub(r"(?i)([\w-]*(?:pass|pwd|secret|token|api_?-?key|auth|credential|licen[cs]e)[\w-]*\s*[=:]\s*|\bkey=|[_-]key=)" + value, r"\1***", text)
+    text = re.sub(r"(?i)(\s--?[\w-]*(?:pass|pwd|secret|token|key|auth|credential)[\w-]*\s+)(?!\*\*\*|-|/)" + value, r"\1***", text)
+    text = re.sub(r"://[^/\s@\"']+@", "://***@", text)
+    text = re.sub(r"\b((?:my|maria)[\w-]*\b[^|;&]*?\s-p)" + value, r"\1***", text)
+    text = re.sub(r"\b((?:sshpass|redis-cli|ldap\w+|smbclient|rpcclient|curl|wget|lftp|ftp|snmp\w+|ipmitool|openssl|7z\w?|zip|expect)\b[^|;&]*?\s-(?:p|a|w|U|u|k|P|K|c|A|X)\s*)" + value, r"\1***", text)
+    return re.sub(r"(?=[\w-]*\d)(?=[\w-]*[A-Za-z])(?<![/\w.-])[\w-]{24,}|(?<==)[\w+/-]{24,}=*|(?<=/)(?=[\w-]*\d)[\w-]{24,}(?![\w.-])", "***", text)[:500]
+
+
+def cron_problem(cmd, path=""):
+    """Is what should start really there? "missing NAME", "not_exec NAME" or "". Only when it is sure."""
+    if re.search(r"(^|[\s;&|(])(\[|\[\[|test|if|command|which)\s", cmd):  # it looks itself whether the program is there
+        return ""
+    for part in re.split(r"&&|\|\|?|;", re.sub(r"\"[^\"]*\"|'[^']*'", "Q", cmd)):
+        words = part.strip(" ()").split()
+        while words and re.match(r"^\w+=", words[0]):
+            words = words[1:]
+        if not words or words[0] in NO_PROGRAM or not re.match(r"^[\w./+-]+$", words[0]):
+            continue
+        name = words[0]
+        if name.startswith("/"):
+            if not os.path.isfile(name):
+                return "missing " + name[:200]
+            if not os.stat(name).st_mode & 0o111:
+                return "not_exec " + name[:200]
+        elif "/" in name:
+            continue  # depends on the directory it runs in
+        elif not shutil.which(name, path=path + ":" + ENV["PATH"]):
+            return "missing " + name[:200]
+        script = next((x for x in words[1:] if not x.startswith("-")), "") if re.match("^(%s)$" % RUNNERS, name.rsplit("/", 1)[-1]) and "-c" not in words else ""
+        if re.match(r"^/[\w./+-]+$", script) and not os.path.exists(script):
+            return "missing " + script[:200]
+    return ""
+
+
+def cron_places():
+    """[(file, account or "" when the line has its own column with it)]"""
+    rows = [("/etc/crontab", "")] + [(x, "") for x in sorted(glob.glob("/etc/cron.d/*"))]
+    for where in ("/var/spool/cron/crontabs/", "/var/spool/cron/"):
+        rows += [(where + x, x) for x in (sorted(os.listdir(where)) if os.path.isdir(where) else []) if not x.startswith((".", "tmp.")) and os.path.isfile(where + x)]
+    return [x for x in rows if os.path.isfile(x[0])]
+
+
+def crons():
+    """Everything that starts by the clock: cron with all it leads to, and timers of systemd."""
+    rows, parts, apt = [], {}, os.path.isfile("/var/lib/dpkg/status")
+
+    def add(when, user, cmd, path, problem, kind="cron"):
+        rows.append({"kind": kind, "when": when[:200], "user": user[:100], "command": no_secrets(cmd), "file": path[:300], "problem": problem})
+
+    for path, owner in cron_places():
+        skipped = "ignored" if apt and not owner and path != "/etc/crontab" and not re.match(r"^[\w-]+$", os.path.basename(path)) else ""
+        if skipped and os.path.basename(path).startswith("."):
+            continue
+        paths = ""
+        for line in read(path, 1 << 20).splitlines():
+            m = re.match(r"^\s*PATH\s*=\s*[\"']?([^\"'\s]+)", line)
+            paths = m.group(1) if m else paths
+            m = re.match(r"^\s*" + CRON_WHEN + ("()" if owner else r"(\S+)\s+") + r"(\S.*)$", line)
+            if not m:
+                continue
+            when, user, cmd = " ".join(m.group(1).split()), owner or m.group(2), m.group(3).strip()
+            lead = re.findall(r"/etc/cron\.(\w+)", cmd) if "run-parts" in cmd else []
+            if lead and not skipped:  # instead of this line its files are shown
+                parts.update((x, when) for x in lead)
+                continue
+            add(when, user, cmd, path, skipped or cron_problem(cmd, paths))
+    for line in read("/etc/anacrontab").splitlines():
+        m = re.match(r"^\s*(\d+|@\w+)\s+\d+\s+\S+\s+(\S.*)$", line)
+        if m and "run-parts" not in m.group(2):
+            add("anacron " + m.group(1), "root", m.group(2), "/etc/anacrontab", cron_problem(m.group(2)))
+    for name in CRON_PARTS:
+        for path in sorted(glob.glob("/etc/cron.%s/*" % name)):
+            if os.path.isfile(path) or os.path.islink(path):
+                base = os.path.basename(path)
+                problem = "missing " + path if not os.path.exists(path) else "ignored" if apt and not re.match(r"^[\w-]+$", base) else "" if os.stat(path).st_mode & 0o111 else "not_exec " + path
+                add(parts.get(name, "@" + name), "root", path, "/etc/cron.%s" % name, problem)
+    return rows[:1000] + timers()
+
+
+def unit_blocks(args):
+    """systemctl show of more units: [{property: value}]"""
+    return [dict(x.split("=", 1) for x in block.splitlines() if "=" in x) for block in run(["systemctl", "show", "--no-pager"] + args)[1].split("\n\n") if block.strip()]
+
+
+def timers():
+    if not os.path.isdir("/run/systemd/system"):
+        return []
+    found = [x for x in unit_blocks(["-p", "Id,Unit,ActiveState,TimersCalendar,TimersMonotonic,FragmentPath", "*.timer"]) if x.get("ActiveState") == "active" and x.get("Unit")][:200]
+    what = {x.get("Id"): x for x in unit_blocks(["-p", "Id,User,ExecStart", "--"] + [x["Unit"] for x in found])} if found else {}
+    rows = []
+    for x in found:
+        when = re.findall(r"OnCalendar=(.*?) ;", x.get("TimersCalendar", "")) or re.findall(r"(On\w+?)USec=(.*?) ;", x.get("TimersMonotonic", ""))
+        unit = what.get(x["Unit"], {})
+        m = re.search(r"argv\[\]=(.*?) ; ignore_errors", unit.get("ExecStart", ""))
+        rows.append({"kind": "timer", "when": " · ".join(y if isinstance(y, str) else "=".join(y) for y in when)[:200], "user": unit.get("User") or "root", "command": no_secrets(m.group(1) if m else x["Unit"]), "file": x.get("Id", ""), "problem": ""})
+    return rows
+
+
 PACKAGE_DB = ("/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
 
 
 def package_stamp():
-    """When the list of installed packages was last written: a change made by hand is seen at the next contact."""
+    """When the list of installed packages and cron were last written: a change made by hand is seen at the next contact."""
     out = []
-    for p in PACKAGE_DB:
+    for p in PACKAGE_DB + tuple(x for x, _user in cron_places()) + ("/etc/cron.d", "/etc/anacrontab") + tuple("/etc/cron." + x for x in CRON_PARTS):
         try:
             out.append((p, os.stat(p).st_mtime))
         except OSError:
@@ -3661,7 +3771,7 @@ def package_stamp():
 def inventory(force=False):
     err = refresh_metadata(force)
     return {"system": system(), "packages": packages(), "software": software(), "users": users(), "services": services(),
-            "ports": ports(), "root_ways": root_ways(), "reboot_required": reboot_required(), "repo_error": err}
+            "ports": ports(), "crons": crons(), "root_ways": root_ways(), "reboot_required": reboot_required(), "repo_error": err}
 
 
 # ---------------------------------------------------------------- who did what (only reading the journal)
@@ -4356,7 +4466,7 @@ def base_plan(params):
             drop = [x for x in drop_plan([x for x in params["remove"] if x not in removes], have_now, set(names) | ({"ntpdate", "ntpsec-ntpdate"} if server else set()), notes) if x not in removes]
             if not server and daemons and daemons <= set(drop):
                 notes.append("no_time")
-    return {"drop": drop, "install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
+    return {"drop": drop, "install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "cron_line": time_cron(server, minutes).splitlines()[-1] if cron else "", "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
             "sources": ["%s (%s)" % (re.sub(r"//[^/@]*@", "//***@", u), origin or "?") for u, origin, _main in repositories()] if manager() == "apt" else []}
 
 

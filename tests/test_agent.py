@@ -1132,6 +1132,54 @@ class BaseEquipment(unittest.TestCase):
             for bad in (["-o"], ["a;b"], "mc", [1], ["wanted"]):
                 self.assertRaises(ValueError, plan, **{"remove": bad}) if isinstance(bad, str) else self.assertRaises(ValueError, plan, *bad)
 
+    def test_crons(self):
+        """Everything that starts by the clock and where it leads (owner, 0.9.63), without passwords."""
+        with tempfile.TemporaryDirectory() as d:
+            def put(name, text, mode=0o644):
+                path = os.path.join(d, name.lstrip("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, mode)
+            put("/etc/crontab", "SHELL=/bin/sh\nPATH=/opt/tools:/bin\n# x\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n5 4 * * sun root /opt/gone.sh\n")
+            put("/etc/cron.d/app", "*/5 * * * * www /opt/app --password=Secret1\n@reboot root plain\n")
+            put("/etc/cron.d/app.bak", "1 1 * * * root /opt/app\n")
+            put("/etc/cron.hourly/good", "", 0o755)
+            put("/etc/cron.daily/plain", "")
+            put("/var/spool/cron/crontabs/eva", "30 2 * * 1-5 /opt/plain\n")
+            put("/etc/anacrontab", "1 5 cron.daily run-parts /etc/cron.daily\n7 5 own /opt/app\n")
+            put("/opt/app", "", 0o755)
+            put("/opt/plain", "")
+            put("/var/lib/dpkg/status", "")
+            under = lambda f: lambda x, *a, **k: f(d + x if x.startswith(("/etc", "/opt", "/var")) else x, *a, **k)  # noqa: E731
+            for where, names in ((nla.os.path, ("isfile", "isdir", "exists", "islink")), (nla.os, ("stat", "listdir")), (nla, ("read",))):
+                for name in names:
+                    self.enterContext(mock.patch.object(where, name, under(getattr(where, name))))
+            self.enterContext(mock.patch.object(nla.glob, "glob", lambda x, real=nla.glob.glob: [y[len(d):] for y in real(d + x)]))
+            self.enterContext(mock.patch.object(nla.shutil, "which", lambda n, path="": None))
+            self.enterContext(mock.patch.object(nla, "timers", lambda: []))
+            rows = {(x["when"], x["user"], x["command"]): (x["file"], x["problem"]) for x in nla.crons()}
+        self.assertEqual(rows, {
+            ("5 4 * * sun", "root", "/opt/gone.sh"): ("/etc/crontab", "missing /opt/gone.sh"),
+            ("*/5 * * * *", "www", "/opt/app --password=***"): ("/etc/cron.d/app", ""),
+            ("@reboot", "root", "plain"): ("/etc/cron.d/app", "missing plain"),
+            ("1 1 * * *", "root", "/opt/app"): ("/etc/cron.d/app.bak", "ignored"),
+            ("30 2 * * 1-5", "eva", "/opt/plain"): ("/var/spool/cron/crontabs/eva", "not_exec /opt/plain"),
+            ("anacron 7", "root", "/opt/app"): ("/etc/anacrontab", ""),
+            ("17 * * * *", "root", "/etc/cron.hourly/good"): ("/etc/cron.hourly", ""),  # the time of the line that starts the directory
+            ("@daily", "root", "/etc/cron.daily/plain"): ("/etc/cron.daily", "not_exec /etc/cron.daily/plain")})
+
+    def test_no_secrets_in_commands(self):
+        for x in ("mysqldump -u root -pTajne1 db | gzip", "PGPASSWORD='Ta Tajne1' pg_dump", "curl -u eva:Tajne1 https://x", "curl -H 'Authorization: Bearer Tajne1' x", "wget https://eva:Tajne1@x/f", "/a --token Tajne1",
+                  "sshpass -p Tajne1 scp a b:", "php /c.php --key=Tajne1", "curl https://x/?key=Tajne1", "curl https://x/ping/3f2b8c1e-aaaa-4bbb-8ccc-12345Tajne1"):
+            self.assertNotIn("Tajne1", nla.no_secrets(x), x)
+        for x in ("/usr/bin/rsync -a --delete /srv/www/ /zaloha/www/", "/usr/sbin/ntpdate -4 -s 10.0.0.1", "restic --password-file /root/.p backup /etc"):
+            self.assertEqual(nla.no_secrets(x), x)
+
+    def test_program_of_cron(self):
+        for cmd, problem in (("ls -l && gonex", "missing gonex"), ("sh /gone.sh", "missing /gone.sh"), ("[ -x /gone ] && /gone", ""), ("A=1 /bin/ls", ""), ("python3 -c 'x; gone'", ""), ("cd /tmp && /etc/passwd", "not_exec /etc/passwd")):
+            self.assertEqual(nla.cron_problem(cmd), problem, cmd)
+
     def test_what_has_to_stay(self):
         for x in ("linux-image-amd64", "systemd", "openssh-server", "sudo", "python3", "python3.13-minimal", "libpam-google-authenticator", "grub-pc", "cron", "apt", "netplan.io", "bash"):
             self.assertRegex(x, nla.KEEP_PACKAGES)
@@ -1961,7 +2009,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.62", "f12e0579588974a121fef387f48562ebec763589c47ca1e65d5512fc6a6408f8"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.63", "3dd7e8ec9a72a2bc4a041da68d25f17cdf94b5f0a1711bb16aad701c557ee599"))
 
 
 class RequirementsFile(unittest.TestCase):

@@ -24,7 +24,7 @@ def _strs(value, limit=100, n=300):
 def clean_base(plan, params):
     """The plan of the basic equipment from an agent, together with the wish it belongs to."""
     m = plan["mirror"] if isinstance(plan.get("mirror"), dict) else {}
-    return {**{k: _strs(plan.get(k), 200, 200) for k in ("install", "unknown", "removes", "drop", "notes")}, "cron": bool(plan.get("cron")), "time": _s(plan.get("time"), 253),
+    return {**{k: _strs(plan.get(k), 200, 200) for k in ("install", "unknown", "removes", "drop", "notes")}, "cron": bool(plan.get("cron")), "cron_line": _s(plan.get("cron_line"), 500), "time": _s(plan.get("time"), 253),
             "conflicts": [{"name": _s(c.get("name")), "with": _strs(c.get("with"), 50, 200)} for c in _dicts(plan.get("conflicts"), 100)], "params": params,
             "sources": _strs(plan.get("sources"), 100, 300),
             "mirror": {"from": _strs(m.get("from"), 20, 300), "to": _s(m.get("to"), 200)} if m.get("to") else {}}
@@ -84,6 +84,7 @@ def clean_inventory(data):
         } for u in _dicts(data.get("users"), 1000)],
         "services": [{k: _s(x.get(k)) for k in ("name", "state", "info")} for x in _dicts(data.get("services"), 1000)],
         "ports": [{k: _s(x.get(k), 100) for k in ("proto", "addr", "port", "process")} for x in _dicts(data.get("ports"), 1000)],
+        "crons": [{"kind": "timer" if x.get("kind") == "timer" else "cron", **{k: _s(x.get(k), 500) for k in ("when", "user", "command", "file", "problem")}} for x in _dicts(data.get("crons"), 2000)],
         "reboot_required": bool(data.get("reboot_required")),
         "repo_error": _s(data.get("repo_error"), 1000),
     }
