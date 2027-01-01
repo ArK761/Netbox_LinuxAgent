@@ -1012,7 +1012,7 @@ class PackagesChanged(unittest.TestCase):
                 sent.clear()
                 with mock.patch.object(nla, "PACKAGE_DB", (db, d + "/none")), mock.patch.object(nla, "inventory", lambda force: {"packages": []}), \
                         mock.patch.object(nla, "log"), mock.patch.object(agent, "checkin", lambda: answer or {}), \
-                        mock.patch.object(agent, "post", lambda path, data: sent.append(path)):
+                        mock.patch.object(agent, "send_offers"), mock.patch.object(agent, "post", lambda path, data: sent.append(path)):
                     agent.contact()
                 return len(sent)
 
@@ -1023,6 +1023,22 @@ class PackagesChanged(unittest.TestCase):
             write(60)
             self.assertEqual([contact(), contact()], [1, 0])
             self.assertEqual(contact({"inventory": True}), 1)  # the whole list once an hour stays
+
+    def test_offers(self):
+        """The list of what can be installed goes out once, and whole only when NetBox does not have it."""
+        agent, sent, need = nla.Agent.__new__(nla.Agent), [], True
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nla, "APT_LISTS", d), mock.patch.object(nla, "APT_DIR", d + "/none"), mock.patch.object(nla, "log"), \
+                mock.patch.object(nla, "can_install", lambda: "mc\tfiles"), mock.patch.object(agent, "post", lambda path, data: sent.append(sorted(data)) or {"need": need}):
+            agent.send_offers()
+            agent.send_offers()
+            self.assertEqual(sent, [["digest"], ["digest", "text"]])
+            need = False
+            os.utime(d, (1, 1))
+            agent.send_offers()
+            self.assertEqual(sent[2:], [["digest"]])
+            with mock.patch.object(agent, "post", side_effect=OSError("old NetBox")):
+                os.utime(d, (2, 2))
+                agent.send_offers()  # an older NetBox does not know it, nothing else may stop
 
 
 class Kernel(unittest.TestCase):
@@ -1097,6 +1113,24 @@ class BaseEquipment(unittest.TestCase):
                 self.assertIn("does not answer", nla.base_apply(self.WISH, ["chrony"], None)[1])
             self.assertFalse(os.path.exists(d + "/time"))
             self.assertFalse([x for x in done if "remove" in x])
+
+    def test_other_names(self):
+        """A package can be called differently on this system (owner, 0.9.65); nothing is guessed when it is not sure."""
+        offer = {"ntpsec-ntpdate", "netcat-openbsd", "netcat-traditional", "mc", "foo-tool", "new-tool", "one-only"}
+        with tempfile.TemporaryDirectory() as d:
+            self.on(d, have=("htop",))
+            self.enterContext(mock.patch.object(nla, "in_repositories", lambda x: x in offer))
+
+            def run(cmd, *a, **k):
+                if cmd[:2] == ["apt-cache", "showpkg"]:
+                    return 0, "Package: x\nReverse Provides: \n" + ("new-tool 1 (= )\n" if cmd[2] == "old" else "")
+                return (0, "\n".join(sorted(offer))) if cmd[:2] == ["apt-cache", "pkgnames"] else (0, "")
+            self.enterContext(mock.patch.object(nla, "run", run))
+            for name, real in (("ntpdate", "ntpsec-ntpdate"), ("nc", "netcat-openbsd"), ("old", "new-tool"), ("only", "one-only"), ("tool", ""), ("rubbish", "")):
+                self.assertEqual(nla.other_name(name, {"htop"})[0], real, name)
+            self.assertEqual(nla.other_name("tool", {})[1], ["foo-tool", "new-tool"])
+            plan = nla.base_plan({"packages": ["ntpdate", "htop", "mc", "tool"], "time": "", "minutes": 5})
+            self.assertEqual((plan["install"], plan["unknown"], plan["notes"]), (["ntpsec-ntpdate", "mc"], ["tool"], ["renamed ntpdate ntpsec-ntpdate", "similar tool foo-tool, new-tool"]))
 
     def test_uninstall(self):
         """A package, a program or a service (owner, 0.9.62); never what the server or the login stands on, never a file."""
@@ -2072,7 +2106,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.64", "c45858ade6bf64a935a8c38f3bfd278cc86eb034e44bd91b309ad5f0fff94670"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.65", "4d2d416db46d0a42fd7254ef58da2620e0da5cbe7f36fdddf3d754ef144bc97f"))
 
 
 class RequirementsFile(unittest.TestCase):

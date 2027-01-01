@@ -22,7 +22,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, ops, ownpin, persons, restored, rootpw, times
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, offers, ops, ownpin, persons, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, CronForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
@@ -2016,11 +2016,10 @@ class BaseEquipmentView(PluginView):
             own = srv.base_own
             rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)),
                          "not_removed": not srv.testing and bool(common.get("remove") or own.get("remove")), "own": bool(own or srv.mirror),
-                         "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
+                         "lacks": bool(b and (b.get("unknown") or b.get("conflicts") or any(x.split()[0] in NOT_DONE for x in b.get("notes", [])))), "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
         if not form:
-            here = self.here(servers)
-            add = [x for x in [request.GET.get("add", "")] if re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x)]  # from cron: a program that is missing
-            form = BaseOwnForm(common=common, here=here, initial={"minutes": common["minutes"], **only.base_own, "packages": list(dict.fromkeys(only.base_own.get("packages", []) + add)) if only else [], "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here)
+            here, url = self.here(servers), offers.known(servers) and reverse("plugins:netbox_linux_agent:" + ("server_offers" if only else "offers"), args=[only.pk] if only else [])
+            form = BaseOwnForm(common=common, here=here, url=url, initial={"minutes": common["minutes"], **only.base_own, "mirror": only.mirror}) if only else BaseEquipmentForm(instance=Settings.load(), here=here, url=url)
         if only:
             return render(request, TPL + "server_equipment.html", {"server": only, "tab": "base", "job": only.active_job, "admin": True, "form": form, "rows": rows, "common": common})
         return render(request, TPL + "base_equipment.html", {"form": form, "rows": rows, "mirrors": mirrors()})
@@ -2042,7 +2041,12 @@ class BaseEquipmentView(PluginView):
             only.base_own, only.mirror = form.own(), form.cleaned_data["mirror"]
             only.save(update_fields=["base_own", "mirror"])
             audit.log("base_settings", only, request, " · ".join(x for x in (only.mirror, *(f"{k}: {' '.join(v) if isinstance(v, list) else v}" for k, v in only.base_own.items())) if x) or "—")
-            messages.success(request, t("Uložené. Teraz server skontroluj.", "Saved. Now check the server."))
+            want = only.base_want(Settings.load().base_params)
+            job, why = queue(only, "base_check", [], request, want) if version_of(only.agent_version) >= ((0, 9, 62) if want.get("remove") else (0, 8, 8)) else (None, t("Najprv aktualizuj agenta.", "Update the agent first."))
+            if job:  # looking changes nothing, so it starts by itself
+                messages.success(request, t("Uložené. Agent zisťuje, čo sa zmení. Potom daj Použiť.", "Saved. The agent looks what will change. Then choose Apply."))
+            else:
+                messages.warning(request, t("Uložené, ale server sa neskontroloval: ", "Saved, but the server was not checked: ") + why)
             return redirect(back)
         if do not in ("check", "apply"):
             raise Http404
@@ -2094,6 +2098,17 @@ class CronView(PluginView):
 
     def post(self, request, pk=None):
         do, n = request.POST.get("do"), 0
+        if name := request.POST.get("install"):  # one click: the missing program is installed, then cron is looked at again (JobView)
+            number, _, name = name.partition(":")
+            srv = get_object_or_404(Server.objects.filter(pk=pk) if pk else Server, pk=int(number) if number.isdecimal() else 0, status="approved")
+            if not re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", name):
+                raise Http404
+            why = t("Najprv aktualizuj agenta.", "Update the agent first.") if version_of(srv.agent_version) < (0, 9, 65) else queue(srv, "base_apply", [], request, {"packages": [name], "time": "", "minutes": 5, "mirrors": {}, "must": True})[1]
+            if why:
+                messages.error(request, f"{srv.name}: {why}")
+            else:
+                messages.success(request, t("Inštaluje sa. Výsledok sa tu ukáže sám.", "Being installed. The result is shown here by itself."))
+            return redirect(request.get_full_path())
         if do not in ("check", "apply", "restore"):
             raise Http404
         pks = [pk] if pk else [x for x in request.POST.getlist("pk") if x.isdecimal()]
@@ -2154,6 +2169,15 @@ class CronEntryView(PluginView):
         return redirect("plugins:netbox_linux_agent:cron")
 
 
+class OffersView(PluginView):
+    """What is offered while typing: only what the servers can install."""
+    perm = "manage_server"
+
+    def get(self, request, pk=None):
+        servers = Server.objects.filter(status="approved", enabled=True)
+        return JsonResponse({"rows": offers.find(servers.filter(pk=pk) if pk else servers, request.GET.get("q", "")[:60])})
+
+
 class SourcesView(AccountBase):
     def get(self, request):
         return render(request, TPL + "sources.html", {"rows": Source.objects.prefetch_related("places__server")})
@@ -2211,6 +2235,10 @@ class SourceView(AccountBase):
         return redirect(source.get_absolute_url())
 
 
+# notes that say a wish was not fulfilled: no green "it has everything" with them
+NOT_DONE = ("time_only_apt", "mirror_arch", "mirror_none", "boot_small", "no_ntpdate", "similar", "must_stay", "no_package", "remove_only_apt")
+
+
 def note_text(note):
     code, _, rest = note.partition(" ")
     name, _, why = rest.partition("|")
@@ -2222,6 +2250,8 @@ def note_text(note):
         "container": t("kontajner, čas má od hostiteľa", "a container, it has the time of its host"),
         "no_ntpdate": t("ntpdate nie je v repozitári", "ntpdate is not in the repositories"),
         "cron_exists": t(f"ntpdate už je v crone: {rest}, druhý sa nepridá", f"ntpdate is already in cron: {rest}, no second one is added"),
+        "renamed": t(f"{rest.replace(' ', ' sa tu volá ', 1)}", f"{rest.replace(' ', ' is called here ', 1)}"),
+        "similar": t(f"{rest.replace(' ', ' tu nie je, podobné: ', 1)}", f"{rest.replace(' ', ' is not here, similar: ', 1)}"),
         "must_stay": t(f"{name} sa neodinštaluje" + (f", server potrebuje: {why}" if why else ", závisia od neho iné balíky"), f"{name} is not uninstalled" + (f", the server needs: {why}" if why else ", other packages need it")),
         "no_package": t(f"{rest.replace(' ', ': ', 1)} nepatrí žiadnemu balíku, agent súbory nemaže", f"{rest.replace(' ', ': ', 1)} belongs to no package, the agent deletes no files"),
         "remove_only_apt": t("odinštalovanie ide iba na Debiane a Ubuntu", "uninstalling is only for Debian and Ubuntu"),

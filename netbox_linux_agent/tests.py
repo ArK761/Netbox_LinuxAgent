@@ -789,6 +789,58 @@ class BaseEquipment(Base):
             self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
         self.assertEqual(Job.objects.count(), 1)
 
+    def test_done_only_when_it_is_done(self):
+        """The green "it has everything" never stands next to a wish that was not fulfilled (owner, 0.9.65)."""
+        from .views import NOT_DONE, note_text
+
+        self.client.force_login(self.admin)
+        empty = {"install": [], "removes": [], "cron": False, "params": self.srv.base_want(Settings.load().base_params)}
+        for more, done in [({}, True), ({"notes": ["renamed a b"]}, True), ({"unknown": ["ntpdate"]}, False), ({"conflicts": [{"name": "x", "with": []}]}, False)] + [({"notes": [x + " a b"]}, False) for x in NOT_DONE]:
+            Server.objects.update(agent_version=__version__, base={**empty, **more})
+            for page in (reverse("plugins:netbox_linux_agent:base_equipment"), reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk])):
+                (self.assertContains if done else self.assertNotContains)(self.client.get(page), "Hotovo, má všetko")
+        for x in NOT_DONE:
+            self.assertNotEqual(note_text(x + " a b"), x + " a b")
+        self.client.post(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]), {"do": "own", "packages": "mc", "minutes": 5})
+        job = Job.objects.get()  # saving looks at the server by itself
+        self.assertEqual((job.action, job.params), ("base_check", Server.objects.get(pk=self.srv.pk).base_want(Settings.load().base_params)))
+
+    def test_only_what_servers_have_is_offered(self):
+        """Names of packages come from the servers, never from a list written by hand (owner, 0.9.65)."""
+        import hashlib
+
+        from .models import Offers
+
+        self.client.force_login(self.admin)
+        mine, all_ = reverse("plugins:netbox_linux_agent:server_offers", args=[self.srv.pk]), reverse("plugins:netbox_linux_agent:offers")
+        get = lambda url, q: {x["value"]: x["text"] for x in self.client.get(url, {"q": q}).json()["rows"]}  # noqa: E731
+        self.assertEqual(get(mine, "ntpdate"), {})
+        text = "bind9-dnsutils\tClients provided with BIND 9\nfirma-x\tOur <b>tool</b>\nntpsec-ntpdate\tset time\nbad name\tx"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        self.assertEqual(self.agent("offers/", {"digest": digest}), {"need": True})
+        self.assertEqual(self.agent("offers/", {"digest": digest, "text": "other\tx"}), {"need": True})  # not what it says
+        self.assertEqual(Offers.objects.count(), 0)
+        self.assertEqual(self.agent("offers/", {"digest": digest, "text": text}), {"need": False})
+        self.assertEqual(self.agent("offers/", {"digest": digest}), {"need": False})
+        self.assertEqual(list(get(mine, "ntpdate")), ["ntpsec-ntpdate"])  # ntpdate itself is not there, so it is not offered
+        self.assertEqual(get(mine, "tool"), {"firma-x": "firma-x – Our <b>tool</b>"})
+        self.assertEqual(list(get(mine, "dig")), ["bind9-dnsutils"])  # the program is inside of it
+        self.assertEqual((get(mine, "("), get(mine, ""), get(mine, "bad")), ({}, {}, {}))
+        other = Server.objects.create(name="other", status="approved")
+        for q in ("old\ttool",):
+            from . import offers
+            offers.save(other, hashlib.sha256(q.encode()).hexdigest(), q)
+        self.assertIn("nie je na: other", get(all_, "firma")["firma-x"])
+        self.assertNotIn("old", get(mine, "tool"))
+        page = self.client.get(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]))
+        self.assertContains(page, f'data-url="{mine}"')
+        self.assertNotContains(page, "nastavenie času zo servera")
+        other.delete()
+        self.agent("offers/", {"digest": digest})
+        self.assertEqual(Offers.objects.count(), 1)  # a list nobody uses goes away
+        with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
+            self.assertNotEqual(self.client.get(mine).status_code, 200)
+
     def test_cron_to_read(self):
         """What starts by the clock (owner, 0.9.63): in words, the command, and whether it can start at all. Only for administrators."""
         from .templatetags.linux_agent import cron_when
@@ -828,9 +880,19 @@ class BaseEquipment(Base):
                          {"name": "x", "state": "bad", "why": "missing ntpdate"}, {"state": "odd"}], "change": True, "digest": "d" * 64}
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
         for url in (page, tab):
-            for text in ("ntpdate &lt;old&gt;", "na serveri je chrony", "?add=ntpdate"):
+            for text in ("ntpdate &lt;old&gt;", "na serveri je chrony", f'name="install" value="{self.srv.pk}:ntpdate"'):
                 self.assertContains(self.client.get(url), text)
-        self.assertRegex(self.client.get(reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]) + "?add=ntpdate").content.decode(), r'<option value="ntpdate"\s+selected')
+        Job.objects.all().delete()
+        self.client.post(tab, {"install": f"{self.srv.pk}:-x;y"})
+        self.assertEqual(Job.objects.count(), 0)
+        self.agent("checkin/", {"version": "0.9.65"})
+        self.client.post(tab, {"install": f"{self.srv.pk}:ntpdate"})  # one click installs, then cron is looked at again by itself
+        job = self.agent("checkin/", {"version": "0.9.65"})["job"]
+        self.assertEqual((job["action"], job["params"]["packages"], job["params"]["must"]), ("base_apply", ["ntpdate"], True))
+        self.agent(f"job/{job['id']}/", {"status": "ok", "base": {}})
+        job = self.agent("checkin/", {"version": "0.9.65"})["job"]
+        self.assertEqual(job["action"], "cron_check")
+        self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
         confirm = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
         n = Job.objects.count()
         with confirm("Wrong PIN."):

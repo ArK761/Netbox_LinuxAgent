@@ -12,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, guard, keylines, logins, ops, ownpin, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -231,6 +231,14 @@ class InventoryView(AgentView):
         return JsonResponse({})
 
 
+class OffersView(AgentView):
+    """What the server can install."""
+
+    def post(self, request):
+        data = read_json(request)
+        return JsonResponse({"need": offers.save(self.server, data.get("digest"), data.get("text"))})
+
+
 class EventsView(AgentView):
     """Logins, sudo, services, changed files and the programs of the companies."""
 
@@ -285,6 +293,10 @@ class JobView(AgentView):
             job = self.server.jobs.get(pk=pk)
             if job.params.get("kernel"):
                 self.kernel(job, data.get("base"))
+            elif job.params.get("must"):  # the button Install on the page of cron
+                srv = Server.objects.get(pk=self.server.pk)
+                if status == "ok" and not srv.active_job:
+                    Job.objects.create(server=srv, action="cron_check", user=job.user, params={"entries": srv.cron_want()})
             elif job.action in Job.BASE_ACTIONS and isinstance(data.get("base"), dict):
                 Server.objects.filter(pk=self.server.pk).update(base=clean_base(data["base"], job.params))
             elif job.action in Job.CRON_ACTIONS and isinstance(data.get("base"), dict):

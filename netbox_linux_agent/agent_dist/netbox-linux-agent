@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.64"
+VERSION = "0.9.65"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -4366,6 +4366,53 @@ def in_repositories(name):
     return run(["dnf", "-q", "list", "--available", name], 300)[0] == 0
 
 
+def can_install():
+    """Everything this server can really install, with what it does: "name<tab>summary" on a line. NetBox offers only that (owner, 0.9.65).
+    It is read from the lists the server already has, nothing is downloaded."""
+    if manager() == "apt":
+        about = {}
+        for path in run(["apt-get", "indextargets", "--format", "$(FILENAME)", "Created-By: Packages"])[1].split("\n"):
+            if not path.startswith("/"):
+                continue
+            name = ""  # apt-cache search does the same in minutes, this takes seconds
+            with subprocess.Popen(["nice", "/usr/lib/apt/apt-helper", "cat-file", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=ENV) as p:
+                for line in p.stdout:
+                    if line.startswith(b"Package: "):
+                        name = line[9:].decode("utf-8", "replace").strip()
+                    elif line.startswith((b"Description: ", b"Description-en: ")):
+                        about.setdefault(name, line.split(b": ", 1)[1].decode("utf-8", "replace").strip())
+        names = run(["apt-cache", "pkgnames"])[1].split()
+    else:
+        about = dict(x.split("\t", 1) for x in (run(["dnf", "-q", "repoquery", "--qf", "%{name}\t%{summary}\n"], 300)[1] if manager() else "").splitlines() if "\t" in x)
+        names = list(about)
+    good = {x for x in names if re.match(r"^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) and not x.endswith(("-dbg", "-dbgsym", "-debuginfo", "-debugsource"))}
+    return "\n".join("%s\t%s" % (x, " ".join(about.get(x, "").split())[:120]) for x in sorted(good))
+
+
+# What a program or an older package is called: {name: packages, the first one this system offers is taken}. What is not here is looked for by other_name.
+OTHER_NAMES = {
+    "ntpdate": "ntpsec-ntpdate", "ntpdig": "ntpsec-ntpdig", "sntp": "sntp", "dig": "bind9-dnsutils dnsutils bind-utils", "nslookup": "bind9-dnsutils dnsutils bind-utils", "dnsutils": "bind9-dnsutils bind-utils", "host": "bind9-host bind-utils",
+    "ifconfig": "net-tools", "netstat": "net-tools", "route": "net-tools", "arp": "net-tools", "ip": "iproute2 iproute", "ss": "iproute2 iproute", "nc": "netcat-openbsd nmap-ncat", "netcat": "netcat-openbsd nmap-ncat", "ping": "iputils-ping iputils",
+    "sar": "sysstat", "iostat": "sysstat", "mpstat": "sysstat", "pidstat": "sysstat", "killall": "psmisc", "pstree": "psmisc", "fuser": "psmisc", "ps": "procps procps-ng", "top": "procps procps-ng", "free": "procps procps-ng", "vmstat": "procps procps-ng", "watch": "procps procps-ng",
+    "7z": "7zip p7zip-full p7zip", "p7zip-full": "7zip p7zip", "mysql": "default-mysql-client mariadb-client mariadb", "mysqldump": "default-mysql-client mariadb-client mariadb", "mysql-client": "default-mysql-client mariadb-client mariadb", "pg_dump": "postgresql-client postgresql", "psql": "postgresql-client postgresql",
+    "vi": "vim-tiny vim-minimal", "iotop": "iotop-c", "neofetch": "fastfetch", "crontab": "cron cronie", "lsusb": "usbutils", "lspci": "pciutils", "mkpasswd": "whois", "snmpwalk": "snmp net-snmp-utils", "snmpget": "snmp net-snmp-utils", "htpasswd": "apache2-utils httpd-tools", "ab": "apache2-utils httpd-tools",
+    "python": "python3", "pip": "python3-pip", "pip3": "python3-pip", "ncat": "ncat nmap-ncat", "mtr": "mtr-tiny mtr", "ldapsearch": "ldap-utils openldap-clients", "sshpass": "sshpass", "logger": "bsdutils", "exa": "eza", "dstat": "pcp", "telnet": "telnet inetutils-telnet", "smartctl": "smartmontools", "sensors": "lm-sensors", "nfs": "nfs-common nfs-utils"}
+
+
+def other_name(name, have_now):
+    """(the package this name means here, [similar ones when it is not sure])"""
+    for x in OTHER_NAMES.get(name, "").split():
+        if x in have_now or in_repositories(x):
+            return x, []
+    if manager() != "apt":
+        return "", []
+    text = run(["apt-cache", "showpkg", name])[1].partition("Reverse Provides:")[2]  # the distribution itself says who replaces it
+    gives = sorted({x.split()[0] for x in text.splitlines() if x.strip()})
+    near = [x for x in run(["apt-cache", "pkgnames"])[1].split() if x.endswith("-" + name) or x.startswith(name + "-") or x == name + "-ng"]
+    sure = [x for x in gives if in_repositories(x)] or [x for x in near if x.endswith("-" + name) and in_repositories(x)]
+    return (sure[0], []) if len(sure) == 1 else ("", sorted(sure or [x for x in near if not x.endswith(("-dbg", "-dbgsym", "-doc", "-dev"))], key=len)[:5])
+
+
 def simulate(names, action="install"):
     """What the package manager would do: (possible, [removed packages]). Conflicts are known by the distribution, not by us."""
     code, out = run(["apt-get", "-s", "--no-install-recommends", action] + names, 300)
@@ -4653,7 +4700,19 @@ def base_plan(params):
     names, server, minutes = base_params(params)
     have_now, notes, removes, cron = installed(), [], [], False
     mirror = mirror_plan(params, notes)
-    need = [x for x in names if x not in have_now]
+    need, unknown = [], []
+    for x in names:
+        if x in have_now:
+            continue
+        real, near = (x, []) if in_repositories(x) else other_name(x, have_now)
+        if real and real != x:
+            notes.append("renamed %s %s" % (x, real))
+        if not real:
+            unknown.append(x)
+            if near:
+                notes.append("similar %s %s" % (x, ", ".join(near)))
+        elif real not in have_now:
+            need.append(real)
     kernel = kernel_missing()  # not a wish: every server needs it
     if kernel:
         space = os.statvfs("/boot")
@@ -4687,7 +4746,7 @@ def base_plan(params):
         if removes and re.search(r":123\s", re.sub(r"\S*(?:127\.0\.0\.\d+|\[::1\])\S*:123\s", "", run(["ss", "-ulnH"])[1])):
             notes.append("gives_time")
     need = list(dict.fromkeys(need))
-    unknown = [x for x in need if not in_repositories(x)]
+    unknown += [x for x in need if not in_repositories(x)]
     need, conflicts = [x for x in need if x not in unknown], []
     if need and manager() == "apt":
         possible, gone = simulate(need)
@@ -4706,7 +4765,7 @@ def base_plan(params):
             notes.append("remove_only_apt")
         else:
             daemons = {x for x, roles in have_now.items() if x in TIME_DAEMONS or "time-daemon" in roles}
-            drop = [x for x in drop_plan([x for x in params["remove"] if x not in removes], have_now, set(names) | ({"ntpdate", "ntpsec-ntpdate"} if server else set()), notes) if x not in removes]
+            drop = [x for x in drop_plan([x for x in params["remove"] if x not in removes], have_now, set(names) | {x.split()[2] for x in notes if x.startswith("renamed ")} | ({"ntpdate", "ntpsec-ntpdate"} if server else set()), notes) if x not in removes]
             if not server and daemons and daemons <= set(drop):
                 notes.append("no_time")
     return {"drop": drop, "install": need, "unknown": unknown, "conflicts": conflicts, "removes": removes, "cron": cron, "cron_line": time_cron(server, minutes).splitlines()[-1] if cron else "", "time": server, "minutes": minutes, "notes": notes, "mirror": mirror,
@@ -4768,6 +4827,8 @@ def base_apply(params, approved, progress):
             return "failed", "\n".join(out) + "\nsomething else would be removed now, the packages stay: " + " ".join(sorted(set(gone) - set(plan["drop"])))
         if not step(["apt-get"] + [o for o in APT_OPTS if o != "--no-remove"] + ["remove"] + plan["drop"]):
             return "failed", "\n".join(out)
+    if params.get("must") is True and (plan["unknown"] or plan["conflicts"]):  # the button Install: it is there, or it is a failure
+        return "failed", "\n".join(out) + "\n" + base_text(plan)
     return "ok", "\n".join(out) or "nothing to do"
 
 
@@ -4925,11 +4986,29 @@ class Agent:
             return False
         return saved.get("id") == job["id"] and "boot" in saved and saved["boot"] != boot_id()
 
+    offers = None
+
+    def send_offers(self):
+        """What can be installed here, only when it changed. Without it NetBox works too."""
+        try:
+            stamp = [(x, os.stat(x).st_mtime) for x in (APT_LISTS, APT_DIR, APT_DIR + "/sources.list.d") if os.path.isdir(x)] or time.strftime("%Y%m%d")
+            if stamp == self.offers:
+                return
+            text = can_install()
+            if text:  # the same system on more servers sends it only once
+                digest = hashlib.sha256(text.encode()).hexdigest()
+                if (self.post("offers/", {"digest": digest}) or {}).get("need"):
+                    self.post("offers/", {"digest": digest, "text": text})
+            self.offers = stamp
+        except (OSError, ValueError) as e:
+            log("the list of packages was not sent: %s" % e)
+
     def send_inventory(self, force=False):
         stamp = package_stamp()  # before reading, so a change made meanwhile is sent the next time
         inv = inventory(force)
         self.post("inventory/", inv)
         self.packages_at = stamp
+        self.send_offers()
         log("inventory sent: %d packages, %d updates" % (len(inv["packages"]), sum(1 for p in inv["packages"] if p["new"])))
         return inv
 

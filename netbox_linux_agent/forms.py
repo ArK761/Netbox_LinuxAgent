@@ -156,18 +156,19 @@ def package_names(value):
 
 
 class Pick(forms.SelectMultiple):
-    """Names of packages: offered while typing (catalog.py, base_equipment.html), any other can be typed. In the database a text with spaces."""
+    """Names of packages, offered while typing (_base_js.html). url = where the servers are asked (offers.py) and nothing else can be chosen;
+    without it (old agents) anything can be typed. more = [(name, text)] known at once. In the database a text with spaces."""
 
-    def __init__(self, more=()):
-        super().__init__(attrs={"class": "no-ts form-select", "data-pick": "1"})
-        self.more = more  # [(name, text)] only for this field
+    def __init__(self, more=(), url=""):
+        super().__init__(attrs={"class": "no-ts form-select", "data-pick": "1", **({"data-url": url} if url else {})})
+        self.more = more
 
     def value_from_datadict(self, data, files, name):
         return " ".join(data.getlist(name) if hasattr(data, "getlist") else [data.get(name) or ""])
 
     def format_value(self, value):
         value = value.replace(",", " ").split() if isinstance(value, str) else list(value or [])
-        texts = {**dict(self.more), **{k: f"{k} – {t(*v)}" for k, v in PROGRAMS.items()}}
+        texts = {k: f"{k} – {t(*PROGRAMS[k])}" if k in PROGRAMS else v for k, v in dict(self.more).items()}
         self.choices = sorted({**texts, **{x: texts.get(x, x) for x in value}}.items())
         return value
 
@@ -194,9 +195,9 @@ class BaseOwnForm(forms.Form):
     no_time = forms.BooleanField(required=False)
     mirror = forms.CharField(required=False, max_length=200)
 
-    def __init__(self, *args, common, here=(), **kwargs):
+    def __init__(self, *args, common, here=(), url="", **kwargs):
         super().__init__(*args, **kwargs)
-        for name, widget in (("packages", Pick()), ("remove", Pick(here)), ("skip", Pick())):
+        for name, widget in (("packages", Pick(url=url)), ("remove", Pick(here)), ("skip", Pick())):
             self.fields[name].widget = widget
         self.fields["skip"].widget.attrs["data-pick"] = "common"
         names = common["packages"] + common.get("remove", [])
@@ -254,10 +255,10 @@ class BaseEquipmentForm(forms.ModelForm):
         model = Settings
         fields = ("base_debian", "base_ubuntu", "base_packages", "base_remove", "base_time", "base_minutes")
 
-    def __init__(self, *args, here=(), **kwargs):
+    def __init__(self, *args, here=(), url="", **kwargs):
         super().__init__(*args, **kwargs)
         st = self.instance
-        self.fields["base_packages"].widget, self.fields["base_remove"].widget = Pick(), Pick(here)
+        self.fields["base_packages"].widget, self.fields["base_remove"].widget = Pick(url=url), Pick(here)
         lists = mirrors()
         used = [x for x in (st.base_debian, st.base_ubuntu) if x]
         self.fields["country"].choices = [("", "—")] + [(c, c) for c in lists]
@@ -271,7 +272,7 @@ class BaseEquipmentForm(forms.ModelForm):
             self.fields[name].widget.attrs["class"] = "no-ts form-select"
         for name, label, hint in (
                 ("base_debian", t("Zrkadlo pre Debian", "Mirror for Debian"), hint), ("base_ubuntu", t("Zrkadlo pre Ubuntu", "Mirror for Ubuntu"), hint),
-                ("base_packages", t("Nainštalovať", "Install"), t("Začni písať a vyber. Čo v zozname nie je, dopíš a stlač Enter. Čo na serveri už je, sa preskočí.", "Start typing and choose. Type what is not in the list and press Enter. What a server already has is skipped.")),
+                ("base_packages", t("Nainštalovať", "Install"), t("Začni písať a vyber. Ponúka sa iba to, čo servery naozaj vedia nainštalovať. Čo na serveri už je, sa preskočí.", "Start typing and choose. Only what the servers can really install is offered. What a server already has is skipped.")),
                 ("base_remove", t("Odinštalovať", "Uninstall"), t("Balík, služba alebo binárka. Zatiaľ iba na testovacích serveroch. Nastavenia programu na serveri ostanú.", "A package, a service or a program. Only on test servers for now. The settings of the program stay on the server.")),
                 ("base_time", t("Časový server", "Time server"), t("Adresa pre ntpdate v crone. Prázdne = čas sa nerieši.", "Address for ntpdate in cron. Empty = the time is left alone.")),
                 ("base_minutes", t("Čas každých (minút)", "Time every (minutes)"), "")):

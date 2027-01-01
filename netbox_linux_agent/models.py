@@ -104,6 +104,12 @@ class Settings(models.Model):
         return self.agent_version if version_key(self.agent_version) > version_key(__version__) else bundled_agent()  # fetched from GitHub, or ours
 
 
+class Offers(models.Model):
+    """Every package a system can install, with what it does, as an agent said (offers.py). Servers with the same lists share it."""
+    digest = models.CharField(max_length=64, unique=True)
+    text = models.TextField()  # "name<tab>summary" on a line
+
+
 class Server(models.Model):
     objects = RestrictedQuerySet.as_manager()
     name = models.CharField(max_length=100, unique=True)
@@ -128,6 +134,7 @@ class Server(models.Model):
     no_update_since = models.DateTimeField(null=True, blank=True, editable=False)  # switched on or last confirmed
     mirror = models.CharField(max_length=200, blank=True, default="", editable=False)  # own mirror of this server instead of the common one
     base = models.JSONField(default=dict, blank=True, editable=False)  # what base_check found: plan + params
+    offers = models.ForeignKey(Offers, on_delete=models.SET_NULL, null=True, blank=True, editable=False, related_name="servers")  # what it can install
     base_own = models.JSONField(default=dict, blank=True, editable=False)  # what is different on this server: {packages, remove, skip, time, minutes, no_time}
     frozen = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account: {by, at, state, left}}, NetBox does not change them at all
     ignored = models.JSONField(default=dict, blank=True, editable=False)  # ops.py: {account of the system: what the administrator does not want to see}

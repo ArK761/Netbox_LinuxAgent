@@ -2,7 +2,7 @@
 {% elif r.server.no_update %}<span class="badge text-bg-red">{% t "NEAKTUALIZOVAŤ" "DO NOT UPDATE" %}</span> <span class="text-secondary">{{ r.server.no_update_reason }} · {% t "nič sa tu nezmení" "nothing is changed here" %}</span>
 {% elif r.old %}<span class="badge text-bg-yellow">{% t "treba aktualizovať agenta" "update the agent" %}</span>
 {% elif not r.b %}{% if r.server.system.kernel_missing %}<span class="badge text-bg-red" title="{% t 'Chýba balík' 'Missing package' %} {{ r.server.system.kernel_missing }}">{% t "nedostane nové jadro" "gets no new kernel" %}</span> {% endif %}<span class="text-secondary">{% t "Ešte neskontrolovaný" "Not checked yet" %}</span>
-{% else %}{% if not r.todo and not r.server.system.kernel_missing %}<span class="badge text-bg-green">{% t "Hotovo, má všetko" "Done, it has everything" %}</span>{% endif %}
+{% else %}{% if not r.todo and not r.lacks and not r.server.system.kernel_missing %}<span class="badge text-bg-green">{% t "Hotovo, má všetko" "Done, it has everything" %}</span>{% endif %}
 {% if r.server.system.kernel_missing and not r.b.install %}<div><span class="badge text-bg-red" title="{% t 'Chýba balík' 'Missing package' %} {{ r.server.system.kernel_missing }}">{% t "nedostane nové jadro" "gets no new kernel" %}</span> {% t "Skontroluj server znova." "Check the server again." %}</div>{% endif %}
 {% if r.b.mirror %}<div>{% t "Zrkadlo" "Mirror" %}: {{ r.b.mirror.from|join:", " }} → <strong>{{ r.b.mirror.to }}</strong></div>{% endif %}
 {% if r.b.install %}<div>{% t "Nainštaluje" "Installs" %}: <strong>{{ r.b.install|join:", " }}</strong></div>{% endif %}
