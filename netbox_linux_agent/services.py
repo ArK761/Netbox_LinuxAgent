@@ -39,7 +39,7 @@ def clean_cron(plan, params):
     line = lambda x: {"file": _s(x.get("file"), 300), "line": _s(x.get("line"), 600)}  # noqa: E731
     return {"rows": [{"name": _s(x.get("name"), 60), "state": x["state"], "why": _s(x.get("why"), 300), "line": _s(x.get("line"), 700), "notes": _strs(x.get("notes"), 20, 300), "old": [line(y) for y in _dicts(x.get("old"), 50)]}
                      for x in _dicts(plan.get("rows"), 50) if x.get("state") in CRON_STATES],
-            "gone": [{"name": _s(x.get("name"), 60), "line": _s(x.get("line"), 700)} for x in _dicts(plan.get("gone"), 50)], "notes": _strs(plan.get("notes"), 20, 300),
+            "ours": _strs(plan.get("ours"), 100, 60), "gone": [{"name": _s(x.get("name"), 60), "line": _s(x.get("line"), 700)} for x in _dicts(plan.get("gone"), 50)], "notes": _strs(plan.get("notes"), 20, 300),
             "change": bool(plan.get("change")), "digest": _s(plan.get("digest"), 64), "entries": params.get("entries", [])}
 
 
@@ -97,7 +97,8 @@ def clean_inventory(data):
         } for u in _dicts(data.get("users"), 1000)],
         "services": [{k: _s(x.get(k)) for k in ("name", "state", "info")} for x in _dicts(data.get("services"), 1000)],
         "ports": [{k: _s(x.get(k), 100) for k in ("proto", "addr", "port", "process")} for x in _dicts(data.get("ports"), 1000)],
-        "crons": [{"kind": "timer" if x.get("kind") == "timer" else "cron", **{k: _s(x.get(k), 500) for k in ("when", "user", "command", "file", "problem")}} for x in _dicts(data.get("crons"), 2000)],
+        "cron_files": [{"file": _s(x.get("file"), 300), "text": _s(x.get("text"), 30000)} for x in _dicts(data.get("cron_files"), 60)],
+        "crons": [{"kind": "cron", **{k: _s(x.get(k), 500) for k in ("when", "user", "command", "file", "problem")}} for x in _dicts(data.get("crons"), 2000) if x.get("kind") != "timer"],
         "reboot_required": bool(data.get("reboot_required")),
         "repo_error": _s(data.get("repo_error"), 1000),
     }

@@ -6,6 +6,7 @@ import zoneinfo
 
 from dcim.models import Device
 from django import forms
+from django.db.models import Q
 from utilities.forms.fields import DynamicModelChoiceField
 from virtualization.models import VirtualMachine
 
@@ -318,7 +319,6 @@ class CronForm(forms.ModelForm):
     def __init__(self, *args, only=None, **kwargs):
         """only = opened at one server: it is for that server and no other is offered (owner, 0.9.67)."""
         super().__init__(*args, **kwargs)
-        self.fields["name"].error_messages["unique"] = self.instance._meta.get_field("name").error_messages["unique"] = t("Príkaz s týmto názvom už je. Zvoľ iný názov, alebo ho uprav v menu Cron.", "A command with this name is there already. Choose another name, or change it in the menu Cron.")
         self.fields["often"].choices = [(x, t(f"každých {n} minút", f"every {n} minutes")) for x, n in self.OFTEN] + [("0 * * * *", t("každú hodinu", "every hour")), ("day", t("denne", "daily")), ("week", t("raz za týždeň", "weekly")), ("own", t("inak", "otherwise"))]
         self.fields["day"].choices = [(str(n), x) for n, x in enumerate((t("nedeľa", "Sunday"), t("pondelok", "Monday"), t("utorok", "Tuesday"), t("streda", "Wednesday"), t("štvrtok", "Thursday"), t("piatok", "Friday"), t("sobota", "Saturday")))]
         self.fields["servers"].queryset = Server.objects.filter(status="approved").order_by("name")
@@ -348,6 +348,8 @@ class CronForm(forms.ModelForm):
         value = " ".join(self.cleaned_data["name"].strip("# \t").split())  # "## name ##" is how it looks in cron, so people write it so
         if not re.fullmatch(r"\w[\w .,+()/-]{0,59}", value):
             raise forms.ValidationError(t("Iba písmená, číslice, medzera a . , + - ( ) /", "Only letters, digits, a space and . , + - ( ) /"))
+        if CronEntry.objects.filter(name__iexact=value, only=self.only).exclude(pk=self.instance.pk).exists():
+            raise forms.ValidationError(t("Príkaz s týmto názvom už je. Zvoľ iný názov, alebo uprav ten.", "A command with this name is there already. Choose another name, or change that one."))
         return value
 
     def clean_user(self):
@@ -381,6 +383,10 @@ class CronForm(forms.ModelForm):
         self.instance.when = when
         if not self.only and not d.get("everywhere") and not d.get("servers"):
             self.add_error("servers", t("Vyber servery, alebo zapni Na všetkých serveroch.", "Choose servers, or switch on On all servers."))
+        if self.only and d.get("name") and d.get("command") and d.get("user"):
+            mine = CronEntry(name=d["name"], command=d["command"], user=d["user"])
+            if common := next((x for x in CronEntry.objects.filter(Q(everywhere=True) | Q(servers=self.only), only=None).distinct() if mine.collides(x)), None):
+                raise forms.ValidationError(t(f"Na tomto serveri to už rieši spoločný {common.name}. Uprav ho v menu Cron.", f"The common {common.name} does this on the server already. Change it in the menu Cron."))
         return d
 
 

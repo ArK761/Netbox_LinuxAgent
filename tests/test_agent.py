@@ -1192,8 +1192,11 @@ class BaseEquipment(unittest.TestCase):
                     self.enterContext(mock.patch.object(where, name, under(getattr(where, name))))
             self.enterContext(mock.patch.object(nla.glob, "glob", lambda x, real=nla.glob.glob: [y[len(d):] for y in real(d + x)]))
             self.enterContext(mock.patch.object(nla.shutil, "which", lambda n, path="": None))
-            self.enterContext(mock.patch.object(nla, "timers", lambda: []))
             rows = {(x["when"], x["user"], x["command"]): (x["file"], x["problem"]) for x in nla.crons()}
+            files = {x["file"]: x["text"] for x in nla.cron_texts()}
+            self.assertEqual(list(files)[0], "/etc/crontab")
+            self.assertEqual(files["/etc/crontab"], "SHELL=/bin/sh\nPATH=/opt/tools:/bin\n# x\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n5 4 * * sun root /opt/gone.sh")
+            self.assertEqual(files["/etc/cron.d/app"], "*/5 * * * * www /opt/app --password=***\n@reboot root plain")
         self.assertEqual(rows, {
             ("5 4 * * sun", "root", "/opt/gone.sh"): ("/etc/crontab", "missing /opt/gone.sh"),
             ("*/5 * * * *", "www", "/opt/app --password=***"): ("/etc/cron.d/app", ""),
@@ -1220,10 +1223,9 @@ class BaseEquipment(unittest.TestCase):
                     f.write(text)
                 os.chmod(path, mode)
             os.symlink("/bin/sh", d + "/hidden")
-            for name, value in (("CRON_FILE", ours), ("CRON_BACKUPS", d + "/copies"), ("cron_places", lambda: [(x, "") for x in (tab, ours) if os.path.isfile(x)]), ("installed", lambda: {"chrony": set()}), ("have", lambda x: True),
+            for name, value in (("CRON_FILE", ours), ("CRON_TABLE", tab), ("CRON_OURS", d + "/cron.json"), ("CRON_BACKUPS", d + "/copies"), ("cron_places", lambda: [(x, "") for x in (tab, ours) if os.path.isfile(x)]), ("installed", lambda: {"chrony": set()}), ("have", lambda x: True),
                                 ("root_only", lambda x: "s.py" not in x), ("backup_dir", lambda x, make=False: os.makedirs(x, exist_ok=True) or x)):
                 self.enterContext(mock.patch.object(nla, name, value))
-            self.enterContext(mock.patch.object(nla.os, "makedirs", lambda x, *a, real=os.makedirs, **k: None if x == "/etc/cron.d" else real(x, *a, **k)))
             row = lambda command, **k: nla.cron_plan({"entries": [dict(one, user=me, command=command, **k)]})["rows"][0]  # noqa: E731
             for command, why in (("bash /x", "blocked bash"), ("sudo x", "blocked sudo"), ("/bin/r" "m /x", "blocked r" "m"), (d + "/hidden x", "blocked hidden"), ("env x", "blocked env"), ("find / -delete", "blocked find"), ("/gone x", "missing /gone"), ("gonex", "missing gonex"),
                                  ("x/y", "missing x/y"), (d + "/plain", "not_exec %s/plain" % d), ("python3 -c x", "need_script python3"), ("python3 /gone.py", "missing /gone.py"), ("/opt/../bin/x", "blocked .."), ("systemctl stop ssh", "blocked systemctl")):
@@ -1242,19 +1244,36 @@ class BaseEquipment(unittest.TestCase):
             self.assertEqual(nla.cron_apply(dict(wish, plan="x"))[0], "failed")
             self.assertEqual(nla.cron_read(tab), before)
             status, _text, copy = nla.cron_apply(dict(wish, plan=plan["digest"]))
-            line = "*/5 * * * * %s %s -4 a b" % (me, tool)
+            line = "*/5 * * * * %s %s -4 a b >/dev/null 2>&1" % (me, tool)
             self.assertEqual(status, "ok")
-            self.assertIn('MAILTO=""\n\n## TimeSyncro ##\n%s\n' % line, nla.cron_read(ours))
-            self.assertIn("\n# replaced from NetBox (TimeSyncro): 0 3 * * * ", nla.cron_read(tab))
-            self.assertIn("5 5 * * * %s /opt/other\n" % me, nla.cron_read(tab))
-            self.assertEqual((os.stat(tab).st_mode & 0o777, os.stat(ours).st_mode & 0o777), (0o640, 0o600))
+            self.assertEqual(nla.cron_read(tab), "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## TimeSyncro ##\n%s\n" % (me, line))  # as somebody would write it by hand
+            self.assertEqual((os.stat(tab).st_mode & 0o777, os.path.exists(ours)), (0o640, False))
             with open(d + "/copies/" + copy) as f:
                 self.assertEqual(json.load(f)["files"], {tab: before})
             again = nla.cron_plan(wish)
-            self.assertEqual((again["rows"][0]["state"], again["change"]), ("done", False))
+            self.assertEqual((again["rows"][0]["state"], again["change"], again["ours"]), ("done", False, ["TimeSyncro"]))
             self.assertEqual(nla.cron_apply(dict(wish, plan=again["digest"])), ("ok", "nothing to do", ""))
             gone = nla.cron_plan({"entries": []})
             self.assertEqual((gone["gone"], gone["change"]), ([{"name": "TimeSyncro", "line": line}], True))
+            self.assertNotIn("run-parts", json.dumps(nla.cron_plan(wish)))  # the text of the file never goes out with the plan
+
+            work = nla.cron_work({"entries": [dict(one, name="New", user=me, command=tool + " -4 c")]})  # another name: the old one ends, the new one is added
+            self.assertEqual(work[1][tab], "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## New ##\n%s\n" % (me, line.replace("-4 a b", "-4 c")))
+            work = nla.cron_work({"entries": [dict(one, user=me, command=tool + " -4 c")]})  # changed in its place
+            self.assertEqual(work[1][tab], nla.cron_read(tab).replace("-4 a b", "-4 c"))
+            with open(d + "/cron.json") as f:
+                self.assertEqual(json.load(f), ["TimeSyncro"])
+            with mock.patch.object(nla, "CRON_OURS", d + "/none"):  # the same written by hand is not ours and stays
+                hand = nla.cron_plan({"entries": []})
+                self.assertEqual((hand["gone"], hand["change"]), ([], False))
+                self.assertEqual(nla.cron_plan(wish)["rows"][0]["state"], "same")
+                other = nla.cron_work({"entries": [dict(one, user=me, command=tool + " -4 c")]})[1][tab]
+                self.assertEqual((other.count("## TimeSyncro ##"), other.count(tool)), (1, 1))
+            with open(ours, "w") as f:  # lines of the agent until 0.9.67 move to /etc/crontab
+                f.write("PATH=/x\n\n## Old ##\n1 2 * * * %s %s/ls x\n" % (me, d))
+            work = nla.cron_work(wish)
+            self.assertEqual((work[1][ours], [x["name"] for x in work[0]["gone"]]), ("", ["Old"]))
+            os.truncate(ours, 0)
 
             for bad in ("../x", "cron-1.json", None):
                 self.assertRaises(ValueError, nla.cron_restore, {"backup": bad})
@@ -1264,7 +1283,7 @@ class BaseEquipment(unittest.TestCase):
                 self.assertEqual(nla.cron_restore({"backup": copy})[0], "failed")  # somebody changed it meanwhile
                 nla.cron_write(tab, nla.cron_read(tab).replace("# by hand\n", ""))
                 self.assertEqual(nla.cron_restore({"backup": copy})[0], "ok")
-                self.assertEqual((nla.cron_read(tab), nla.cron_read(ours)), (before, ""))
+                self.assertEqual((nla.cron_read(tab), nla.cron_ours()), (before, {}))
 
     def test_no_secrets_in_commands(self):
         for x in ("mysqldump -u root -pTajne1 db | gzip", "PGPASSWORD='Ta Tajne1' pg_dump", "curl -u eva:Tajne1 https://x", "curl -H 'Authorization: Bearer Tajne1' x", "wget https://eva:Tajne1@x/f", "/a --token Tajne1",
@@ -2106,7 +2125,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.65", "4d2d416db46d0a42fd7254ef58da2620e0da5cbe7f36fdddf3d754ef144bc97f"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.68", "e0434e83a268c219a9fbf3772f35f9abc1e51e8d8f450b6ae1a5ce5bc929f949"))
 
 
 class RequirementsFile(unittest.TestCase):

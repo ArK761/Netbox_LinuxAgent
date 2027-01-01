@@ -121,7 +121,7 @@ class ServersView(PluginView):
 
 def queue(server, action, packages, request, params=None, line=False, confirmed=False, ended=False):
     """(job or None, why not). One active job per server; line = wait behind it (keys of an ended person, more users of one server at once);
-    confirmed = PIN + 2FA were entered for this action; ended = the key of an ended person, the only thing that may happen to a frozen account."""
+    confirmed = PIN + 2FA (cron: the PIN) were entered for this action; ended = the key of an ended person, the only thing that may happen to a frozen account."""
     whole = request is None or accounts.can_manage(request.user)
     if not whole and not accounts.servers_of(request.user).filter(pk=server.pk).exists():
         return None, t("Na tento server nemáš právo.", "You have no right to this server.")
@@ -2074,22 +2074,28 @@ class BaseEquipmentView(PluginView):
 
 
 class CronView(PluginView):
-    """Cron from NetBox (owner, 0.9.64): the lines, and what would change on the servers. With a server it is its tab, with everything that starts there by the clock."""
-    perm, AGENT = "manage_server", (0, 9, 64)
+    """Cron from NetBox (owner, 0.9.64): the lines, and what would change on the servers. With a server it is its tab, with the files of cron as they are."""
+    perm, AGENT = "manage_server", (0, 9, 68)
 
     @classmethod
     def row(cls, srv):
         want = srv.cron_want()
-        b = srv.cron_plan if srv.cron_plan.get("entries") == want and srv.cron_plan.get("digest") else {}
+        b = srv.cron_plan if srv.cron_plan.get("entries") == want and srv.cron_plan.get("digest") and "ours" in srv.cron_plan else {}
         return {"server": srv, "want": want, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < cls.AGENT, "backup": srv.cron_plan.get("backup", "")}
 
     def get(self, request, pk=None):
         if pk:
             srv = get_object_or_404(Server, pk=pk, status="approved")
-            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": self.row(srv), "older": version_of(srv.agent_version) < (0, 9, 63),
-                                                              "lists": [(k, [x for x in srv.crons if x["kind"] == k]) for k in ("cron", "timer")]})
+            r, entries = self.row(srv), list(CronEntry.objects.filter(Q(only=srv) | Q(only=None) & (Q(everywhere=True) | Q(servers=srv))).distinct())
+            if r["b"]:  # one line for one name
+                r["b"] = {**r["b"], "rows": [{**x, "entry": next((y for y in entries if y.name == x["name"]), None)} for x in r["b"]["rows"]]}
+            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": r, "problems": [x for x in srv.crons if x["problem"]],
+                                                              "files": sorted(srv.cron_files, key=lambda x: x["file"] != "/etc/crontab"), "entries": entries})
         rows = [self.row(x) for x in Server.objects.filter(status="approved", enabled=True).order_by("-testing", "name")]
-        return render(request, TPL + "cron.html", {"entries": CronEntry.objects.prefetch_related("servers"), "rows": [r for r in rows if r["want"] or r["server"].cron_ours or r["backup"]]})
+        entries = CronEntry.objects.filter(only=None).prefetch_related("servers")  # here only the common ones, the own ones are at their servers (owner, 0.9.68)
+        common = {r["server"].pk for r in rows if any(x.everywhere for x in entries)} | {y.pk for x in entries for y in x.servers.all()}
+        own = set(CronEntry.objects.exclude(only=None).values_list("only", flat=True))
+        return render(request, TPL + "cron.html", {"entries": entries, "rows": [r for r in rows if r["server"].pk in common or r["server"].cron_ours and not r["server"].pk in own or r["b"].get("gone")]})
 
     @classmethod
     def check(cls, request, servers):
@@ -2115,7 +2121,7 @@ class CronView(PluginView):
         servers = list(Server.objects.filter(status="approved", pk__in=pks))
         if not servers:
             messages.error(request, t("Nie je vybraný žiadny server.", "No server is selected."))
-        elif do != "check" and (why := accounts.confirm(request)):
+        elif do != "check" and (why := accounts.confirm(request, second=False)):  # only the PIN (owner, 0.9.68)
             audit.log("cron_refused", servers[0] if pk else None, request, do, ok=False)
             messages.error(request, why)
             servers = []
@@ -2139,42 +2145,44 @@ class CronView(PluginView):
 
 
 class CronEntryView(PluginView):
-    """One line of cron. Saving changes nothing on the servers."""
+    """One line of cron: a common one, or the own one of the server whose tab opened it (?server=). Saving changes nothing on the servers."""
     perm = "manage_server"
+
+    def one(self, request, entry):
+        """The server it is only for."""
+        here = request.GET.get("server", "")
+        return entry.only if entry else get_object_or_404(Server, pk=int(here) if here.isdecimal() else 0, status="approved") if here else None
 
     def get(self, request, pk=None, form=None):
         entry = get_object_or_404(CronEntry, pk=pk) if pk else None
-        only = None if entry else self.one(request)
+        only = self.one(request, entry)
         return render(request, TPL + "cron_entry.html", {"entry": entry, "only": only, "form": form or CronForm(instance=entry, only=only, initial={} if entry else {"everywhere": True})})
-
-    def one(self, request):
-        """The server whose tab opened the page of a new command (?server=)."""
-        here = request.GET.get("server", "")
-        return get_object_or_404(Server, pk=int(here) if here.isdecimal() else 0, status="approved") if here else None
 
     def post(self, request, pk=None):
         entry, do = get_object_or_404(CronEntry, pk=pk) if pk else None, request.POST.get("do")
-        everyone = Server.objects.filter(status="approved", enabled=True)
-        its = lambda x: set((everyone if x.everywhere else everyone.filter(cron_entries=x)).values_list("pk", flat=True))  # noqa: E731
+        only, everyone = self.one(request, entry), Server.objects.filter(status="approved", enabled=True)
+        its = lambda x: {x.only_id} if x.only_id else set((everyone if x.everywhere else everyone.filter(cron_entries=x)).values_list("pk", flat=True))  # noqa: E731
         touched = its(entry) if entry else set()
         if do == "delete" and entry:
-            audit.log("cron_deleted", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command}")
+            audit.log("cron_deleted", only, request, f"{entry.name} · {entry.when} {entry.user} {entry.command}")
             entry.delete()
         elif do == "save":
-            only = None if entry else self.one(request)
             form = CronForm(request.POST, instance=entry, only=only)
             if not form.is_valid():
                 return self.get(request, pk, form)
+            form.instance.only = only
             entry = form.save()
-            if only:
-                entry.servers.set([only])
             touched |= its(entry)
-            audit.log("cron_saved", None, request, f"{entry.name} · {entry.when} {entry.user} {entry.command} · " + (t("všetky servery", "all servers") if entry.everywhere else ", ".join(x.name for x in entry.servers.all())))
+            audit.log("cron_saved", only, request, f"{entry.name} · {entry.when} {entry.user} {entry.command} · " + (only.name if only else t("všetky servery", "all servers") if entry.everywhere else ", ".join(x.name for x in entry.servers.all())))
+            for x in [] if only else entry.beaten():  # the common one is stronger (owner, 0.9.68)
+                audit.log("cron_deleted", x.only, request, f"{x.name} · {x.when} {x.user} {x.command} · " + t(f"nahradil ho spoločný {entry.name}", f"the common {entry.name} took its place"))
+                messages.warning(request, t(f"{x.only.name}: vlastný {x.name} nahradil spoločný {entry.name}.", f"{x.only.name}: the common {entry.name} took the place of its own {x.name}."))
+                x.delete()
         else:
             raise Http404
         CronView.check(request, everyone.filter(pk__in=touched))
         messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo. Agent zisťuje, čo sa zmení, potom daj Použiť.", "Saved. Nothing has changed on the servers yet. The agent looks what will change, then choose Apply."))
-        return redirect("plugins:netbox_linux_agent:server_cron", self.one(request).pk) if not pk and request.GET.get("server") else redirect("plugins:netbox_linux_agent:cron")
+        return redirect("plugins:netbox_linux_agent:server_cron", only.pk) if only else redirect("plugins:netbox_linux_agent:cron")
 
 
 class OffersView(PluginView):

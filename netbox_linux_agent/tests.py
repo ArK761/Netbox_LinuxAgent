@@ -23,6 +23,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from ipam.models import IPAddress
 from tenancy.models import Contact, ContactGroup, Tenant
 from users.models import ObjectPermission
@@ -821,7 +822,7 @@ class BaseEquipment(Base):
         good = {"do": "save", "name": "x", "often": "*/5 * * * *", "user": "root", "command": "uptime", "everywhere": "on", "servers": [other.pk]}
         self.assertRedirects(self.client.post(mine, good), tab, fetch_redirect_response=False)
         entry = CronEntry.objects.get()
-        self.assertEqual((entry.everywhere, list(entry.servers.all())), (False, [self.srv]))
+        self.assertEqual((entry.everywhere, entry.only, list(entry.servers.all())), (False, self.srv, []))
         self.assertContains(self.client.post(mine, good), "Príkaz s týmto názvom už je")
         self.assertEqual(self.client.get(add + "?server=999999").status_code, 404)
 
@@ -868,14 +869,56 @@ class BaseEquipment(Base):
                           ("5 1 1 * *", "v mesiaci 1. deň 01:05"), ("@reboot", "po štarte servera"), ("1-9 5 * 2 *", "1-9 5 * 2 *"), ("0 5 * * sun", "nedeľa 05:00"), ("*/5 * * * * root /usr/sbin/ntpdate -4 x", "každých 5 min")):
             self.assertEqual(cron_when(raw), text)
         rows = [{"kind": "cron", "when": "30 2 * * *", "user": "root", "command": "/opt/<b>x</b>.sh", "file": "/etc/cron.d/x", "problem": "missing /opt/x.sh"}, "bad", {"kind": "timer", "when": "*-*-* 06:00:00", "user": "root", "command": "/usr/bin/y", "file": "y.timer"}]
-        self.agent("inventory/", {**INV, "crons": rows})
+        text = "SHELL=/bin/sh\n17 *\t* * *   root    cd / && run-parts /etc/cron.hourly"
         url = reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk])
         self.client.force_login(self.admin)
-        page = self.client.get(url)
-        for text in ("denne 02:30", "denne 06:00", "/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
-            self.assertContains(page, text)
+        self.assertContains(self.client.get(url), "Najprv ho aktualizuj")
+        self.agent("checkin/", {"version": __version__})
+        Server.objects.update(cron_plan={"digest": "x"})
+        self.agent("inventory/", {**INV, "crons": rows, "cron_files": [{"file": "/etc/cron.d/x", "text": "30 2 * * * root /opt/<b>x</b>.sh"}, "bad", {"file": "/etc/crontab", "text": text}]})
+        self.assertEqual(Job.objects.get().action, "cron_check")  # the first time with the new agent it looks by itself
+        html = self.client.get(url).content.decode()
+        self.assertIn(f'<pre class="mb-0">{escape(text)}</pre>', html)  # as "cat /etc/crontab" shows it (owner, 0.9.68)
+        self.assertLess(html.index("/etc/crontab"), html.index("/etc/cron.d/x"))
+        for x in ("/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
+            self.assertIn(x, html)
+        for x in ("y.timer", "systemd"):
+            self.assertNotIn(x, html)
         with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
             self.assertNotEqual(self.client.get(url).status_code, 200)
+
+    def test_common_cron_is_stronger(self):
+        """The menu Cron has only the common ones; a common one that collides with the own one of a server deletes it (owner, 0.9.68)."""
+        from .models import CronEntry
+
+        self.client.force_login(self.admin)
+        other = Server.objects.create(name="other-one", status="approved")
+        add, menu, tab = reverse("plugins:netbox_linux_agent:cron_add"), reverse("plugins:netbox_linux_agent:cron"), reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk])
+        Server.objects.update(agent_version=__version__)
+        new = lambda url, name, command, **k: self.client.post(url, {"do": "save", "name": name, "often": "*/5 * * * *", "user": "root", "command": command, "replace": "on", **k})  # noqa: E731
+        mine, his = f"{add}?server={self.srv.pk}", f"{add}?server={other.pk}"
+        for url, name, command in ((mine, "Cas", "ntpdate -4 a"), (mine, "Zaloha", "/opt/z.sh"), (mine, "SynchoTime", "/opt/iny"), (his, "Cas", "/usr/sbin/ntpdate b")):
+            new(url, name, command)
+        names = lambda: sorted((x.only.name if x.only else "", x.name) for x in CronEntry.objects.all())  # noqa: E731
+        self.assertEqual(len(names()), 4)
+        self.assertNotContains(self.client.get(menu), "Zaloha")
+        self.assertContains(self.client.get(tab), "iba tento server")
+        page = new(add, "synchotime", "ntpdate -4 c", servers=[self.srv.pk])
+        self.assertRedirects(page, menu, fetch_redirect_response=False)
+        self.assertEqual(names(), sorted([("", "synchotime"), (self.srv.name, "Zaloha"), ("other-one", "Cas")]))  # the same name and the same program, only where it is
+        self.assertContains(self.client.get(menu), "nahradil spoločný synchotime")
+        self.assertContains(self.client.get(tab), "spoločný")
+        self.assertContains(new(mine, "Este", "ntpdate d"), "už rieši spoločný synchotime")  # and it cannot come back
+        self.assertEqual(len(names()), 3)
+        common = CronEntry.objects.get(only=None)
+        self.client.post(common.get_absolute_url(), {"do": "save", "name": "synchotime", "often": "*/5 * * * *", "user": "root", "command": "ntpdate -4 c", "everywhere": "on"})
+        self.assertEqual(len(names()), 3)  # "replace others" is off, so another name with the same program stays
+        new(common.get_absolute_url(), "synchotime", "ntpdate -4 c", everywhere="on")
+        self.assertEqual(names(), [("", "synchotime"), (self.srv.name, "Zaloha")])
+        own = CronEntry.objects.get(name="Zaloha")
+        self.assertNotContains(self.client.get(own.get_absolute_url()), 'name="servers"')
+        self.assertRedirects(self.client.post(own.get_absolute_url(), {"do": "delete"}), tab, fetch_redirect_response=False)
+        self.assertEqual([x["name"] for x in self.srv.cron_want()], ["synchotime"])
 
     def test_cron_from_netbox(self):
         """Common cron with chosen servers (owner, 0.9.64): check, PIN + 2FA, apply exactly what was shown, put back."""
@@ -893,15 +936,15 @@ class BaseEquipment(Base):
             self.assertEqual(CronEntry.objects.filter(command__contains="\n").count() + CronEntry.objects.exclude(name="a b").count(), 0, bad)
         CronEntry.objects.all().delete()
         Job.objects.all().delete()
-        self.agent("checkin/", {"version": "0.9.64"})
+        self.agent("checkin/", {"version": __version__})
         self.client.post(add, {**good, "name": "## TimeSyncro ##"})  # written as it looks in cron
         entry = CronEntry.objects.get()
         self.assertEqual(entry.name, "TimeSyncro")
         self.assertEqual((entry.command, entry.when), ("ntpdate -4 a.sk b.sk", "*/5 * * * *"))  # ntpdate takes no commas
-        job = self.agent("checkin/", {"version": "0.9.64"})["job"]  # looking starts by itself
+        job = self.agent("checkin/", {"version": __version__})["job"]  # looking starts by itself
         self.assertEqual((job["action"], job["params"]["entries"][0]["name"]), ("cron_check", "TimeSyncro"))
         plan = {"rows": [{"name": "TimeSyncro", "state": "replace", "line": "*/5 * * * * root /usr/sbin/ntpdate -4 a.sk b.sk", "old": [{"file": "/etc/crontab", "line": "0 1 * * * root ntpdate <old>"}], "notes": ["time_daemon chrony"]},
-                         {"name": "x", "state": "bad", "why": "missing ntpdate"}, {"state": "odd"}], "change": True, "digest": "d" * 64}
+                         {"name": "x", "state": "bad", "why": "missing ntpdate"}, {"state": "odd"}], "change": True, "digest": "d" * 64, "ours": []}
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
         self.assertNotContains(self.client.get(tab), 'name="install"')  # no list of packages yet, so no name is guessed
         for text, real in (("mc\tfiles", ""), ("ntpsec-ntpdate\tset time", "ntpsec-ntpdate"), ("ntpdate\told\nntpsec-ntpdate\tx", "ntpdate")):
@@ -915,18 +958,22 @@ class BaseEquipment(Base):
         Job.objects.all().delete()
         self.client.post(tab, {"install": f"{self.srv.pk}:-x;y"})
         self.assertEqual(Job.objects.count(), 0)
-        self.agent("checkin/", {"version": "0.9.65"})
+        self.agent("checkin/", {"version": __version__})
         self.client.post(tab, {"install": f"{self.srv.pk}:ntpdate"})  # one click installs, then cron is looked at again by itself
-        job = self.agent("checkin/", {"version": "0.9.65"})["job"]
+        job = self.agent("checkin/", {"version": __version__})["job"]
         self.assertEqual((job["action"], job["params"]["packages"], job["params"]["must"]), ("base_apply", ["ntpdate"], True))
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {}})
-        job = self.agent("checkin/", {"version": "0.9.65"})["job"]
+        job = self.agent("checkin/", {"version": __version__})["job"]
         self.assertEqual(job["action"], "cron_check")
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": plan}})
         confirm = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
         n = Job.objects.count()
-        with confirm("Wrong PIN."):
-            self.client.post(tab, {"do": "apply"})
+        for url in (page, tab):
+            self.assertNotContains(self.client.get(url), 'data-ask-pin="2"')
+        for do in ("apply", "restore"):
+            with confirm("Wrong PIN.") as asked:
+                self.client.post(tab, {"do": do})
+            self.assertEqual(asked.call_args.kwargs, {"second": False})  # the PIN, never nothing (owner, 0.9.68)
         srv = Server.objects.get()
         for action in ("cron_apply", "cron_restore"):
             Server.objects.update(testing=True)
@@ -938,12 +985,12 @@ class BaseEquipment(Base):
             self.client.post(tab, {"do": "restore"})  # no copy yet
             self.assertEqual(Job.objects.count(), n)
             self.client.post(page, {"do": "apply", "pk": self.srv.pk})
-            job = self.agent("checkin/", {"version": "0.9.64"})["job"]
+            job = self.agent("checkin/", {"version": __version__})["job"]
             self.assertEqual((job["action"], job["params"]["plan"]), ("cron_apply", "d" * 64))
-            self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [{"name": "TimeSyncro", "state": "done"}], "digest": "e" * 64, "backup": "cron-20270101-120000.json"}}})
+            self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [{"name": "TimeSyncro", "state": "done"}], "ours": ["TimeSyncro"], "digest": "e" * 64, "backup": "cron-20270101-120000.json"}}})
             self.assertContains(self.client.get(tab), "je v crone")
             self.client.post(tab, {"do": "restore"})
-            job = self.agent("checkin/", {"version": "0.9.64"})["job"]
+            job = self.agent("checkin/", {"version": __version__})["job"]
             self.assertEqual((job["action"], job["params"]["backup"]), ("cron_restore", "cron-20270101-120000.json"))
             self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [], "digest": "f" * 64, "backup": ""}}})
         self.assertEqual(Server.objects.get().cron_plan["backup"], "")

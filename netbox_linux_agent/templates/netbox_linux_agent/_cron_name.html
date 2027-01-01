@@ -1,0 +1,1 @@
+{% load linux_agent %}{% if x.only_id %}<a href="{{ x.get_absolute_url }}" title="{% t 'Upraviť alebo zmazať.' 'Change or delete.' %}"><strong>{{ x.name }}</strong></a> <span class="badge text-bg-secondary">{% t "iba tento server" "only this server" %}</span>{% else %}<strong>{{ x.name }}</strong> <span class="badge text-bg-blue">{% t "spoločný" "common" %}</span>{% endif %}

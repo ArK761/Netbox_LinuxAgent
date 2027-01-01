@@ -1,5 +1,7 @@
-# 0.9.67
+# 0.9.68
 
-- Cron: Pridať pri serveri platí iba pre ten server, ostatné servery sa neponúkajú. Po uložení sa vrátiš na jeho Cron
-- Cron: názov sa dá napísať aj s mriežkami, `## TimeSyncro ##`. Plugin stráži, aby to bola poznámka, a hneď pod políčkom ukáže, ako to v crone bude
-- Agent sa nemení
+- **Cron pri serveri vyzerá ako `cat /etc/crontab`**, pod ním sú ostatné súbory cronu. Časovače systému sú preč
+- NetBox zapisuje **priamo do `/etc/crontab`**, každý príkaz pod svojím `## názov ##`. Čo bolo v `/etc/cron.d`, sa pri prvom Použiť presunie
+- Menu Cron má iba **spoločný** cron. Keď koliduje s individuálnym, individuálny sa zmaže a nahradí spoločným
+- Použiť a Vrátiť späť pýta iba PIN, kód z mobilu už nie
+- **Treba aktualizovať agenta**

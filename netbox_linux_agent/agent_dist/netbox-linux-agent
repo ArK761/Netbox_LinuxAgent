@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.65"
+VERSION = "0.9.68"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -3699,7 +3699,7 @@ def cron_places():
 
 
 def crons():
-    """Everything that starts by the clock: cron with all it leads to, and timers of systemd."""
+    """Everything that starts by cron, with all it leads to."""
     rows, parts, apt = [], {}, os.path.isfile("/var/lib/dpkg/status")
 
     def add(when, user, cmd, path, problem, kind="cron"):
@@ -3732,32 +3732,26 @@ def crons():
                 base = os.path.basename(path)
                 problem = "missing " + path if not os.path.exists(path) else "ignored" if apt and not re.match(r"^[\w-]+$", base) else "" if os.stat(path).st_mode & 0o111 else "not_exec " + path
                 add(parts.get(name, "@" + name), "root", path, "/etc/cron.%s" % name, problem)
-    return rows[:1000] + timers()
+    return rows[:1000]
 
 
-def unit_blocks(args):
-    """systemctl show of more units: [{property: value}]"""
-    return [dict(x.split("=", 1) for x in block.splitlines() if "=" in x) for block in run(["systemctl", "show", "--no-pager"] + args)[1].split("\n\n") if block.strip()]
-
-
-def timers():
-    if not os.path.isdir("/run/systemd/system"):
-        return []
-    found = [x for x in unit_blocks(["-p", "Id,Unit,ActiveState,TimersCalendar,TimersMonotonic,FragmentPath", "*.timer"]) if x.get("ActiveState") == "active" and x.get("Unit")][:200]
-    what = {x.get("Id"): x for x in unit_blocks(["-p", "Id,User,ExecStart", "--"] + [x["Unit"] for x in found])} if found else {}
+def cron_texts():
+    """The text of every file of cron as "cat" shows it, /etc/crontab first (owner, 0.9.68); only passwords are hidden."""
     rows = []
-    for x in found:
-        when = re.findall(r"OnCalendar=(.*?) ;", x.get("TimersCalendar", "")) or re.findall(r"(On\w+?)USec=(.*?) ;", x.get("TimersMonotonic", ""))
-        unit = what.get(x["Unit"], {})
-        m = re.search(r"argv\[\]=(.*?) ; ignore_errors", unit.get("ExecStart", ""))
-        rows.append({"kind": "timer", "when": " · ".join(y if isinstance(y, str) else "=".join(y) for y in when)[:200], "user": unit.get("User") or "root", "command": no_secrets(m.group(1) if m else x["Unit"]), "file": x.get("Id", ""), "problem": ""})
-    return rows
+    for path in [x for x, _user in cron_places()] + ["/etc/anacrontab"]:
+        text = read(path, 20000).strip("\n")
+        if text.strip() and not os.path.basename(path).startswith("."):
+            rows.append({"file": path[:300], "text": "\n".join(no_secrets(x) for x in text.split("\n"))})
+    return rows[:60]
 
 
 # ---- cron written from NetBox (owner, 0.9.64). One program with plain arguments, never a text for a shell; root runs only what nobody but
-# root can change; PIN + 2FA in NetBox, exactly what was shown, and a copy of the whole cron before every change.
+# root can change; the PIN in NetBox, exactly what was shown, and a copy of the whole cron before every change.
+# The lines are in /etc/crontab, each under its "## name ##" (owner, 0.9.68).
 
-CRON_FILE = "/etc/cron.d/netbox-linux-agent-cron"
+CRON_TABLE = "/etc/crontab"
+CRON_FILE = "/etc/cron.d/netbox-linux-agent-cron"  # only until 0.9.67, its lines move to CRON_TABLE
+CRON_OURS = os.path.join(STATE_DIR, "cron.json")  # names of our lines: what somebody wrote by hand under a "## name ##" is not ours
 CRON_BACKUPS = BACKUP_DIR + "/cron"
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 CRON_COMMAND = r"(?a)^/?[\w.+-]+(/[\w.+-]+)*( [\w./+@:,=~-]+){0,40}\Z"
@@ -3875,19 +3869,32 @@ def cron_same_program(words, wanted):
     return bool(words) and name(words[0]) == name(wanted[0]) and (not re.match(CRON_SCRIPTS, name(wanted[0])) or words[1:2] == wanted[1:2])
 
 
-def cron_plan(params):
-    """What would change here; nothing is changed. digest = exactly this, cron_apply does nothing else."""
-    rows, blocks, lines, notes, foreign = [], [], {}, [], cron_foreign()
-    now = read(CRON_FILE)
-    had = dict(re.findall(r"^## (.*) ##\n(.*)$", now, re.M))
-    daemons = None
+def cron_ours():
+    """{name: number of the line "## name ##"} of our lines in CRON_TABLE; the command is on the next one"""
+    try:
+        names = json.loads(read(CRON_OURS) or "[]")
+    except ValueError:
+        names = []
+    lines = cron_read(CRON_TABLE).split("\n") if os.path.isfile(CRON_TABLE) else []
+    found = {lines[n][3:-3]: n for n in range(len(lines) - 1) if re.match(r"^## .+ ##$", lines[n]) and re.match(r"^" + CRON_WHEN, lines[n + 1])}
+    return {k: n for k, n in found.items() if k in names}
+
+
+def cron_work(params):
+    """(what would change here, {file: its new text}). Nothing is changed. digest = exactly this, cron_apply does nothing else.
+    The new texts stay on the server, they are never sent to NetBox."""
+    ours, daemons, rows, notes, blocks, drop = cron_ours(), None, [], [], {}, {}
+    table = cron_read(CRON_TABLE).split("\n") if os.path.isfile(CRON_TABLE) else []
+    moved = dict(re.findall(r"^## (.*) ##\n(.*)$", read(CRON_FILE), re.M))
+    had = dict(moved, **{k: table[n + 1] for k, n in ours.items()})
+    foreign = [x for x in cron_foreign() if x[0] != CRON_TABLE or x[1] - 1 not in ours.values()]
     for x in cron_entries(params):
         words, why = cron_program(x)
         row = {"name": x["name"], "state": "bad", "why": why, "line": "", "old": [], "notes": []}
         rows.append(row)
         if why:
             continue
-        row["line"] = " ".join([x["when"], x["user"]] + words)
+        row["line"] = " ".join([x["when"], x["user"]] + words) + " >/dev/null 2>&1"  # else cron would send a mail after every run
         old = []
         for path, n, when, user, cmd in foreign:
             have_words = cron_words(cmd)
@@ -3897,31 +3904,44 @@ def cron_plan(params):
                 if re.search(r"(^|[\s/])%s(\s|$)" % re.escape(os.path.basename(words[0])), cmd) and not re.match(CRON_SCRIPTS, os.path.basename(words[0])):
                     row["notes"].append("inside " + path)
             elif cron_same_program(have_words, words):
-                if when == x["when"] and have_words[1:] == words[1:]:
+                if x["name"] not in had and when == x["when"] and have_words[1:] == words[1:]:
                     row["state"], row["why"] = "same", path
                     break
                 old.append((path, n, no_secrets(" ".join([when, user, cmd]))))
         if row["state"] == "same":
             continue
-        if x.get("replace") is not True:
-            old = []
-        for path, n, text in old:
-            lines.setdefault(path, {})[n] = x["name"]
+        for path, n, text in old if x.get("replace") is True else []:
+            lines = cron_read(path).split("\n")
+            drop.setdefault(path, set()).update({n, n - 1} if n and lines[n - 1].strip() == "## %s ##" % x["name"] else {n})
             row["old"].append({"file": path, "line": text})
-        row["state"] = "done" if had.get(x["name"]) == row["line"] and not old else "replace" if old or x["name"] in had else "new"
-        if had.get(x["name"]) not in (None, row["line"]):
-            row["old"].insert(0, {"file": CRON_FILE, "line": had[x["name"]]})
-        blocks.append("## %s ##\n%s\n" % (x["name"], row["line"]))
+        row["state"] = "done" if x["name"] in ours and had[x["name"]] == row["line"] and not row["old"] else "replace" if row["old"] or x["name"] in had else "new"
+        if x["name"] in had and (x["name"] not in ours or had[x["name"]] != row["line"]):
+            row["old"].insert(0, {"file": CRON_TABLE if x["name"] in ours else CRON_FILE, "line": no_secrets(had[x["name"]])})
+        blocks[x["name"]] = row["line"]
         if os.path.basename(words[0]) in ("ntpdate", "sntp", "ntpdig"):
             daemons = sorted(y for y, roles in installed().items() if y in TIME_DAEMONS or "time-daemon" in roles) if daemons is None else daemons
             row["notes"] += ["time_daemon " + y for y in daemons]
     if rows and not have("cron") and not have("crond"):
         notes.append("no_cron")
-    text = '# made by netbox-linux-agent, change it in NetBox\nSHELL=/bin/sh\nPATH=%s\nMAILTO=""\n\n%s' % (ENV["PATH"], "\n".join(blocks)) if blocks else ""
-    wanted = {x["name"] for x in rows if x["state"] != "bad"}
-    gone = [{"name": k, "line": v} for k, v in had.items() if k not in wanted]
-    marks = [[path, n, cron_read(path).split("\n")[n]] for path in sorted(lines) for n in sorted(lines[path])]
-    return {"rows": rows, "gone": gone, "notes": notes, "change": text != now or bool(lines), "digest": hashlib.sha256(json.dumps([now, text, marks]).encode()).hexdigest(), "text": text, "lines": lines}
+    was, add = list(table), [k for k in blocks if k not in ours]
+    for name, n in ours.items():
+        if name in blocks:
+            table[n + 1] = blocks[name]
+        else:  # with the empty line above it
+            drop.setdefault(CRON_TABLE, set()).update({n, n + 1} | ({n - 1} if n and not table[n - 1].strip() else set()))
+    new = {path: "\n".join(x for n, x in enumerate(cron_read(path).split("\n")) if n not in gone) for path, gone in drop.items() if path != CRON_TABLE}
+    if table != was or add or CRON_TABLE in drop:
+        text = "\n".join(x for n, x in enumerate(table) if n not in drop.get(CRON_TABLE, ())).rstrip("\n")
+        new[CRON_TABLE] = (text + "\n" if text else "") + "".join("\n## %s ##\n%s\n" % (k, blocks[k]) for k in add)
+    if read(CRON_FILE):
+        new[CRON_FILE] = ""
+    gone = [{"name": k, "line": no_secrets(v)} for k, v in had.items() if k not in blocks]
+    now = {path: cron_hash(path) for path in new}
+    return {"rows": rows, "gone": gone, "notes": notes, "change": bool(new), "ours": sorted(had), "digest": hashlib.sha256(json.dumps([now, new, sorted(blocks)], sort_keys=True).encode()).hexdigest()}, new, sorted(blocks)
+
+
+def cron_plan(params):
+    return cron_work(params)[0]
 
 
 def cron_text(plan):
@@ -3941,7 +3961,7 @@ def cron_write(path, text):
         os.fsync(f.fileno())
     if info:
         os.chown(tmp, info.st_uid, info.st_gid)
-    os.chmod(tmp, stat.S_IMODE(info.st_mode) if info else 0o600)
+    os.chmod(tmp, stat.S_IMODE(info.st_mode) if info else 0o644)
     os.replace(tmp, path)
 
 
@@ -3951,22 +3971,15 @@ def cron_hash(path):
 
 def cron_apply(params):
     """(status, text, name of the copy)"""
-    plan = cron_plan(params)
+    plan, new, names = cron_work(params)
     if plan["digest"] != params.get("plan"):
         return "failed", "cron on the server is other than it was at the check, nothing changed. Check it again.\n\n" + cron_text(plan), ""
     if not plan["change"]:
         return "ok", "nothing to do", ""
-    os.makedirs("/etc/cron.d", exist_ok=True)
-    new = {CRON_FILE: plan["text"]}
-    for path, marks in plan["lines"].items():
-        rows = cron_read(path).split("\n")
-        for n, name in marks.items():
-            rows[n] = "# replaced from NetBox (%s): %s" % (name, rows[n])
-        new[path] = "\n".join(rows)
     was = {path: cron_read(path) for path, _user in cron_places()}  # the whole cron, not only what changes
     copy = "cron-%s.json" % time.strftime("%Y%m%d-%H%M%S")
     after = {path: hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest() for path, text in new.items()}
-    put(os.path.join(backup_dir(CRON_BACKUPS, True), copy), json.dumps({"files": was, "changed": after}, indent=1).encode())
+    put(os.path.join(backup_dir(CRON_BACKUPS, True), copy), json.dumps({"files": was, "changed": after, "ours": sorted(cron_ours())}, indent=1).encode())
     try:
         for path, text in new.items():
             cron_write(path, text)
@@ -3975,6 +3988,7 @@ def cron_apply(params):
             if cron_hash(path) == after[path]:
                 cron_write(path, was.get(path, ""))
         return "failed", "cron was not changed, the old one is back: %s" % e, ""
+    put(CRON_OURS, json.dumps(names).encode())
     return "ok", "%s\n\ncopy of the old cron: %s/%s" % (cron_text(plan), CRON_BACKUPS, copy), copy
 
 
@@ -3994,6 +4008,7 @@ def cron_restore(params):
         return "failed", "changed meanwhile by somebody, nothing done: " + ", ".join(other), name
     for x in saved["changed"]:
         cron_write(x, saved["files"].get(x, ""))  # our own file that was not there before stays empty
+    put(CRON_OURS, json.dumps(saved.get("ours", [])).encode())
     return "ok", "cron is as it was before %s" % name[5:20], ""
 
 
@@ -4014,7 +4029,7 @@ def package_stamp():
 def inventory(force=False):
     err = refresh_metadata(force)
     return {"system": system(), "packages": packages(), "software": software(), "users": users(), "services": services(),
-            "ports": ports(), "crons": crons(), "root_ways": root_ways(), "reboot_required": reboot_required(), "repo_error": err}
+            "ports": ports(), "crons": crons(), "cron_files": cron_texts(), "root_ways": root_ways(), "reboot_required": reboot_required(), "repo_error": err}
 
 
 # ---------------------------------------------------------------- who did what (only reading the journal)
