@@ -209,7 +209,7 @@ class Server(models.Model):
         packages = [x for x in common["packages"] if x not in {*skip, *minus}] + plus
         remove = [x for x in common.get("remove", []) if x not in {*skip, *packages}] + minus
         want = {**{k: v for k, v in common.items() if k != "remove"}, "packages": list(dict.fromkeys(packages))}
-        if remove and self.testing:  # uninstalling is only for test servers until the owner releases it
+        if remove:
             want["remove"] = list(dict.fromkeys(remove))
         if self.mirror:
             want["mirrors"] = {"debian": self.mirror, "ubuntu": self.mirror}
@@ -325,7 +325,7 @@ class Job(models.Model):
     BASE_ACTIONS = ("base_check", "base_apply")  # only from the page of the basic equipment
     CRON_ACTIONS = ("cron_check", "cron_apply", "cron_restore")  # only from the page of cron; all but the check with the PIN
     SOURCE_ACTIONS = ("source_set", "source_off")  # only from the page of the source; source_set only with PIN + 2FA
-    TEST_ACTIONS = ("cron_apply", "cron_restore", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only on test servers (Server.testing) until the owner releases them for all
+    TEST_ACTIONS = ("user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only on test servers (Server.testing) until the owner releases them for all
     UPDATE_ACTIONS = ("update_all", "update_security", "update_packages", "dist_check", "dist_upgrade", "base_check", "base_apply", "cron_apply", "cron_restore", "source_set", "source_off")  # refused with Server.no_update
     ACTIVE = ("queued", "sent", "running")
 

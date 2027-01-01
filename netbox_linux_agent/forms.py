@@ -274,7 +274,7 @@ class BaseEquipmentForm(forms.ModelForm):
         for name, label, hint in (
                 ("base_debian", t("Zrkadlo pre Debian", "Mirror for Debian"), hint), ("base_ubuntu", t("Zrkadlo pre Ubuntu", "Mirror for Ubuntu"), hint),
                 ("base_packages", t("Nainštalovať", "Install"), t("Začni písať a vyber. Ponúka sa iba to, čo servery naozaj vedia nainštalovať. Čo na serveri už je, sa preskočí.", "Start typing and choose. Only what the servers can really install is offered. What a server already has is skipped.")),
-                ("base_remove", t("Odinštalovať", "Uninstall"), t("Balík, služba alebo binárka. Zatiaľ iba na testovacích serveroch. Nastavenia programu na serveri ostanú.", "A package, a service or a program. Only on test servers for now. The settings of the program stay on the server.")),
+                ("base_remove", t("Odinštalovať", "Uninstall"), t("Balík, služba alebo binárka. Nastavenia programu na serveri ostanú.", "A package, a service or a program. The settings of the program stay on the server.")),
                 ("base_time", t("Časový server", "Time server"), t("Adresa pre ntpdate v crone. Prázdne = čas sa nerieši.", "Address for ntpdate in cron. Empty = the time is left alone.")),
                 ("base_minutes", t("Čas každých (minút)", "Time every (minutes)"), "")):
             self.fields[name].label, self.fields[name].help_text = label, hint

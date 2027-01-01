@@ -145,11 +145,8 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
         if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
-        if action == "base_apply" and (params or {}).get("remove"):  # uninstalling (owner, 0.9.62)
-            if not now.testing:
-                return None, t("Odinštalovanie ide zatiaľ iba na testovacích serveroch.", "Uninstalling works only on test servers for now.")
-            if now.base.get("drop") and not confirmed:
-                return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
+        if action == "base_apply" and (params or {}).get("remove") and now.base.get("drop") and not confirmed:  # uninstalling (owner, 0.9.62; on all servers since 0.9.70)
+            return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if server.active_job and not line:
             return None, t("Na serveri už jedna úloha beží alebo čaká.", "A job is already running or waiting on this server.")
         job = Job.objects.create(server=server, action=action, packages=packages, user=request.user, params=params or {})
@@ -2015,7 +2012,7 @@ class BaseEquipmentView(PluginView):
             b = srv.base if srv.base.get("params") == want else {}
             own = srv.base_own
             rows.append({"server": srv, "b": b, "job": srv.active_job, "old": version_of(srv.agent_version) < ((0, 9, 62) if want.get("remove") else (0, 8, 8)),
-                         "not_removed": not srv.testing and bool(common.get("remove") or own.get("remove")), "own": bool(own or srv.mirror),
+                         "own": bool(own or srv.mirror),
                          "lacks": bool(b and (b.get("unknown") or b.get("conflicts") or any(x.split()[0] in NOT_DONE for x in b.get("notes", [])))), "todo": bool(b and (b["install"] or b["removes"] or b.get("drop") or b["cron"] or b.get("mirror"))), "notes": [note_text(x) for x in b.get("notes", [])]})
         if not form:
             here, url = self.here(servers), offers.known(servers) and reverse("plugins:netbox_linux_agent:" + ("server_offers" if only else "offers"), args=[only.pk] if only else [])

@@ -1,5 +1,4 @@
-# 0.9.69
+# 0.9.70
 
-- V `/etc/crontab` je spoločný cron pod nadpisom `## Global agent cron ##` a individuálny pod `## Individual agent cron ##`
-- Cron pri serveri: čo sa zmení a s čím koliduje (ntp, chrony…) je hneď hore, nie až pod textom
-- **Treba aktualizovať agenta**
+- **Zápis do cronu a odinštalovanie balíkov idú na všetkých serveroch**, nielen na testovacích. PIN, ukážka zmien vopred a záloha cronu ostávajú
+- Agent sa nemení

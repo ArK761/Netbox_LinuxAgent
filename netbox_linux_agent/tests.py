@@ -744,10 +744,9 @@ class BaseEquipment(Base):
         self.client.post(url, {**common, "base_packages": ["mc"], "base_remove": ["a b;c"]})
         self.assertEqual(Settings.load().base_remove, "")
         self.client.post(url, {**common, "base_packages": ["mc", "htop"], "base_remove": ["telnetd", "ftp"]})
-        self.assertEqual((want()["packages"], want().get("remove")), (["mc", "htop"], None))  # not a test server
-        self.assertContains(self.client.get(url), "iba na testovacích")
-        Server.objects.update(testing=True)
-        self.assertEqual(want()["remove"], ["telnetd", "ftp"])
+        self.assertFalse(self.srv.testing)
+        self.assertEqual((want()["packages"], want()["remove"]), (["mc", "htop"], ["telnetd", "ftp"]))  # on every server (owner, 0.9.70)
+        self.assertNotContains(self.client.get(url), "iba na testovacích")
         self.client.post(url, {"do": "check", "pk": self.srv.pk})
         self.assertEqual(Job.objects.count(), 0)  # an old agent would not uninstall
         for bad in ({"packages": ["x"], "remove": ["x"]}, {"remove": ["-x"]}, {"time": "x y"}, {"minutes": 7}):
@@ -786,8 +785,6 @@ class BaseEquipment(Base):
             self.client.post(mine, {"do": "apply", "pk": self.srv.pk, "packages": "sudo"})
             self.assertEqual(Job.objects.latest("pk").packages, ["mc", "mc-data"])
             Job.objects.latest("pk").delete()
-            Server.objects.update(testing=False)
-            self.client.post(mine, {"do": "apply", "pk": self.srv.pk})
         self.assertEqual(Job.objects.count(), 1)
 
     def test_done_only_when_it_is_done(self):
@@ -983,12 +980,9 @@ class BaseEquipment(Base):
             self.assertEqual(asked.call_args.kwargs, {"second": False})  # the PIN, never nothing (owner, 0.9.68)
         srv = Server.objects.get()
         for action in ("cron_apply", "cron_restore"):
-            Server.objects.update(testing=True)
-            self.assertIsNone(views.queue(srv, action, [], None, {})[0])  # never without PIN + 2FA
+            self.assertIsNone(views.queue(srv, action, [], None, {})[0])  # never without the PIN
+        self.assertFalse(srv.testing)  # on every server (owner, 0.9.70)
         with confirm(""):
-            Server.objects.update(testing=False)
-            self.client.post(tab, {"do": "apply"})
-            Server.objects.update(testing=True)
             self.client.post(tab, {"do": "restore"})  # no copy yet
             self.assertEqual(Job.objects.count(), n)
             self.client.post(page, {"do": "apply", "pk": self.srv.pk})
