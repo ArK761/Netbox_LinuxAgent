@@ -20,7 +20,7 @@ def everybody(server):
     care, on = companies.caretakers(server=server), accounts.switched_on()
     users = {}
     for u in sorted(server.users, key=lambda u: (ORDER.get(u["level"], 5), u["uid"], u["name"])):
-        users[u["name"]] = {**u, "care": care.get((server.pk, u["name"])), "frozen": u["name"] in server.frozen, "owner": whose.get(u["name"]), "key_rows": u.get("keys", []), "can_delete": accounts.may_delete(server, u),
+        users[u["name"]] = {**u, "care": care.get((server.pk, u["name"])), "frozen": u["name"] in server.frozen, "owner": whose.get(u["name"]), "key_rows": u.get("keys", []), "can_delete": accounts.may_delete(server, u), "can_sweep": on and accounts.may_sweep(server, u),
                             "change": on and server.accounts_on and server.allow_accounts and (u["human"] or u["level"] != "user"), "real": u["human"] or u["level"] != "user"}
     people = rows(server, users)
     names = {r["u"]["name"] for r in people}

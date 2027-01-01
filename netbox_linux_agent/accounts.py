@@ -10,7 +10,7 @@ from django.shortcuts import redirect
 from django.urls import reverse
 
 from .i18n import t, t_lazy
-from .models import KeyOwner, Server, Settings, version_of
+from .models import Job, KeyOwner, Server, Settings, version_of
 
 AREA = "netbox_linux_agent"
 PERM = "netbox_linux_agent.manage_server"
@@ -172,6 +172,12 @@ def may_delete(server, u):
     """An account of a human that may be deleted for ever. The agent checks much more (what runs under it, its home, the last administrator)."""
     return bool(server.testing and u["human"] and 1000 <= u["uid"] < 60000 and u.get("local") and u["name"] not in server.frozen
                 and version_of(server.agent_version) >= (0, 9, 7) and not server.company_accounts.filter(username=u["name"]).exists())
+
+
+def may_sweep(server, u):
+    """The account left by an uninstalled program (owner, 0.9.76), the agent looks at everything again."""
+    return bool(u.get("leftover") and 0 < u["uid"] < 1000 and u["name"] not in server.frozen and server.accounts_on and server.allow_accounts
+                and ("user_leftover" not in Job.TEST_ACTIONS or server.testing) and not server.company_accounts.filter(username=u["name"]).exists())
 
 
 def targets(action, user="", fp="", frozen=False):

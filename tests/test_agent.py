@@ -696,6 +696,56 @@ class DeleteUser(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 self.check(**bad)
 
+    def test_leftover(self):
+        """Only the empty account of a program that is not here any more (owner, 0.9.76); no file is deleted."""
+        import types
+        row = {"name": "ntp", "uid": 105, "local": True, "login": False, "keys": [], "system": False, "sudo": [], "level": "user", "password": "locked"}
+        busy, gone = {}, {"ntpsec": "mv_conffile /etc/default/ntp /etc/default/ntpsec"}
+        for name, value in (("manager", lambda: "apt"), ("installed", lambda: {"bash": set()}), ("dropped_packages", lambda: gone), ("programs", lambda names: busy), ("run", lambda *a, **k: (0, "foo\nbash\n"))):
+            self.enterContext(mock.patch.object(nla, name, value))
+
+        def marked(**more):
+            rows = [{**row, **more}]
+            nla.mark_leftovers(rows)
+            return rows[0].get("leftover", False)
+        self.assertTrue(marked() and marked(name="ntpsec") and marked(name="foo"))
+        for bad in ({"name": "myapp"}, {"name": "bash"}, {"uid": 0}, {"uid": 1000}, {"local": False}, {"login": True}, {"keys": [{}]}, {"system": True}, {"sudo": ["ALL"]}, {"level": "admin"}, {"password": "set"}, {"password": "none"}):
+            self.assertFalse(marked(**bad), bad)
+        busy["ntp"] = [{"kind": "process", "name": "x", "state": "", "since": 0}]
+        self.assertFalse(marked())
+
+        one = lambda n, u, g: types.SimpleNamespace(pw_name=n, pw_uid=u, pw_gid=g, pw_dir="/")  # noqa: E731
+        people, groups, calls = [one("root", 0, 0), one("ntp", 105, 105)], [types.SimpleNamespace(gr_name="ntp", gr_gid=105, gr_mem=[])], []
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "stats")
+            open(path, "w").close()
+            links, named, prog, alive = [("tool", path), ("ref", "/etc/x:1")], [], [], [""]
+
+            def run(cmd, *a, **k):
+                calls.append(cmd)
+                if cmd[0] == "userdel":
+                    del people[1:]
+                return 0, alive[0] if cmd[0] == "ps" else ""
+            for where, name, value in ((nla, "run", run), (nla, "users", lambda: [{**row, "leftover": True}, {**row, "name": "www"}]), (nla.pwd, "getpwall", lambda: list(people)), (nla.pwd, "getpwnam", lambda n: people[1]),
+                                       (nla.grp, "getgrall", lambda: groups), (nla, "program_links", lambda e: prog), (nla, "named_in", lambda n: named), (nla, "disk_links", lambda e, private: links)):
+                self.enterContext(mock.patch.object(where, name, value))
+            chown = self.enterContext(mock.patch.object(nla.os, "chown"))
+            self.assertEqual([nla.delete_leftover({"user": x})[0] for x in ("www", "root", None)], ["failed"] * 3)
+            for where, bad in ((named, "/etc/sudoers:3"), (prog, ("stop", "x.service")), (links, ("acl", "/srv/x")), (links, ("unknown", "too long")), (people, one("twin", 105, 9))):
+                where.append(bad)
+                self.assertEqual(nla.delete_leftover({"user": "ntp"})[0], "failed", bad)
+                where.pop()
+            alive[0] = "ntpd\n"
+            self.assertIn("still runs: ntpd", nla.delete_leftover({"user": "ntp"})[1])
+            alive[0] = ""
+            self.assertFalse([x for x in calls if x[0] == "userdel"])
+            chown.assert_not_called()
+            status, text = nla.delete_leftover({"user": "ntp"})
+            self.assertEqual((status, [x for x in calls if x[0] != "ps"]), ("ok", [["userdel", "ntp"], ["groupdel", "ntp"]]))
+            chown.assert_not_called()
+            self.assertTrue(os.path.isfile(path))
+            self.assertIn(path, text)
+
     def test_refused_before_anything(self):
         eva = {"name": "eva", "uid": 1001, "human": True, "local": True, "disabled": False, "level": "user", "keys": [], "groups": []}
         good = {"user": "eva", "dir": "/var/backups/x", "key": "ab" * 32}
@@ -832,7 +882,7 @@ class Safety(unittest.TestCase):
             self.assertNotIn(bad, agent)
         self.assertEqual(re.findall(r"os\.unlink\((.*?)\)", agent), ["path", "secret", "path", "new"])  # only its own: a backup not finished, the secret of a deleted account, a backup deleted in NetBox, an unused .new file
         self.assertEqual(re.findall(r"userdel.*", agent.split("def delete_user", 1)[1].split("\ndef ", 1)[0].split('"""', 2)[2])[0], 'userdel", "-r", name], 1800)[0]')
-        self.assertEqual(agent.count('"userdel"'), 1)
+        self.assertEqual(re.findall(r'"userdel".*', agent), ['"userdel", "-r", name], 1800)[0]', '"userdel", name])[0]  # without -r: no file goes away'])
         sh = (ROOT.parent / "agent" / "install.sh").read_text()
         rms = re.findall(r"^\s*(rm .*)$", sh, re.M)
         self.assertEqual(rms, ["rm -f /usr/local/sbin/netbox-linux-agent /usr/local/sbin/netbox-linux-agent.old "
@@ -2182,7 +2232,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.75", "6d2b6d0e27957838c288d2dc06d1f3128ffbd4e8740a7f3acbbe723d86f40f29"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.76", "57b5f1dd3d0d146b00fc53fcaad45278b21d751b8dee517479afbe8b29ec3d7e"))
 
 
 class RequirementsFile(unittest.TestCase):

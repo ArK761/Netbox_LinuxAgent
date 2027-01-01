@@ -178,7 +178,7 @@ def action(value):
             "root_password": _t("Nové heslo roota", "New password of root"),
             "sys_fix": _t("Opraviť systémový účet", "Repair an account of the system"),
             "sudo_set": _t("Práva sudo", "Rights with sudo"), "prog_add": _t("Vytvoriť účet programu", "Make an account of a program"), "prog_inner": _t("Prihlásenie na účet iba zvnútra", "Login to the account only from inside"), "prog_who": _t("Kto smie do účtu programu", "Who may enter an account of a program"),
-            "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zmazať účet", "Delete an account"),
+            "user_check": _t("Skontrolovať väzby účtu", "Check the connections of an account"), "user_delete": _t("Zmazať účet", "Delete an account"), "user_leftover": _t("Zmazať účet po odinštalovanom programe", "Delete the account of an uninstalled program"),
             "backup_list": _t("Zobraziť obsah zálohy účtu", "Show the contents of the backup of an account"), "backup_open": _t("Rozbaliť zálohu účtu", "Decrypt the backup of an account"), "backup_restore": _t("Obnoviť účet zo zálohy", "Restore an account from the backup"),
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
             "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),

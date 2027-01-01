@@ -160,9 +160,9 @@ class Pick(forms.SelectMultiple):
     """Names of packages, offered while typing (_base_js.html). url = where the servers are asked (offers.py) and nothing else can be chosen;
     without it (old agents) anything can be typed. more = [(name, text)] known at once. In the database a text with spaces."""
 
-    def __init__(self, more=(), url=""):
-        super().__init__(attrs={"class": "no-ts form-select", "data-pick": "1", **({"data-url": url} if url else {})})
-        self.more = more
+    def __init__(self, more=(), url="", only=False):
+        super().__init__(attrs={"class": "no-ts form-select", "data-pick": "1", **({"data-url": url} if url else {}), **({"data-only": "1"} if only else {})})
+        self.more, self.only = more, only
 
     def value_from_datadict(self, data, files, name):
         return " ".join(data.getlist(name) if hasattr(data, "getlist") else [data.get(name) or ""])
@@ -171,6 +171,8 @@ class Pick(forms.SelectMultiple):
         value = value.replace(",", " ").split() if isinstance(value, str) else list(value or [])
         texts = {k: f"{k} – {t(*PROGRAMS[k])}" if k in PROGRAMS else v for k, v in dict(self.more).items()}
         self.choices = sorted({**texts, **{x: texts.get(x, x) for x in value}}.items())
+        if self.only:  # a saved name that is not there any more can only be taken away, it is not offered again (owner, 0.9.76)
+            self.attrs["data-gone"] = " ".join(x for x in value if x not in texts)
         return value
 
 
@@ -179,6 +181,14 @@ def both(one, two):
     same = set(one.split()) & set(two.split())
     if same:
         raise forms.ValidationError(t("To isté nemôže byť nainštalované aj odinštalované: ", "The same cannot be installed and uninstalled: ") + ", ".join(sorted(same)))
+
+
+def only_here(value, here, saved):
+    """Only what really is on the servers can be uninstalled (owner, 0.9.76); what was saved before may stay."""
+    wrong = set(package_names(value).split()) - {x for x, _ in here} - set(saved)
+    if wrong:
+        raise forms.ValidationError(t("Na serveri nie je, vyber zo zoznamu: ", "Not on the server, choose from the list: ") + ", ".join(sorted(wrong)))
+    return package_names(value)
 
 
 def time_server(value):
@@ -198,14 +208,15 @@ class BaseOwnForm(forms.Form):
 
     def __init__(self, *args, common, here=(), url="", **kwargs):
         super().__init__(*args, **kwargs)
-        for name, widget in (("packages", Pick(url=url)), ("remove", Pick(here)), ("skip", Pick())):
+        self.here = here
+        for name, widget in (("packages", Pick(url=url)), ("remove", Pick(here, only=True)), ("skip", Pick())):
             self.fields[name].widget = widget
         self.fields["skip"].widget.attrs["data-pick"] = "common"
         names = common["packages"] + common.get("remove", [])
         self.fields["skip"].widget.format_value = lambda value: self._skip(value, names)
         for name, label, hint in (
                 ("packages", t("Navyše nainštalovať", "Install besides"), t("Iba na tomto serveri.", "Only on this server.")),
-                ("remove", t("Navyše odinštalovať", "Uninstall besides"), t("Balík, služba alebo binárka. Iba na tomto serveri.", "A package, a service or a program. Only on this server.")),
+                ("remove", t("Navyše odinštalovať", "Uninstall besides"), t("Vyber zo zoznamu. Je tam iba to, čo na tomto serveri naozaj je.", "Choose from the list. Only what really is on this server is there.")),
                 ("skip", t("Tu nerobiť", "Not here"), t("Čo zo spoločného nastavenia tu neplatí.", "What of the common settings is not valid here.")),
                 ("time", t("Vlastný časový server", "Own time server"), t("Prázdne = spoločný.", "Empty = the common one.") + (f" ({common['time']})" if common["time"] else "")),
                 ("minutes", t("Čas každých (minút)", "Time every (minutes)"), ""),
@@ -222,7 +233,7 @@ class BaseOwnForm(forms.Form):
         return package_names(self.cleaned_data["packages"])
 
     def clean_remove(self):
-        return package_names(self.cleaned_data["remove"])
+        return only_here(self.cleaned_data["remove"], self.here, self.initial.get("remove", []))
 
     def clean_skip(self):
         return package_names(self.cleaned_data["skip"])
@@ -259,7 +270,8 @@ class BaseEquipmentForm(forms.ModelForm):
     def __init__(self, *args, here=(), url="", **kwargs):
         super().__init__(*args, **kwargs)
         st = self.instance
-        self.fields["base_packages"].widget, self.fields["base_remove"].widget = Pick(url=url), Pick(here)
+        self.fields["base_packages"].widget, self.fields["base_remove"].widget = Pick(url=url), Pick(here, only=True)
+        self.here, self.saved = here, st.base_remove.split()
         lists = mirrors()
         used = [x for x in (st.base_debian, st.base_ubuntu) if x]
         self.fields["country"].choices = [("", "—")] + [(c, c) for c in lists]
@@ -274,7 +286,7 @@ class BaseEquipmentForm(forms.ModelForm):
         for name, label, hint in (
                 ("base_debian", t("Zrkadlo pre Debian", "Mirror for Debian"), hint), ("base_ubuntu", t("Zrkadlo pre Ubuntu", "Mirror for Ubuntu"), hint),
                 ("base_packages", t("Nainštalovať", "Install"), t("Začni písať a vyber. Ponúka sa iba to, čo servery naozaj vedia nainštalovať. Čo na serveri už je, sa preskočí.", "Start typing and choose. Only what the servers can really install is offered. What a server already has is skipped.")),
-                ("base_remove", t("Odinštalovať", "Uninstall"), t("Balík, služba alebo binárka. Nastavenia programu na serveri ostanú.", "A package, a service or a program. The settings of the program stay on the server.")),
+                ("base_remove", t("Odinštalovať", "Uninstall"), t("Vyber zo zoznamu. Je tam iba to, čo servery naozaj majú. Nastavenia programu na serveri ostanú.", "Choose from the list. Only what the servers really have is there. The settings of the program stay on the server.")),
                 ("base_time", t("Časový server", "Time server"), t("Adresa pre ntpdate v crone. Prázdne = čas sa nerieši.", "Address for ntpdate in cron. Empty = the time is left alone.")),
                 ("base_minutes", t("Čas každých (minút)", "Time every (minutes)"), "")):
             self.fields[name].label, self.fields[name].help_text = label, hint
@@ -292,7 +304,7 @@ class BaseEquipmentForm(forms.ModelForm):
         return package_names(self.cleaned_data["base_packages"])
 
     def clean_base_remove(self):
-        return package_names(self.cleaned_data["base_remove"])
+        return only_here(self.cleaned_data["base_remove"], self.here, self.saved)
 
     def clean(self):
         d = super().clean() or self.cleaned_data

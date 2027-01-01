@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
-from ..models import AccountOwner, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
+from ..models import AccountOwner, Caretaker, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
 from ..services import clean_base, clean_cron, clean_inventory, link_to_netbox
 
 MAX_BODY = 30 * 1024 * 1024  # unpacked
@@ -319,6 +319,9 @@ class JobView(AgentView):
                     AccountOwner.objects.update_or_create(server=self.server, username=job.params["user"], defaults={"person": person, "service": False})
             if job.action in ("prog_add", "prog_inner", "prog_who"):
                 ops.prog_done(job)
+            if job.action == "user_leftover" and status == "ok":
+                for model in (AccountOwner, Caretaker):
+                    model.objects.filter(server=self.server, username=job.params["user"]).delete()
             if job.action == "user_delete" or job.action.startswith("backup_"):
                 backups.finished(job, data.get("base"))
             if job.action == "reboot" and status == "ok":  # the list from the server comes a moment later

@@ -7,6 +7,7 @@ Needs Python 3.6+ (standard library only). Supported: apt (Debian, Ubuntu) and d
 """
 import argparse
 import base64
+import collections
 import concurrent.futures
 import fcntl
 import getpass
@@ -40,7 +41,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.75"
+VERSION = "0.9.76"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -54,8 +55,8 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
-ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
 METADATA_AGE = 6 * 3600      # apt-get update / dnf makecache at most this often (a refresh job does it always)
@@ -840,7 +841,28 @@ def users():
             rows[-1].update(shell=login_state()["users"][u.pw_name].get("shell") or u.pw_shell, code=dict(codes[u.pw_name], **({"state": "broken", "why": why} if why else {})))
             own = foreign_rules(u.pw_name, rules)  # the rules of the windows are no right, those from NetBox are in "rights"
             rows[-1].update(sudo=[r[:300] for r in own[:30]], level=level_of(u.pw_uid, groups, own), rights=rights().get(u.pw_name, {}))
+    mark_leftovers(rows)
     return rows
+
+
+def dropped_packages():
+    """{package that is uninstalled and only its settings stayed: its last script}, what dpkg still remembers."""
+    rows = [x.split("\t") for x in run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\n"])[1].splitlines()]
+    return {r[1]: read("/var/lib/dpkg/info/%s.postrm" % r[1], 1 << 20) for r in rows if len(r) == 2 and r[0].startswith("rc")}
+
+
+def mark_leftovers(rows):
+    """"leftover" = the account of a program that is not here any more (owner, 0.9.76): of the system, no login, no password, no key, nothing runs under it
+    and the distribution knows a program of that name that is not installed. An account made by hand for something else is never marked."""
+    maybe = [r for r in rows if 0 < r["uid"] < 1000 and r["local"] and not (r["login"] or r["keys"] or r["system"] or r["sudo"]) and r["level"] == "user" and r["password"] == "locked"]
+    if not maybe or manager() != "apt":
+        return
+    gone, here = dropped_packages(), installed()
+    known, busy = (set(gone) | set(run(["apt-cache", "pkgnames"])[1].split())) - set(here), programs([r["name"] for r in maybe])
+    for r in maybe:
+        word = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(r["name"]))
+        if r["name"] not in here and not busy.get(r["name"]) and (r["name"] in known or any(word.search(x) for x in gone.values())):
+            r["leftover"] = True
 
 
 # ---------------------------------------------------------------- changes of accounts (not with FORBID_ACCOUNTS=yes)
@@ -1992,6 +2014,55 @@ def delete_user(params, may_install, progress, keep=lambda saved: None):
     if os.path.lexists(entry.pw_dir):
         return "failed", "\n".join(done + ["but %s could not be deleted" % entry.pw_dir]), saved
     return "ok", "\n".join(done), saved
+
+
+USER_PLACES = ("/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/systemd", "/usr/lib/systemd/system", "/lib/systemd/system", "/etc/init.d", "/etc/default", "/etc/cron.d", "/etc/logrotate.conf", "/etc/logrotate.d",
+               "/etc/security", "/etc/dbus-1", "/usr/share/dbus-1/system.d", "/etc/tmpfiles.d", "/usr/lib/tmpfiles.d", "/etc/sysusers.d", "/usr/lib/sysusers.d", "/etc/xinetd.d")
+
+
+def named_in(name):
+    """Settings that name the account, "file:line"; those of an uninstalled package do not count, only logrotate would complain about them every day."""
+    word, res, gone = re.compile(r"(?<![\w./@-])%s(?![\w./@-])" % re.escape(name)), [], None
+    for top in USER_PLACES:
+        for path in [top] if os.path.isfile(top) else [os.path.join(d, f) for d, _dirs, files in os.walk(top) for f in files]:
+            if not os.path.isfile(path):
+                continue
+            n = next((n for n, x in enumerate(read(path, 1 << 20).splitlines(), 1) if live_line(x) and not x.startswith(("Description=", "Documentation=")) and word.search(x)), 0)
+            if n and gone is None:
+                gone = set(dropped_packages())
+            if n and ("logrotate" in path or not owners(path) or owners(path) - gone):
+                res.append("%s:%d" % (path, n))
+    return res
+
+
+def delete_leftover(params):
+    """The empty account of a program that is not here any more (owner, 0.9.76). Everything is looked at again here; its files
+    stay as they are, only their list is told. Returns (status, text)."""
+    name = params.get("user")
+    u = next((x for x in users() if x["name"] == name), None)
+    if u is None or u.get("leftover") is not True:
+        return "failed", "this is no account left by an uninstalled program, nothing done"
+    entry = pwd.getpwnam(name)
+    uid, gid, same = entry.pw_uid, entry.pw_gid, [x.pw_name for x in pwd.getpwall() if x.pw_uid == entry.pw_uid and x.pw_name != name]
+    group = next((x for x in grp.getgrall() if x.gr_gid == gid and x.gr_name == name), None)
+    private = group is not None and not [x for x in group.gr_mem if x != name] and not [x for x in pwd.getpwall() if x.pw_gid == gid and x.pw_name != name]
+    try:
+        needed(name, [("stop", "the account %s has the same number" % x) for x in same] + program_links(entry) + [("stop", x) for x in named_in(name)])
+        place = collections.namedtuple("Place", "pw_name pw_dir pw_uid pw_gid")(name, "/nonexistent/" + name, uid, gid)  # its home may be a common directory
+        links = disk_links(place, private)
+        needed(name, [("stop", x) for kind, x in links if kind in ("acl", "unknown")])
+        left = [x.strip() for x in run(["ps", "-U", str(uid), "-o", "comm="])[1].split("\n") if x.strip()]
+        if left:
+            raise ValueError("still runs: " + ", ".join(sorted(set(left))[:10]))
+    except (ValueError, OSError) as e:
+        return "failed", "%s: %s, not deleted" % (name, e)
+    code = run(["userdel", name])[0]  # without -r: no file goes away
+    if name in {x.pw_name for x in pwd.getpwall()}:
+        return "failed", "userdel: exit code %s, nothing done" % code
+    if private and name in {x.gr_name for x in grp.getgrall()}:
+        run(["groupdel", name])
+    files = [x for kind, x in links if kind in ("file", "tool")]
+    return "ok", "the account %s is deleted" % name + ("\nits files stayed on the server (%d):\n%s" % (len(files), "\n".join(clean_text(x) for x in files[:50])) if files else "")
 
 
 def backup_file(params, check=True):
@@ -5236,6 +5307,8 @@ class Agent:
                     result = prog_who(params, yes(self.conf["ALLOW_UPDATES"]), progress)
                 elif job["action"] == "user_check":
                     return user_check(params)
+                elif job["action"] == "user_leftover":
+                    result = delete_leftover(params)
                 elif job["action"] == "user_delete":
                     status, text, saved = delete_user(params, yes(self.conf["ALLOW_UPDATES"]), progress,
                                                       lambda b: self.save(os.path.join(STATE_DIR, "job.json"), {"id": job["id"], "base": {"backup": b}}))

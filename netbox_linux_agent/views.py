@@ -143,7 +143,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore", "cron_drop") and not confirmed:
+        if action in ("user_delete", "user_leftover", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore", "cron_drop") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if action == "base_apply" and (params or {}).get("remove") and now.base.get("drop") and not confirmed:  # uninstalling (owner, 0.9.62; on all servers since 0.9.70)
             return None, t("Treba PIN.", "The PIN is needed.")
@@ -546,7 +546,7 @@ class AccountView(AccountBase):
     """Add / remove an SSH key, lock / unlock a user, on one or more servers."""
 
     def dispatch(self, request, *args, **kwargs):
-        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "backup_", "root_", "login_", "sys_", "prog_", "sudo_")):
+        if kwargs["action"] not in Job.ACCOUNT_ACTIONS or kwargs["action"].startswith(("user_add", "user_check", "user_delete", "user_leftover", "backup_", "root_", "login_", "sys_", "prog_", "sudo_")):
             raise Http404
         return super().dispatch(request, *args, **kwargs)
 
@@ -709,6 +709,14 @@ class DeleteAccountView(AccountOnServer):
 
     def post(self, request, pk):
         u = next((x for x in self.srv.users if x["name"] == self.user), None)
+        if u and request.POST.get("do") == "leftover" and accounts.may_sweep(self.srv, u):  # the bin right at the line, PIN + 2FA (owner, 0.9.76)
+            if why := accounts.confirm(request):
+                audit.log("critical_refused", self.srv, request, f"user_leftover {self.user}", ok=False)
+            else:
+                why = queue(self.srv, "user_leftover", [], request, {"user": self.user}, confirmed=True)[1]
+            if why:
+                messages.error(request, why)
+            return redirect("plugins:netbox_linux_agent:access", pk=pk)
         if u is None or not accounts.may_delete(self.srv, u):
             raise Http404
         if request.POST.get("do") == "check":
@@ -2025,7 +2033,7 @@ class BaseEquipmentView(PluginView):
     def post(self, request, pk=None):
         do, back, only = request.POST.get("do"), request.get_full_path(), self.one(pk)
         if do == "save" and not only:
-            form = BaseEquipmentForm(request.POST, instance=Settings.load())
+            form = BaseEquipmentForm(request.POST, instance=Settings.load(), here=self.here(list(Server.objects.filter(status="approved", enabled=True))))
             if not form.is_valid():
                 return self.get(request, pk, form)
             st = form.save()
@@ -2033,7 +2041,7 @@ class BaseEquipmentView(PluginView):
             messages.success(request, t("Uložené. Na serveroch sa zatiaľ nič nezmenilo, najprv ich skontroluj.", "Saved. Nothing has changed on the servers yet, check them first."))
             return redirect(back)
         if do == "own" and only:
-            form = BaseOwnForm(request.POST, common=Settings.load().base_params)
+            form = BaseOwnForm(request.POST, common=Settings.load().base_params, here=self.here([only]), initial=only.base_own)
             if not form.is_valid():
                 return self.get(request, pk, form)
             only.base_own, only.mirror = form.own(), form.cleaned_data["mirror"]

@@ -739,6 +739,17 @@ class BaseEquipment(Base):
         url = reverse("plugins:netbox_linux_agent:base_equipment")
         mine, common = reverse("plugins:netbox_linux_agent:server_base", args=[self.srv.pk]), {"do": "save", "base_time": "time.sk", "base_minutes": 5}
         want = lambda: Server.objects.get(pk=self.srv.pk).base_want(Settings.load().base_params)  # noqa: E731
+        from .models import Package
+
+        for name in ("telnetd", "ftp", "mc", "htop"):
+            Package.objects.create(server=self.srv, name=name, version="1")
+        self.client.post(url, {**common, "base_remove": ["ntp"]})  # only what really is on the servers (owner, 0.9.76)
+        self.client.post(mine, {"do": "own", "minutes": 5, "remove": ["ntp"]})
+        self.assertEqual((Settings.load().base_remove, Server.objects.get().base_own), ("", {}))
+        Server.objects.update(base_own={"remove": ["ntp"]})  # saved by an older version: it stays, but it is not offered again
+        self.assertContains(self.client.get(mine), 'data-gone="ntp"')
+        self.assertNotContains(self.client.get(mine), 'data-gone="ftp')
+        Server.objects.update(base_own={})
         self.agent("checkin/", {"version": "0.9.61"})
         self.client.post(url, {**common, "base_packages": ["mc", "htop"], "base_remove": ["htop"]})
         self.client.post(url, {**common, "base_packages": ["mc"], "base_remove": ["a b;c"]})
@@ -2419,6 +2430,37 @@ class Persons(Base):
         self.client.post(self.url("person_edit", p.pk), {"name": "Jozko Novak", "phone": "1", "login": "other"})
         p.refresh_from_db()
         self.assertEqual(p.login, "ab123456-la")
+
+    def test_leftover(self):
+        """The account of an uninstalled program goes with the bin at its line, PIN + 2FA (owner, 0.9.76)."""
+        from . import accounts
+        from .models import Caretaker, Job
+
+        left = {"name": "ntp", "uid": 105, "level": "user", "human": True, "login": False, "local": True, "disabled": False, "password": "locked", "keys": [], "leftover": True}
+        self.agent("inventory/", {**INV, "users": [left, {**left, "name": "app", "leftover": "yes"}]})
+        Server.objects.update(agent_version=__version__, allow_accounts=True, testing=True)
+        srv = Server.objects.get(pk=self.srv.pk)
+        html = self.client.get(self.url("access", srv.pk)).content.decode()
+        self.assertEqual((html.count("Left by an uninstalled program"), html.count('value="leftover"')), (1, 1))
+        page = lambda name: self.url("account_delete", srv.pk) + "?user=" + name  # noqa: E731
+        with mock.patch.object(accounts, "confirm", return_value="") as asked:
+            self.assertEqual(self.client.post(page("app"), {"do": "leftover"}).status_code, 404)
+            asked.assert_not_called()
+            asked.return_value = "Wrong PIN."
+            self.client.post(page("ntp"), {"do": "leftover"})
+            self.assertEqual(asked.call_args.kwargs, {})  # the PIN and the code
+            self.assertFalse(Job.objects.filter(action="user_leftover").exists())
+            self.assertIsNone(views.queue(srv, "user_leftover", [], None, {"user": "ntp"})[0])
+            asked.return_value = ""
+            self.client.post(page("ntp"), {"do": "leftover"})
+        job = Job.objects.get(action="user_leftover")
+        self.assertEqual(job.params, {"user": "ntp"})
+        Job.objects.filter(pk=job.pk).update(status="running")
+        Caretaker.objects.create(server=srv, username="ntp")
+        self.agent(f"job/{job.pk}/", {"status": "ok", "output": "the account ntp is deleted"})
+        self.assertFalse(Caretaker.objects.filter(username="ntp").exists())
+        Server.objects.update(frozen={"ntp": {}})
+        self.assertFalse(accounts.may_sweep(Server.objects.get(pk=srv.pk), left))
 
     def test_delete_account(self):
         """For ever, only with PIN + 2FA; never root, a frozen account, one of a company, or on a production server."""

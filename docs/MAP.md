@@ -80,7 +80,7 @@ Zapísané po 0.9.70: kód pri crone a odinštalovaní bol v mape omylom ako že
 
 | Kde | Kto to chcel |
 |---|---|
-| zmazať účet, zmazať zálohu, odomknúť prevádzkový účet | majiteľ |
+| zmazať účet (aj po odinštalovanom programe), zmazať zálohu, odomknúť prevádzkový účet | majiteľ |
 | obálka (nové heslo roota, kto ho smie vidieť, zobraziť) | návrh, majiteľ sa k nemu nevyjadril |
 | rozbaliť a obnoviť zálohu účtu | návrh |
 | nový účet programu, Kto smie dnu, Iba zvnútra, Práva sudo | návrh |
@@ -105,7 +105,7 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
   - Poistky v agentovi: jeden program a jednoduché parametre, žiadny shell ani program, ktorý spúšťa iný, maže alebo mení práva (`CRON_BLOCKED`, aj cez odkaz), pod rootom iba súbor, ktorý smie meniť iba root (`root_only`). Nie je to úplná ochrana: aj bežný program vie ako root narobiť škodu, preto aspoň PIN
   - Chýbajúci program má tlačidlo **Nainštalovať** (majiteľ, 0.9.65: jeden klik; dovtedy iba vyplnilo políčko a nenainštalovalo nič): `base_apply` s `must` (čo sa nepodarí, je chyba), nič sa nedá odinštalovať, po úspechu sa cron sám znova skontroluje. Na tlačidle je **skutočný balík zo zoznamu toho servera** (`offers.package`, majiteľ, 0.9.66: `ntpsec-ntpdate`, nie príkaz `ntpdate`); bez zoznamu alebo bez zhody tlačidlo nie je. Pri ntpdate upozorní na iný časový démon; odinštalovanie je vecou Inštalovať / Odinštalovať
 - **Cron, záložka pri serveri** (majiteľ, 0.9.63, iba správca): **hore čo sa zmení, kolízia s časovým démonom a tlačidlá** (to isté ako v menu Cron; majiteľ, 0.9.69), pod tým **presne text ako `cat /etc/crontab`** (majiteľ, 0.9.68), pod ním ostatné neprázdne súbory (`/etc/cron.d/`, crontaby účtov, `/etc/anacrontab`): agent `cron_texts` → `Server.cron_files`, `server_cron.html`. Časovače systemd sa neukazujú (boli pridané bez opýtania). Agent ďalej číta aj `cron.hourly` až `cron.monthly` (`crons` → `Server.crons`) a overí, či program na serveri je (`cron_problem`, hneď pri riadku; pri `cron.hourly` a podobných dole). Heslá skryje už agent (`no_secrets`); heslo napísané ako obyčajné slovo bez mena nespozná a nič zložitejšie sa na to nerobí (majiteľ). Zmenu cronu si všimne pri najbližšom kontakte (`package_stamp`)
-- **Inštalovať / Odinštalovať** (do 0.9.72 „Základná výbava“, majiteľ: strašný názov; v kóde ostáva `base`) (`base/`, `BaseEquipmentView`, `Settings.base_*`): čo má mať každý server. Ponuka pri písaní je zo serverov (nižšie), výber je `forms.Pick` + skript v `base_equipment.html`. Pri Odinštalovať ponúkne aj balíky a služby, ktoré servery majú
+- **Inštalovať / Odinštalovať** (do 0.9.72 „Základná výbava“, majiteľ: strašný názov; v kóde ostáva `base`) (`base/`, `BaseEquipmentView`, `Settings.base_*`): čo má mať každý server. Ponuka pri písaní je zo serverov (nižšie), výber je `forms.Pick` + skript v `base_equipment.html`. **Pri Odinštalovať je iba to, čo na serveri naozaj je** (majiteľ, 0.9.76): vlastný názov sa nedá napísať ani poslať (`only_here`), skôr uložený názov, ktorý tam nie je, sa dá iba odobrať (`data-gone`). Binárka sa dá odinštalovať cez svoj balík
   - **Ponúka sa iba to, čo servery naozaj vedia nainštalovať** (majiteľ, 0.9.65; dovtedy ručne písaný zoznam ponúkal aj `ntpdate`, ktorý na Debiane 13 nie je). Agent (`can_install`, `send_offers`) pošle všetky názvy s krátkym popisom zo zoznamov, ktoré server už má, nič nesťahuje; iba keď sa zmenili a rovnaký systém iba raz (`Offers`, `Server.offers`, odtlačok). Hľadá `offers.find` podľa názvu, popisu aj programu vnútri (dig → `bind9-dnsutils`), adresy `base/offers/`, `servers/<pk>/offers/`. `catalog.py` dáva iba slovenské popisy. **Nikdy neponúkať názov, ktorý neprišiel zo servera**
   - **Iný názov balíka** rieši agent (`OTHER_NAMES`, `other_name`): ntpdate → `ntpsec-ntpdate`; keď to nie je isté, nič neinštaluje a ukáže podobné. Zelené „Hotovo, má všetko“ iba keď sa naozaj splnilo všetko (`NOT_DONE`)
   - Uloženie nastavenia jedného servera ho hneď samo skontroluje, ostáva iba Použiť (0.9.65)
@@ -307,6 +307,8 @@ Server → Prístup → **Kalendár** pri účte s kódom (tlačidlo v riadku �
 - Účet s rootom (`-la`) má mimo času zatvorené tiež: vtedy ostáva Predĺžiť v NetBoxe alebo konzola a obálka.
 
 ## Zmazanie účtu
+
+**Účet po odinštalovanom programe** (majiteľ, 0.9.76; zatiaľ iba testovacie servery, `TEST_ACTIONS`): Debian účty programov pri odinštalovaní nemaže. Agent ho spozná (`mark_leftovers`: číslo pod 1000, bez prihlásenia, hesla a kľúča, nič pod ním nebeží, distribúcia taký program pozná a nie je tu), v Prístupe je „Ostal po odinštalovanom programe“ a kôš priamo v riadku → PIN + 2FA → `user_leftover`. Agent (`delete_leftover`) všetko overí znova (služby, cron, nastavenia `named_in`, ACL, procesy), `userdel` **bez** `-r`: súbory ostanú, ako sú, a úloha ich vypíše. Bez zálohy. Ručne urobený účet sa neoznačí. Iba Debian a Ubuntu
 
 **Nepoužitý účet** (`backups.fresh`: stav kódu `setup` alebo `open`, nikto nedokončil prvé prihlásenie, agent ≥ 0.9.16) → iba PIN + 2FA → `user_delete` s `fresh`, **bez zálohy**. Agent si to overí sám (`only_new`: iba súbory z `/etc/skel` a kľúč, žiadna pošta, cron ani súbory inde), inak nezmaže nič a hodinu sa ponúka iba cesta so zálohou. **Používaný účet**, vždy so zálohou:
 
