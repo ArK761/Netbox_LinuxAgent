@@ -98,7 +98,7 @@ def clean_inventory(data):
         "services": [{k: _s(x.get(k)) for k in ("name", "state", "info")} for x in _dicts(data.get("services"), 1000)],
         "ports": [{k: _s(x.get(k), 100) for k in ("proto", "addr", "port", "process")} for x in _dicts(data.get("ports"), 1000)],
         "cron_files": [{"file": _s(x.get("file"), 300), "text": _s(x.get("text"), 30000),
-                        "lines": [{"n": _i(y.get("n")), "user": _s(y.get("user"), 100), "name": _s(y.get("name"), 60), "problem": _s(y.get("problem"), 300)} for y in _dicts(x.get("lines"), 1000)]} for x in _dicts(data.get("cron_files"), 60)],
+                        "lines": [{"n": _i(y.get("n")), "note": bool(y.get("note")), "user": _s(y.get("user"), 100), "name": _s(y.get("name"), 60), "problem": _s(y.get("problem"), 300)} for y in _dicts(x.get("lines"), 1000)]} for x in _dicts(data.get("cron_files"), 60)],
         "crons": [{"kind": "cron", **{k: _s(x.get(k), 500) for k in ("when", "user", "command", "file", "problem")}} for x in _dicts(data.get("crons"), 2000) if x.get("kind") != "timer"],
         "reboot_required": bool(data.get("reboot_required")),
         "repo_error": _s(data.get("repo_error"), 1000),

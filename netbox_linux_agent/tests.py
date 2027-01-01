@@ -882,7 +882,7 @@ class BaseEquipment(Base):
         self.agent("inventory/", {**INV, "crons": rows, "cron_files": [{"file": "/etc/cron.d/x", "text": "30 2 * * * root /opt/<b>x</b>.sh"}, "bad", {"file": "/etc/crontab", "text": text}]})
         self.assertEqual(Job.objects.get().action, "cron_check")  # the first time with the new agent it looks by itself
         html = self.client.get(url).content.decode()
-        self.assertIn(f'<pre class="mb-0">{escape(text)}\n</pre>', html)  # as "cat /etc/crontab" shows it (owner, 0.9.68)
+        self.assertIn('<pre class="mb-0">' + "".join(f"<span data-at>{escape(line)}</span>\n" for line in text.split("\n")) + "</pre>", html)  # as "cat /etc/crontab" shows it (owner, 0.9.68)
         self.assertLess(html.index("/etc/crontab"), html.index("/etc/cron.d/x"))
         for x in ("/opt/x.sh na serveri nie je", "/opt/&lt;b&gt;x"):
             self.assertIn(x, html)
@@ -918,6 +918,12 @@ class BaseEquipment(Base):
         self.agent(f"job/{job['id']}/", {"status": "ok", "base": {"cron": {"rows": [], "ours": [], "digest": "e" * 64, "backup": "cron-20270101-120000.json"}}})
         self.assertContains(self.client.get(tab), "Vrátiť späť")
         self.assertEqual(views.queue(self.srv, "cron_drop", [], None, {})[0], None)  # never without the PIN
+        Job.objects.all().delete()
+        self.agent("inventory/", {**INV, "cron_files": [{"file": path, "text": "# 5 5 * * * root /opt/off\nSHELL=/bin/sh", "lines": [{"n": 0, "note": True, "user": "", "name": "", "problem": ""}]}]})
+        self.assertContains(self.client.get(tab), "Riadok s # sa nespúšťa", count=1)
+        with confirm(""):
+            self.client.post(tab, {"drop": f"0:{path}"})
+        self.assertEqual(Job.objects.get(action="cron_drop").params["line"], "# 5 5 * * * root /opt/off")
 
         from .models import CronEntry
         Job.objects.all().delete()

@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.73"
+VERSION = "0.9.74"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -3740,7 +3740,7 @@ def cron_texts():
     lines = the commands that may be deleted from NetBox (cron_drop): number of the line, account, what is wrong with it, name when it is from NetBox."""
     rows = []
     try:
-        found = cron_known()
+        found = sorted(cron_known() + cron_notes())
     except OSError:  # a file went away meanwhile
         found = []
     wrong = {(x["file"], x["when"], x["user"], x["command"]): x["problem"] for x in crons()}
@@ -3748,7 +3748,7 @@ def cron_texts():
         text = read(path, 20000).rstrip("\n")
         if text.strip() and not os.path.basename(path).startswith("."):
             rows.append({"file": path[:300], "text": "\n".join(no_secrets(x) for x in text.split("\n")),
-                         "lines": [{"n": n, "user": user[:100], "name": name, "problem": wrong.get((path, when, user, no_secrets(cmd)), "")} for at, n, when, user, cmd, name in found if at == path]})
+                         "lines": [{"n": n, "note": not when, "user": user[:100], "name": name, "problem": wrong.get((path, when, user, no_secrets(cmd)), "")} for at, n, when, user, cmd, name in found if at == path]})
     return rows[:60]
 
 
@@ -3871,6 +3871,16 @@ def cron_known():
     """cron_foreign and the name of our line at the end, "" = written by hand or left by a program. Without the file of the basic equipment."""
     ours = {n + 1: name for name, n in cron_ours().items()}
     return [x + (ours.get(x[1], "") if x[0] == CRON_TABLE else "",) for x in cron_foreign() if x[0] != TIME_CRON]
+
+
+def cron_notes():
+    """The lines with # in the same form (owner, 0.9.74), without "## name ##" and the headings of our own lines."""
+    rows, ours = [], set(cron_ours().values())
+    for path, owner in cron_places():
+        if path not in (CRON_FILE, TIME_CRON) and not os.path.islink(path):
+            rows += [(path, n, "", owner, line, "") for n, line in enumerate(cron_read(path).split("\n"))
+                     if line.lstrip().startswith("#") and not (path == CRON_TABLE and ours and (n in ours or line in CRON_HEADS))]
+    return rows
 
 
 def cron_words(cmd):
@@ -4018,20 +4028,20 @@ def cron_save(new):
 
 
 def cron_drop(params):
-    """One line of cron goes away (owner, 0.9.73), with the "## name ##" right above it. Only a line NetBox has shown and only when it is
+    """One line of cron goes away (owner, 0.9.73), a command with the "## name ##" right above it, a line with # alone. Only a line NetBox has shown and only when it is
     still there the same; never run-parts of the system, and a line from NetBox only when NetBox does not want it here any more.
     What the line started stays on the server."""
     path, n, line = params.get("file"), params.get("n"), params.get("line")
     if not isinstance(path, str) or type(n) is not int or not isinstance(line, str):
         raise ValueError("bad line of cron")
-    found = next((x for x in cron_known() if x[:2] == (path, n)), None)
+    found = next((x for x in cron_known() + cron_notes() if x[:2] == (path, n)), None)
     lines = cron_read(path).split("\n") if found else []
     if not found or found[3] != params.get("user") or no_secrets(lines[n]) != line:
         return "failed", "the line is not there any more as it was shown, nothing changed", ""
     if found[5] and found[5] in [x["name"] for x in cron_entries(params)]:
         return "failed", "NetBox still wants this line here, nothing changed", ""
     gone = {n}
-    if n and re.match(r"^## .+ ##\s*$", lines[n - 1]) and lines[n - 1] not in CRON_HEADS:
+    if found[2] and n and re.match(r"^## .+ ##\s*$", lines[n - 1]) and lines[n - 1] not in CRON_HEADS:
         gone.add(n - 1)
         if n > 1 and not lines[n - 2].strip():
             gone.add(n - 2)

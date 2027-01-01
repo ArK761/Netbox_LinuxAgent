@@ -2098,12 +2098,12 @@ class CronView(PluginView):
     @staticmethod
     def lines(srv, f, entries):
         """[{text, n, kind, entry, problem}] of one file (owner, 0.9.73). kind: common and own = from NetBox, old = by hand or nobody wants it
-        any more, "" = nothing to delete here."""
+        any more, note = with #, "" = nothing to delete here."""
         known, names, rows = {x["n"]: x for x in f.get("lines", [])}, {x.name: x for x in entries}, []
         for n, text in enumerate(f["text"].split("\n")):
             x = known.get(n)
             entry = names.get(x["name"]) if x and x["name"] else None
-            kind = "" if not x or x["user"] in srv.frozen and not entry else "old" if not entry else "own" if entry.only_id else "common"
+            kind = "" if not x or x["user"] in srv.frozen and not entry else "note" if x.get("note") else "old" if not entry else "own" if entry.only_id else "common"
             rows.append({"text": text, "n": n, "kind": kind, "entry": entry, "problem": x["problem"] if x else ""})
         return rows
 
@@ -2111,7 +2111,7 @@ class CronView(PluginView):
         """Delete one line: what it is comes from the database, the page sends only which one. A common one is deleted only in the menu Cron."""
         n, _, path = request.POST["drop"].partition(":")
         f = next((x for x in srv.cron_files if x["file"] == path), None)
-        row = next((x for x in self.lines(srv, f, srv.cron_entries_here()) if str(x["n"]) == n and x["kind"] in ("own", "old")), None) if f else None
+        row = next((x for x in self.lines(srv, f, srv.cron_entries_here()) if str(x["n"]) == n and x["kind"] in ("own", "old", "note")), None) if f else None
         if not row:
             return t("Ten riadok sa tu zmazať nedá.", "That line cannot be deleted here.")
         if why := accounts.confirm(request, second=False):
