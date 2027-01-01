@@ -2075,7 +2075,7 @@ class BaseEquipmentView(PluginView):
 
 class CronView(PluginView):
     """Cron from NetBox (owner, 0.9.64): the lines, and what would change on the servers. With a server it is its tab, with the files of cron as they are."""
-    perm, AGENT = "manage_server", (0, 9, 68)
+    perm, AGENT = "manage_server", (0, 9, 69)
 
     @classmethod
     def row(cls, srv):

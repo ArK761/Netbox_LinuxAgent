@@ -1246,7 +1246,7 @@ class BaseEquipment(unittest.TestCase):
             status, _text, copy = nla.cron_apply(dict(wish, plan=plan["digest"]))
             line = "*/5 * * * * %s %s -4 a b >/dev/null 2>&1" % (me, tool)
             self.assertEqual(status, "ok")
-            self.assertEqual(nla.cron_read(tab), "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## TimeSyncro ##\n%s\n" % (me, line))  # as somebody would write it by hand
+            self.assertEqual(nla.cron_read(tab), "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## Individual agent cron ##\n## TimeSyncro ##\n%s\n" % (me, line))  # as somebody would write it by hand
             self.assertEqual((os.stat(tab).st_mode & 0o777, os.path.exists(ours)), (0o640, False))
             with open(d + "/copies/" + copy) as f:
                 self.assertEqual(json.load(f)["files"], {tab: before})
@@ -1258,11 +1258,30 @@ class BaseEquipment(unittest.TestCase):
             self.assertNotIn("run-parts", json.dumps(nla.cron_plan(wish)))  # the text of the file never goes out with the plan
 
             work = nla.cron_work({"entries": [dict(one, name="New", user=me, command=tool + " -4 c")]})  # another name: the old one ends, the new one is added
-            self.assertEqual(work[1][tab], "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## New ##\n%s\n" % (me, line.replace("-4 a b", "-4 c")))
+            self.assertEqual(work[1][tab], "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## Individual agent cron ##\n## New ##\n%s\n" % (me, line.replace("-4 a b", "-4 c")))
             work = nla.cron_work({"entries": [dict(one, user=me, command=tool + " -4 c")]})  # changed in its place
             self.assertEqual(work[1][tab], nla.cron_read(tab).replace("-4 a b", "-4 c"))
             with open(d + "/cron.json") as f:
                 self.assertEqual(json.load(f), ["TimeSyncro"])
+            full = nla.cron_read(tab)
+            common = nla.cron_work({"entries": [dict(wish["entries"][0], common=True)]})  # only from one part to the other
+            self.assertEqual((common[1][tab], common[0]["rows"][0]["state"], common[0]["notes"]), (full.replace("Individual", "Global"), "done", ["sections"]))
+            two = {"entries": [dict(wish["entries"][0], common=True), dict(one, name="Daco", user=me, command=d + "/ntpdate2 x")]}
+            with open(d + "/ntpdate2", "w") as f:
+                f.write("")
+            os.chmod(d + "/ntpdate2", 0o755)
+            with open(tab, "a") as f:
+                f.write("9 9 * * * %s /opt/last\n" % me)  # by hand below ours: it stays there and is no change for us
+            self.assertFalse(nla.cron_plan(wish)["change"])
+            text = nla.cron_work(two)[1][tab]
+            self.assertEqual(text, "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n\n## Global agent cron ##\n## TimeSyncro ##\n%s\n\n## Individual agent cron ##\n## Daco ##\n*/5 * * * * %s %s/ntpdate2 x >/dev/null 2>&1\n9 9 * * * %s /opt/last\n" % (me, line, me, d, me))
+            with mock.patch.object(nla, "CRON_BACKUPS", d + "/copies2"):  # in the same second the copy would have the same name
+                self.assertEqual(nla.cron_apply(dict(two, plan=nla.cron_plan(two)["digest"]))[0], "ok")
+            self.assertEqual((nla.cron_read(tab), nla.cron_plan(two)["change"]), (text, False))
+            self.assertEqual(nla.cron_work({"entries": []})[1][tab], "1 1 * * * root run-parts /etc/x\n5 5 * * * %s /opt/other\n9 9 * * * %s /opt/last\n" % (me, me))
+            self.assertRaises(ValueError, nla.cron_entries, {"entries": [dict(one, name="Global agent cron")]})
+            nla.cron_write(tab, full)
+            nla.put(d + "/cron.json", b'["TimeSyncro"]')
             with mock.patch.object(nla, "CRON_OURS", d + "/none"):  # the same written by hand is not ours and stays
                 hand = nla.cron_plan({"entries": []})
                 self.assertEqual((hand["gone"], hand["change"]), ([], False))
@@ -2125,7 +2144,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.68", "e0434e83a268c219a9fbf3772f35f9abc1e51e8d8f450b6ae1a5ce5bc929f949"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.69", "79fd70f5436100ed6a0ec0f435ad5b8fa62be7cd9d22629450d0666e53026156"))
 
 
 class RequirementsFile(unittest.TestCase):

@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.68"
+VERSION = "0.9.69"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -3751,6 +3751,7 @@ def cron_texts():
 
 CRON_TABLE = "/etc/crontab"
 CRON_FILE = "/etc/cron.d/netbox-linux-agent-cron"  # only until 0.9.67, its lines move to CRON_TABLE
+CRON_HEADS = ("## Global agent cron ##", "## Individual agent cron ##")  # above the common lines and above those of this server only (owner, 0.9.69)
 CRON_OURS = os.path.join(STATE_DIR, "cron.json")  # names of our lines: what somebody wrote by hand under a "## name ##" is not ours
 CRON_BACKUPS = BACKUP_DIR + "/cron"
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
@@ -3784,6 +3785,8 @@ def cron_entries(params):
             raise ValueError("bad entry of cron")
         if not re.match(r"^\w[\w .,+()/-]{0,59}\Z", x["name"]) or not cron_when_ok(x["when"]) or not re.match(r"^[a-z_][a-z0-9_.-]{0,31}\Z", x["user"]) or not re.match(CRON_COMMAND, x["command"]) or len(x["command"]) > 500:
             raise ValueError("bad entry of cron")
+        if "## %s ##" % x["name"] in CRON_HEADS:
+            raise ValueError("bad name of cron")
     if len({x["name"] for x in rows}) != len(rows):
         raise ValueError("the same name twice")
     return rows
@@ -3880,10 +3883,28 @@ def cron_ours():
     return {k: n for k, n in found.items() if k in names}
 
 
+def cron_join(table, ours, drop, area):
+    """The text of CRON_TABLE with our part at one place, where it was before or at the end. Other lines stay as they are, but for drop."""
+    ours = ours | ({n for n, x in enumerate(table) if x in CRON_HEADS} if ours else set())
+    place = min(ours) if ours else len(table)
+    for n in sorted(ours):  # the empty lines between our lines
+        while n - 1 > place and not table[n - 1].strip():
+            n -= 1
+            ours.add(n)
+    before, after = ["\n".join(x for n, x in rows if n not in ours and n not in drop) for rows in (list(enumerate(table))[:place], list(enumerate(table))[place:])]
+    if not ours:
+        if not area:
+            return before
+        before = before.rstrip("\n") + "\n" if before.strip() else ""
+    if not area:
+        return before.rstrip("\n") + "\n" + (after if after.strip() else "")
+    return (before + "\n" if before else "") + area + "\n" + after
+
+
 def cron_work(params):
     """(what would change here, {file: its new text}). Nothing is changed. digest = exactly this, cron_apply does nothing else.
     The new texts stay on the server, they are never sent to NetBox."""
-    ours, daemons, rows, notes, blocks, drop = cron_ours(), None, [], [], {}, {}
+    ours, daemons, rows, notes, blocks, drop, parts = cron_ours(), None, [], [], {}, {}, ([], [])
     table = cron_read(CRON_TABLE).split("\n") if os.path.isfile(CRON_TABLE) else []
     moved = dict(re.findall(r"^## (.*) ##\n(.*)$", read(CRON_FILE), re.M))
     had = dict(moved, **{k: table[n + 1] for k, n in ours.items()})
@@ -3918,21 +3939,18 @@ def cron_work(params):
         if x["name"] in had and (x["name"] not in ours or had[x["name"]] != row["line"]):
             row["old"].insert(0, {"file": CRON_TABLE if x["name"] in ours else CRON_FILE, "line": no_secrets(had[x["name"]])})
         blocks[x["name"]] = row["line"]
+        parts[x.get("common") is not True].append("## %s ##\n%s" % (x["name"], row["line"]))
         if os.path.basename(words[0]) in ("ntpdate", "sntp", "ntpdig"):
             daemons = sorted(y for y, roles in installed().items() if y in TIME_DAEMONS or "time-daemon" in roles) if daemons is None else daemons
             row["notes"] += ["time_daemon " + y for y in daemons]
     if rows and not have("cron") and not have("crond"):
         notes.append("no_cron")
-    was, add = list(table), [k for k in blocks if k not in ours]
-    for name, n in ours.items():
-        if name in blocks:
-            table[n + 1] = blocks[name]
-        else:  # with the empty line above it
-            drop.setdefault(CRON_TABLE, set()).update({n, n + 1} | ({n - 1} if n and not table[n - 1].strip() else set()))
     new = {path: "\n".join(x for n, x in enumerate(cron_read(path).split("\n")) if n not in gone) for path, gone in drop.items() if path != CRON_TABLE}
-    if table != was or add or CRON_TABLE in drop:
-        text = "\n".join(x for n, x in enumerate(table) if n not in drop.get(CRON_TABLE, ())).rstrip("\n")
-        new[CRON_TABLE] = (text + "\n" if text else "") + "".join("\n## %s ##\n%s\n" % (k, blocks[k]) for k in add)
+    text = cron_join(table, {y for n in ours.values() for y in (n, n + 1)}, drop.get(CRON_TABLE, set()), "\n\n".join(CRON_HEADS[k] + "\n" + "\n".join(x) for k, x in enumerate(parts) if x))
+    if text != "\n".join(table):
+        new[CRON_TABLE] = text
+        if all(x["state"] in ("done", "same") for x in rows) and set(had) <= set(blocks):
+            notes.append("sections")
     if read(CRON_FILE):
         new[CRON_FILE] = ""
     gone = [{"name": k, "line": no_secrets(v)} for k, v in had.items() if k not in blocks]

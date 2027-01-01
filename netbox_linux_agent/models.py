@@ -195,7 +195,7 @@ class Server(models.Model):
     def cron_want(self):
         """The cron of this server by NetBox (CronEntry)."""
         rows = CronEntry.objects.filter(models.Q(only=self) | models.Q(only=None) & (models.Q(everywhere=True) | models.Q(servers=self))).distinct()
-        return [{"name": x.name, "when": x.when, "user": x.user, "command": x.command, "replace": x.replace} for x in rows]
+        return [{"name": x.name, "when": x.when, "user": x.user, "command": x.command, "replace": x.replace, "common": x.only_id is None} for x in rows]
 
     @property
     def cron_ours(self):

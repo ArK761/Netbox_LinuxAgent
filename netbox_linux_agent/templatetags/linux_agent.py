@@ -421,6 +421,7 @@ def cron_why(value):
             "need_script": _t(f"za {x} patrí celá cesta ku skriptu", f"the whole path of a script belongs after {x}"), "not_safe": _t(f"{x} môže zmeniť aj niekto iný ako root, pod rootom sa nespustí", f"somebody else than root can change {x}, it does not run as root"),
             "time_daemon": _t(f"na serveri je {x}, s ntpdate by kolidoval. Odinštaluj ho v Základnej výbave", f"{x} is on the server, it is in the way of ntpdate. Uninstall it in the basic equipment"),
             "inside": _t(f"ten istý program je aj v zložitejšom riadku v {x}, ten ostane", f"the same program is also in a longer line in {x}, that one stays"),
+            "sections": _t("zmení sa iba zaradenie pod Global agent cron a Individual agent cron", "only the place under Global agent cron and Individual agent cron changes"),
             "no_cron": _t("na serveri nie je cron, nič by sa nespustilo", "there is no cron on the server, nothing would start")}.get(code, value)
 
 

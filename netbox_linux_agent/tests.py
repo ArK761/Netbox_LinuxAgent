@@ -918,7 +918,14 @@ class BaseEquipment(Base):
         own = CronEntry.objects.get(name="Zaloha")
         self.assertNotContains(self.client.get(own.get_absolute_url()), 'name="servers"')
         self.assertRedirects(self.client.post(own.get_absolute_url(), {"do": "delete"}), tab, fetch_redirect_response=False)
-        self.assertEqual([x["name"] for x in self.srv.cron_want()], ["synchotime"])
+        Job.objects.update(status="ok")
+        Server.objects.filter(pk=self.srv.pk).update(cron_files=[{"file": "/etc/crontab", "text": "# dlhy text"}], cron_plan={"entries": Server.objects.get(pk=self.srv.pk).cron_want(), "digest": "d" * 64, "ours": [], "gone": [], "notes": [], "change": True,
+                                                            "rows": [{"name": "synchotime", "state": "new", "why": "", "line": "x", "old": [], "notes": ["time_daemon ntpsec"]}]})
+        html = self.client.get(tab).content.decode()
+        self.assertLess(html.index("na serveri je ntpsec, s ntpdate by kolidoval"), html.index("# dlhy text"))  # at the top, not under the long text (owner, 0.9.69)
+        self.assertContains(new(mine, "## Global agent cron ##", "/opt/q"), "je nadpis v crone")
+        new(mine, "Daco", "/opt/daco")
+        self.assertEqual({x["name"]: x["common"] for x in self.srv.cron_want()}, {"synchotime": True, "Daco": False})  # under which heading it is
 
     def test_cron_from_netbox(self):
         """Common cron with chosen servers (owner, 0.9.64): check, PIN + 2FA, apply exactly what was shown, put back."""

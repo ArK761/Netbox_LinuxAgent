@@ -218,7 +218,7 @@ class InventoryView(AgentView):
             self.seen(last_inventory=timezone.now(), n_packages=sum(1 for p in packages if p["version"]), n_updates=sum(1 for p in packages if p["new_version"]),
                       n_security=sum(1 for p in packages if p["security"]), **fields)
         srv = Server.objects.get(pk=self.server.pk)
-        if fields["cron_files"] and srv.cron_plan.get("digest") and "ours" not in srv.cron_plan and not srv.active_job:  # the first time with an agent that writes to /etc/crontab: only looks
+        if fields["cron_files"] and srv.cron_plan.get("digest") and srv.cron_plan.get("entries") != srv.cron_want() and not srv.active_job:  # the check is older than the wish or the plugin: only looks
             Job.objects.create(server=srv, action="cron_check", params={"entries": srv.cron_want()})
         keylines.remember(before.users, fields["users"], raw.get("users"))
         audit.log_changes(before, before.users, fields["users"])

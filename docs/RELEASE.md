@@ -1,7 +1,5 @@
-# 0.9.68
+# 0.9.69
 
-- **Cron pri serveri vyzerá ako `cat /etc/crontab`**, pod ním sú ostatné súbory cronu. Časovače systému sú preč
-- NetBox zapisuje **priamo do `/etc/crontab`**, každý príkaz pod svojím `## názov ##`. Čo bolo v `/etc/cron.d`, sa pri prvom Použiť presunie
-- Menu Cron má iba **spoločný** cron. Keď koliduje s individuálnym, individuálny sa zmaže a nahradí spoločným
-- Použiť a Vrátiť späť pýta iba PIN, kód z mobilu už nie
+- V `/etc/crontab` je spoločný cron pod nadpisom `## Global agent cron ##` a individuálny pod `## Individual agent cron ##`
+- Cron pri serveri: čo sa zmení a s čím koliduje (ntp, chrony…) je hneď hore, nie až pod textom
 - **Treba aktualizovať agenta**

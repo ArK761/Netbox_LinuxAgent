@@ -348,6 +348,8 @@ class CronForm(forms.ModelForm):
         value = " ".join(self.cleaned_data["name"].strip("# \t").split())  # "## name ##" is how it looks in cron, so people write it so
         if not re.fullmatch(r"\w[\w .,+()/-]{0,59}", value):
             raise forms.ValidationError(t("Iba písmená, číslice, medzera a . , + - ( ) /", "Only letters, digits, a space and . , + - ( ) /"))
+        if value.lower() in ("global agent cron", "individual agent cron"):
+            raise forms.ValidationError(t("Tento názov je nadpis v crone. Zvoľ iný.", "This name is a heading in cron. Choose another one."))
         if CronEntry.objects.filter(name__iexact=value, only=self.only).exclude(pk=self.instance.pk).exists():
             raise forms.ValidationError(t("Príkaz s týmto názvom už je. Zvoľ iný názov, alebo uprav ten.", "A command with this name is there already. Choose another name, or change that one."))
         return value
