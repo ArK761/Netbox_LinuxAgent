@@ -1,5 +1,7 @@
 # Mapa projektu
 
+Schémy, závislosti súborov a všetky funkcie: [STRUCTURE.md](STRUCTURE.md).
+
 **Návod na prácu (majiteľ, po 0.9.69): najprv pozri sem, potom do kódu.** Čítaj pred každou zmenou aj odpoveďou o plugine, po zmene ju oprav a porovnaj s kódom. Pravidlá majiteľa sú v `CLAUDE.md`, celé zadanie má majiteľ v súbore HLAVNE_ZADANIE.
 
 ## Kde čo je
