@@ -20,6 +20,12 @@ def remember(server, kind, since=""):
                                "root_ssh": server.system.get("root_ssh", "")}
 
 
+def older(server, sent):
+    """The server went back in time: it has a number of ours, and an old one. Without any number it is no restore."""
+    n = sent.get("n") if isinstance(sent, dict) else None
+    return type(n) is int and 0 < n < server.stamp - 1
+
+
 def check(server, sent):
     """At a contact. Returns the next stamp for the agent."""
     sent = sent if isinstance(sent, dict) else {}

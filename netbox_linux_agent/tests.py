@@ -61,7 +61,7 @@ class Base(TestCase):
         return Server.objects.create(name=name, key_hash=hash_key(key), **kw), key
 
     def agent(self, path, data, key=None, status=200, extra=None):
-        if path == "checkin/" and data.get("version") == __version__:
+        if path == "checkin/":  # the right agent, when the test does not say otherwise
             data = {"sha256": agent_file.agent_script()[1], **data}
         r = self.client.post(API + path, gzip.compress(json.dumps(data).encode()), content_type="application/json",
                              headers={"Authorization": "Token " + (key or self.key), "Content-Encoding": "gzip", **(extra or {})})
@@ -314,8 +314,8 @@ class AgentAPI(Base):
             return AuditEvent.objects.filter(code="seen_agent_changed")
 
         with mock.patch.object(mailer, "send") as send:
-            contact()
             contact(sha256="", version="0.9.31")  # an old agent does not know it
+            contact()
             self.assertFalse(rows().exists())
             self.assertTrue(contact(guard={"n": 2, "what": "changed", "back": True, "who": ["eva 192.0.2.5"]})["guard"])
             self.assertIn("eva 192.0.2.5", rows().get().detail)
@@ -328,13 +328,122 @@ class AgentAPI(Base):
                 contact(sha256=bad)
             self.assertEqual((rows().count(), send.call_count), (3, 2))
             self.client.post(close)  # not before it is right again
-            self.assertContains(self.client.get(page), "Vrátiť správneho agenta")
+            self.assertContains(self.client.get(page), "NEOPRAVENÉ")
             contact()
             self.assertContains(self.client.get(page), "Vybavené, skryť")
             self.client.post(close)
             with mock.patch("netbox_linux_agent.agent_file.agent_script", return_value=(b"new", "f" * 64)):
                 contact(sha256=self.given())  # a newer plugin, the agent is still the one from before
             self.assertEqual(rows().count(), 3)
+
+    def test_only_the_last_agent_is_right(self):
+        """Right is the last agent NetBox gave (owner, 0.9.78). Another one: nothing is saved, nothing is sent but the right one, then the server is compared."""
+        from . import snapshot
+        from .models import ServerSnapshot
+
+        good, older, load = agent_file.agent_script()[1], "a" * 64, lambda: Server.objects.get(pk=self.srv.pk)  # noqa: E731
+        page, close = self.srv.get_absolute_url(), reverse("plugins:netbox_linux_agent:alarm", args=[self.srv.pk])
+        self.client.force_login(self.admin)
+
+        def contact(sha=good, version=__version__, **data):
+            return self.agent("checkin/", {"version": version, "sha256": sha, **data})
+
+        # an update that fails is no alarm: both are right until the new one was seen running
+        Server.objects.update(agent_shas=[older])
+        contact(older, "0.9.77")
+        self.client.post(API + "self/", headers={"Authorization": "Token " + self.key})
+        contact(older, "0.9.77")
+        self.assertEqual((load().agent_wrong, load().agent_shas), (False, [older, good]))
+        contact()
+        self.assertEqual((load().agent_wrong, load().agent_shas, load().agent_sha), (False, [good], good))
+        # the good state
+        user = {"name": "eva", "uid": 1000, "shell": "/bin/bash", "groups": ["eva"], "sudo": [], "password": "set", "level": "user", "human": True, "keys": [{"type": "ssh-ed25519", "fp": "SHA256:a", "comment": "eva"}]}
+        inv = {**INV, "users": [user], "software": [{"kind": "dir", "name": "app", "version": "1", "path": "/opt/app"}], "services": [{"name": "app.service", "state": "running"}], "ports": [{"proto": "tcp", "addr": "*", "port": "22", "process": "sshd"}]}
+        prints = {"files": {"/opt/app/run": ["1", "run", ""], "/etc/sudoers": ["1", "login", "sudo"], "/usr/bin/vim": ["1", "core", "vim"]}, "pw": {"eva": "1"}, "units": {"app.service": "enabled"}, "setuid": {"/usr/bin/su": "4755 root:root"}, "verify": {}}
+        self.agent("inventory/", inv)
+        self.agent("prints/", {**prints, "digest": "d1"})
+        self.assertEqual(contact()["prints"], {"digest": "d1", "ask": ""})
+        at, wait = load().last_inventory, Job.objects.create(server=self.srv, action="refresh", status="running")
+        # the one from before, the right version number with another file, and an old one that does not say what it is
+        job = contact(older, "0.9.77")
+        self.assertEqual(set(job), {"interval", "inventory", "guard", "job"})
+        self.assertEqual((job["job"]["action"], job["job"]["sha256"]), ("update_agent", good))
+        wait.refresh_from_db()
+        self.assertEqual(wait.status, "failed")
+        for sha, version in ((older, __version__), ("", "0.9.10"), ("", "")):
+            self.assertEqual(set(contact(sha, version)), {"interval", "inventory", "guard", "job"})
+        self.assertEqual((load().agent_version, Job.objects.filter(action="update_agent").count()), (__version__, 1))
+        Server.objects.update(accounts_on=True, allow_accounts=True)
+        bad = {**inv, "users": [{**user, "name": "evil"}], "packages": []}
+        for path, data in (("inventory/", bad), ("prints/", {"files": {}}), ("plans/", {"items": []}), ("events/", {"events": [{"kind": "sudo"}]}), ("pins/", {"have": {}, "new": {}}), ("offers/", {"digest": "x" * 64})):
+            self.assertEqual(self.agent(path, data), {})
+        self.assertEqual((load().last_inventory, load().users[0]["name"], load().n_packages), (at, "eva", 3))
+        later = Job.objects.create(server=self.srv, action="key_pause", params={"user": "eva", "fp": "x"})
+        self.assertFalse(self.agent(f"job/{later.pk}/", {"status": "ok"})["saved"])
+        self.assertIsNone(views.queue(load(), "refresh", [], None)[0])
+        self.assertContains(self.client.get(page), "NetBox odtiaľ nič neukladá")
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "zmenil agenta")
+        # it does not obey: again in an hour, and the install command is offered
+        self.agent(f"job/{job['job']['id']}/", {"status": "failed", "output": "no"})
+        self.assertIsNone(contact(older)["job"])
+        Job.objects.filter(action="update_agent").update(created=timezone.now() - timedelta(hours=2))
+        self.assertTrue(contact(older)["job"])
+        Server.objects.update(agent_alarm={**load().agent_alarm, "at": (timezone.now() - timedelta(minutes=11)).isoformat()})
+        self.assertContains(self.client.get(page), "inštalačný príkaz")
+        # the right one is back: the whole list, and what waited goes
+        ans = contact()
+        self.assertEqual((ans["inventory"], ans["job"]["id"], Job.objects.filter(action="update_agent", status="ok").count()), (True, later.pk, 1))
+        ask = ans["prints"]["ask"]
+        self.assertTrue(ask)
+        self.assertContains(self.client.get(page), "sa porovnáva")
+        self.client.post(close)
+        self.assertTrue(load().agent_alarm)
+        new = {**inv, "users": [{**user, "groups": ["eva", "sudo"], "keys": [{"type": "ssh-rsa", "fp": "SHA256:b", "comment": "<b>x"}]}, {**user, "name": "evil", "keys": []}],
+               "software": [], "services": [*inv["services"], {"name": "bad.service", "state": "running"}, {"name": "packagekit.service", "state": "running"}], "ports": [*inv["ports"], {"proto": "tcp", "addr": "*", "port": "4444", "process": "nc"}]}
+        self.agent("inventory/", new)
+        self.agent("prints/", {**prints, "files": {}, "digest": "old"})  # not what was asked for
+        files = {"/opt/app/run": ["2", "run", ""], "/etc/sudoers": ["1", "login", "sudo"], "/usr/bin/vim": ["2", "core", "vim"], "/etc/profile.d/x.sh": ["1", "login", ""]}
+        now = {"files": files, "pw": {"eva": "2", "evil": "3"}, "units": prints["units"], "setuid": {**prints["setuid"], "/tmp/x": "4755 root:root"}, "verify": {"/usr/bin/ps": "changed"}}
+        self.agent("prints/", {**now, "setuid": None, "verify": None, "digest": "d2", "asked": ask})
+        self.assertEqual(ServerSnapshot.objects.get().waits, ["deep"])
+        self.agent("prints/", {**now, "digest": "d3", "asked": ask, "deep": ask})
+        rows = ServerSnapshot.objects.get().rows
+        self.assertEqual(sorted(rows), sorted(["users eva", "users eva: ", "users evil", "keys eva: ssh-rsa <b>x SHA256:b", "keys eva: ssh-ed25519 eva SHA256:a", "software /opt/app", "services bad.service", "ports tcp *:4444 nc",
+                                               "run /opt/app/run", "core /usr/bin/vim", "login /etc/profile.d/x.sh", "setuid /tmp/x", "verify /usr/bin/ps"]))
+        self.assertEqual((rows["users eva"]["plus"], load().changes_bad), ([["group", "sudo"]], 13))
+        html = self.client.get(page).content.decode()
+        self.assertIn("skupina sudo", html)
+        self.assertNotIn("<b>x", html)
+        self.assertEqual(AuditEvent.objects.filter(code="seen_changed", ok=False).count(), 13)
+        # repaired = it goes away by itself; what comes later is no business of this
+        self.agent("inventory/", {**new, "users": [user], "software": []})
+        self.assertEqual({x["kind"] for x in ServerSnapshot.objects.get().rows.values() if x["part"] == "data"}, {"software", "services", "ports"})
+        # accepted only with the PIN and only what was seen
+        seen = snapshot.page(load())["seen"]
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value="Wrong PIN.") as asked:
+            self.client.post(close, {"seen": seen})
+        self.assertEqual((asked.call_args.kwargs, load().changes_bad > 0), ({"second": False}, True))
+        with mock.patch("netbox_linux_agent.accounts.confirm", return_value=""):
+            self.client.post(close, {"seen": "other"})
+            self.assertTrue(load().agent_alarm)
+            self.client.post(close, {"seen": seen})
+        self.assertEqual((load().changes_bad, load().agent_alarm, ServerSnapshot.objects.get().since), (0, {}, None))
+        # the agent put its file back itself: compared too, and when nothing is different, it says so
+        ask = contact(guard={"n": 1, "what": "changed", "who": []})["prints"]["ask"]
+        self.agent("inventory/", {**new, "users": [user], "software": []})
+        self.agent("prints/", {**now, "digest": "d4", "asked": ask, "deep": ask})
+        self.assertEqual((load().changes_bad, load().agent_alarm["same"]), (0, True))
+        self.assertContains(self.client.get(page), "je všetko ako predtým")
+        self.client.post(close)
+        self.assertEqual(load().agent_alarm, {})
+        # restored from an old copy: it is said so, and compared; without any number it is no restore
+        Server.objects.update(stamp=50)
+        ans = contact(older, "0.9.77", stamp={"n": 9, "t": "2026-12-01T10:00:00+00:00"})
+        self.assertEqual((ans["stamp"]["n"], ans["job"]["action"], load().agent_alarm["old"]), (10, "update_agent", True))
+        self.assertContains(self.client.get(page), "mal starého agenta")
+        Server.objects.update(stamp=50, agent_wrong=False, agent_alarm={})
+        self.assertNotIn("stamp", contact(older, "0.9.77"))
+        self.assertFalse(load().agent_alarm["old"])
 
     def given(self):
         return Server.objects.get(pk=self.srv.pk).agent_shas[-1]

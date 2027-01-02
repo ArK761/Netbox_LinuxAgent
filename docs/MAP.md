@@ -9,7 +9,7 @@ Schémy, závislosti súborov a všetky funkcie: [STRUCTURE.md](STRUCTURE.md).
 | Stránka | Adresa (za `/plugins/linux-agent/`) | Trieda vo `views.py` | Šablóna | Logika |
 |---|---|---|---|---|
 | Servery, detail so záložkami | `servers/`, `servers/<pk>/<tab>/` | ServersView, ServerView | servers, server_* | models |
-| **Prístup** (jediná záložka o ľuďoch a účtoch, 0.9.30) | `servers/<pk>/access/#acc-<účet>`, stará `…/users/` presmeruje | AccessView | server_access → `_accounts`, `_account_row`, `_account_more` | access (`everybody`, `root`), logins, persons |
+| **Prístup** (jediná záložka o ľuďoch a účtoch, 0.9.30) | `servers/<pk>/access/#acc-<účet>`, stará `…/users/` sem presmeruje, keď je správa účtov zapnutá; keď nie je, Prístup presmeruje na ňu | AccessView | server_access → `_accounts`, `_account_row`, `_account_more` | access (`everybody`, `root`), logins, persons |
 | Inštalovať / Odinštalovať jedného servera (záložka, 0.9.63) | `servers/<pk>/base/` | BaseEquipmentView | server_equipment → `_base_plan`, `_base_js` (spoločné s base_equipment) | catalog |
 | **Cron**: spoločný v menu, záložka jedného servera, jeden príkaz | `cron/`, `servers/<pk>/cron/`, `cron/add/`, `cron/<pk>/` | CronView, CronEntryView | cron, server_cron, cron_entry → `_cron_plan`, `_cron_name` | models (`cron_want`, `beaten`), services (`clean_cron`), plans |
 | Ponuka balíkov pri písaní | `base/offers/`, `servers/<pk>/offers/` | OffersView | `_base_js` | offers |
@@ -66,7 +66,8 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 | `companies.py`, `events.py` | firmy = skupiny kontaktov, udalosti zo serverov | kontakty NetBoxu | agent `parse_events`, `programs` |
 | `restored.py` | server obnovený zo starej zálohy | keylines | `Server.stamp` |
 | `mailer.py` | posielanie mailov, iba cez overené TLS | nastavenie Mail alebo UserPIN | komu: iba ľudia vybraní správcom |
-| `guard.py` | poplach, keď niekto zmení súbor agenta | audit, mailer | agent `Guard`, `server_base.html` |
+| `guard.py` | ktorý agent je správny, poplach, návrat správneho | audit, mailer, snapshot | agent `Guard`, `_alarm.html` |
+| `snapshot.py` | posledný dobrý stav servera a porovnanie po návrate agenta | audit | agent `Prints`, `api/views.py`, `_alarm.html` |
 | `audit.py` | záznam každej akcie | | text kódu v `templatetags/linux_agent.py` |
 | `jobs.py` | hodinová a denná práca | envelope, backups, persons | |
 | `agent_file.py`, `version.py` | aktualizácia agenta, verzia pluginu | GitHub | `agent/install.sh`, `README.md` |
@@ -74,7 +75,7 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 
 Spoločný základ stránok o účtoch vo `views.py`: `AccountBase` (správca + PIN), `AccountOnServer` (jeden účet jedného servera).
 
-Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča), `ServerPlans` (plánované úlohy servera: schválený a terajší stav). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
+Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča), `ServerPlans` (plánované úlohy servera: schválený a terajší stav), `ServerSnapshot` (odtlačky servera a posledný dobrý stav). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
 
 ## Kde sa pýta kód z mobilu (2FA) a kto to chcel
 
@@ -89,6 +90,7 @@ Zapísané po 0.9.70: kód pri crone a odinštalovaní bol v mape omylom ako že
 | vypnúť hlášku pre root, iný zdroj balíkov | návrh |
 | cron, odinštalovanie | iba PIN (majiteľ, 0.9.68 a 0.9.71) |
 | plánované úlohy: Vrátiť späť, Akceptovať zmenu | iba PIN (majiteľ, 0.9.77) |
+| Akceptovať zmeny po zmene agenta | iba PIN (majiteľ, 0.9.78) |
 
 ## Cesta úlohy
 
@@ -146,7 +148,14 @@ Ostatné (`cron_*`, `plans_back`, `user_*`, `login_*`, `backup_*`, `prog_*`, `sy
   - nikdy: `KEEP_PACKAGES` (jadro, systemd, SSH, sudo, PAM, Python, cron, apt, sieť, disky), balíky, ktoré distribúcia volá essential alebo required, shelly účtov a to, čo sa má podľa výbavy nainštalovať; platí to aj pre balíky, ktoré by zmizli s nimi
 - **Pridanie:** príkaz dá na server iba malú inštalačku (bash v `agent/install.sh`) → `enroll/` ohlási meno a systém a čaká → Potvrdiť s PIN-om → odpoveď nesie token a odtlačok → stiahne sa celý agent (`self/`), overí sa a inštalačku nahradí. Keď sa to nepodarí, dôvod vidno na stránke servera (`system.problem`). Kým sa server k NetBoxu nedostane, dôvod napíše na obrazovku servera: prvý riadok `curl`, pri chybe 60 že neverí certifikátu (0.9.61). Najviac 5 čakajúcich z jednej adresy, čakajúci bez kontaktu zmizne po dni.
 - **Token** v databáze nie je: je tam iba náhodné číslo, token sa z neho vyrobí so `SECRET_KEY` (`Server.next_token`).
-- **Agent stráži svoj súbor** (`Guard` v agentovi, `guard.py` v plugine): do 15 s vráti správny, ohlási to, **nikoho neodpája**. NetBox si pamätá odtlačky, ktoré serveru dal (`Server.agent_shas`), a porovná ich pri každom kontakte. Poplach = audit, červená správa pri serveri, jeden mail vybraným ľuďom, kým ju správca neskryje. Aktualizácia z NetBoxu ani inštalačný príkaz poplach nespustia. Hranica: plný root vie agenta najprv zastaviť. Súbor agenta otvorí iba root (0700).
+- **Agent stráži svoj súbor** (`Guard` v agentovi, `guard.py` v plugine): do 15 s vráti správny, ohlási to, **nikoho neodpája**. Hranica: plný root vie agenta najprv zastaviť. Súbor agenta otvorí iba root (0700).
+  - **Správny je iba posledný agent, ktorého dal NetBox** (majiteľ, 0.9.78; predtým posledných päť). `Server.agent_sha` = správny, ktorý tam naozaj bežal, `agent_shas` = ten a novší, ktorý si server stiahol. Keď nový raz beží, starší už neplatí; keď sa aktualizácia nepodarí, platia oba, takže bez poplachu. Novšia verzia, na ktorú server čaká, poplach nie je. Agent do 0.9.36 odtlačok neposiela: poplach je to iba tam, kde už novší bežal
+  - **Kým agent nesedí** (`Server.agent_wrong`): NetBox z neho **nič neukladá** (`AgentView.wrong_too`), nič mu neposiela (PIN-y, kľúče, úlohy, token) okrem správneho agenta, sám a bez kliknutia (`heal`, úloha `update_agent` bez človeka; keď ho neprijme, o hodinu znova). Rozbehnuté úlohy skončia ako neúspešné, čakajúce počkajú. Po 10 minútach je na stránke odkaz na inštalačný príkaz
+  - Poplach = výkričník v zozname aj pri serveri (`_alarm.html`), audit, jeden mail vybraným ľuďom. Obnova zo starej zálohy (staré číslo `stamp`) sa napíše ako obnova, ostatné je rovnaké
+  - **Porovnanie** (`snapshot.py`, `ServerSnapshot`) po návrate správneho agenta, aj keď si súbor vrátil sám: účty, skupiny, sudo, heslá (iba že sa zmenili), SSH kľúče, balíky, softvér mimo balíkov, služby, porty, čo sa spúšťa pri štarte, súbory, ktoré spúšťa root (`root_runs`), nastavenia prihlásenia a štartu (`LOGIN_FILES`), systémové programy, setuid a kontrola balíkov (`dpkg --verify`, `rpm -Va`). Cron a časovače majú svoju záložku (`plans.py`)
+  - Prvé porovnanie nájde rozdiely, ďalšie z nich už iba uberajú, čo je opravené. Keď je všetko rovnaké, napíše to. Inak **Akceptovať zmeny** (iba PIN). Samo sa nič nemaže
+  - Odtlačky (`Prints` v agentovi, POST `prints/`) sú s kľúčom servera `prints.key`, text ani hash hesla server neopustí. Ľahká časť ide po každom zozname, ťažká (setuid, kontrola balíkov) raz za deň, po zmene balíkov, po Načítať znova a keď si ju NetBox vypýta
+  - Hranice: nebezpečný skript od dobrého sa nerozozná, ukáže sa každý nový a zmenený. Porovná sa iba to, čo bolo v poslednom dobrom stave. Root, ktorý klame všade rovnako, sa schová; pri vážnom náleze treba server preinštalovať
 - **Hláška pre človeka bez účtu** (`Nobody` v agentovi): meno, ktoré na serveri nie je, dostane rámček STOP - ACCESS DENIED a na heslo sa server nepýta. Nový sshd (10+) to pozná sám, starší dostane zoznam účtov a agent ho prepíše do 15 s po zmene `/etc/passwd`. Nedá sa na server s doménovými účtami. Do auditu ide „nemá tu účet“, každé meno zvlášť. Nikdy nepíše, kde prístup má, ani meno servera. Kto vidí hlášku, vie, že také meno na serveri nie je. SSHGuard sa nedáva (blokuje aj kolegov za tou istou adresou).
 - **Po reštarte sa server ohlási hneď** (majiteľ: „zbytočne sa čaká dlho“). Tri veci, ktoré sa nesmú vrátiť:
   1. služba nečaká na `network-online.target` (vie trvať 2 minúty), agent si starý súbor služby opraví sám (`start_early`)

@@ -22,7 +22,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, offers, ops, ownpin, persons, plans, restored, rootpw, times
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, offers, ops, ownpin, persons, plans, restored, rootpw, snapshot, times
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, CronForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
@@ -127,6 +127,8 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
         return None, t("Na tento server nemáš právo.", "You have no right to this server.")
     if server.status != "approved" or not server.enabled:
         return None, t("Server je vypnutý.", "The server is switched off.")
+    if server.agent_wrong and action != "update_agent" and not line:  # what waits in the line goes only to the right agent
+        return None, t("Na serveri beží iný agent, NetBox mu nič neposiela. Počkaj, kým bude späť správny.", "Another agent runs on the server, NetBox sends nothing to it. Wait until the right one is back.")
     if action in Job.ACCOUNT_ACTIONS:
         if not (server.accounts_on and server.allow_accounts):
             return None, t("Správa účtov nie je na serveri zapnutá.", "Managing of accounts is not switched on for the server.")
@@ -371,12 +373,26 @@ class RestoredView(PluginView):
 
 
 class AlarmView(PluginView):
-    """Closes the message that somebody changed the file of the agent; while a wrong agent runs there it stays."""
+    """Closes the message that somebody changed the file of the agent; while a wrong agent runs there or the server is being compared it stays.
+    What is different on the server is accepted only with the PIN (owner, 0.9.78)."""
     perm = "manage_server"
 
     def post(self, request, pk):
         srv = get_object_or_404(Server, pk=pk, status="approved")
-        if srv.agent_alarm.get("back"):
+        if srv.compared:
+            if not srv.compared["ready"]:
+                messages.error(request, t("Server sa ešte porovnáva, chvíľu počkaj.", "The server is still being compared, wait a moment."))
+            elif why := accounts.confirm(request, second=False):
+                audit.log("changed_refused", srv, request, ok=False)
+                messages.error(request, why)
+            elif isinstance(rows := snapshot.accept(srv, request.POST.get("seen", "")), str):
+                messages.error(request, rows)
+            else:
+                for x in rows[:50]:
+                    audit.log("changed_ok", srv, request, snapshot.short(x))
+                audit.log("alarm_closed", srv, request)
+                messages.success(request, t("Zmeny sú akceptované. Na serveri sa nič nemenilo.", "The changes are accepted. Nothing was changed on the server."))
+        elif srv.agent_alarm.get("back"):
             Server.objects.filter(pk=pk).update(agent_alarm={})
             audit.log("alarm_closed", srv, request)
         return redirect(srv.get_absolute_url())

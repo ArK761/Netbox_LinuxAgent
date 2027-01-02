@@ -1837,6 +1837,92 @@ class GuardsItself(unittest.TestCase):
         self.assertIsNone(g.report)
 
 
+class Fingerprints(unittest.TestCase):
+    """What NetBox compares after a wrong agent ran here (owner, 0.9.78): only fingerprints, never a text or a hash of a password."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        for p in (mock.patch.object(nla, "STATE_DIR", self.dir), mock.patch.object(nla, "log")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_light(self):
+        put = lambda name, text: pathlib.Path(self.dir, name).write_text(text)  # noqa: E731
+        for name in ("script", "sudoers", "data"):
+            put(name, name)
+        at, real = self.dir + "/", nla.read
+        shadow = ["root:!$6$secrethash:1::::::\neva:$6$otherhash:1::::::\nnone:*:1::::::\nlock:!!:1::::::\n"]
+        with mock.patch.object(nla, "LOGIN_FILES", (at + "sudo*",)), mock.patch.object(nla, "CORE_FILES", ()), mock.patch.object(nla, "packages_of", return_value={at + "script": "own"}) as of, \
+                mock.patch.object(nla, "root_runs", return_value=[("x", at + "script"), ("x", at + "sudoers"), ("x", at + "nothing"), ("x", "/etc/cron.d/x"), ("x", self.dir)]), \
+                mock.patch.object(nla, "read", side_effect=lambda p, *a: shadow[0] if p == "/etc/shadow" else real(p, *a)), mock.patch.object(nla, "run", return_value=(0, "a.service enabled enabled\nb.timer enabled\n")):
+            p = nla.Prints()
+            one = p.light()
+            self.assertEqual({k: v[1:] for k, v in one["files"].items()}, {at + "script": ["run", "own"], at + "sudoers": ["login", ""]})
+            self.assertEqual(sorted(one["pw"]), ["eva", "root"])
+            self.assertNotIn("hash", json.dumps(one))
+            self.assertEqual(p.light(), one)
+            self.assertEqual(of.call_count, 1)
+            self.assertEqual(nla.Prints().light(), one)  # the same key after a restart
+            put("script", "scripT")
+            os.utime(at + "script", (1, 1))
+            os.chmod(at + "sudoers", 0o666)
+            shadow[0] = shadow[0].replace("root:!$6", "root:$6").replace("other", "another")  # unlocking is no new password
+            two = p.light()
+            self.assertEqual([k for k in one["files"] if one["files"][k] != two["files"][k]], sorted(one["files"]))
+            self.assertEqual([k for k in one["pw"] if one["pw"][k] != two["pw"][k]], ["eva"])
+
+    def test_deep(self):
+        out = "??5??????   /usr/bin/at\n??5?????? c /etc/x\nmissing     /usr/share/man/a\nmissing     /usr/bin/gone (Permission denied)\n.M.......    /usr/bin/m\nS.5....T.  c /etc/y\nS.5....T.    /usr/sbin/z\n"
+        with mock.patch.object(nla, "run", return_value=(1, out)) as r:
+            self.assertEqual(nla.Prints.check_packages(), {"/usr/bin/at": "changed", "/usr/bin/gone": "missing", "/usr/sbin/z": "changed"})
+            self.assertEqual(r.call_args[0][0][:3], ["nice", "-n", "19"])
+        with mock.patch.object(nla, "run", return_value=(0, "4755 root:root /opt/a b\n")) as r, mock.patch.object(nla, "read", return_value="/dev/sdb /data ext4 rw 0 0\n/dev/sdc /mnt ext4 rw,nosuid 0 0\nx /net nfs rw 0 0\n"):
+            self.assertEqual(nla.Prints.find_setuid(), {"/opt/a b": "4755 root:root"})
+            self.assertEqual([x[0][0][4] for x in r.call_args_list], ["/", "/data"])
+        with mock.patch.object(nla, "run", return_value=(127, "")):
+            self.assertEqual((nla.Prints.find_setuid(), nla.Prints.check_packages()), (None, None))
+
+    def test_when(self):
+        p = nla.Prints()
+        with mock.patch.object(nla.threading, "Thread") as th, mock.patch.object(nla, "package_db", return_value=[]):
+            p.look()
+            self.assertEqual(th.call_count, 0)  # not right after the start
+            p.look("word")
+            self.assertEqual((th.call_count, p.asked, p.busy), (1, "word", True))
+            p.look("word2")
+            self.assertEqual(th.call_count, 1)  # one at a time
+            with mock.patch.object(p, "find_setuid", side_effect=OSError), mock.patch.object(p, "check_packages", return_value={}):
+                p.deep("word")
+            self.assertEqual((p.done, p.due, p.setuid, p.verify, p.busy), ("word", True, None, None, False))
+            p.look("word")
+            self.assertEqual(th.call_count, 1)
+            p.deep_at -= 90000
+            p.began -= 200
+            p.look()
+            self.assertEqual(th.call_count, 2)
+
+    def test_sent(self):
+        a = nla.Agent(dict(nla.DEFAULTS, NETBOX_URL="https://nb.example/api/", KEY="k"))
+        light = {"files": {}, "pw": {}, "units": {}}
+        with mock.patch.object(nla, "PRINTS", nla.Prints()) as p, mock.patch.object(p, "light", side_effect=lambda: dict(light)), mock.patch.object(p, "look"), mock.patch.object(a, "post") as post:
+            a.look_prints({"digest": "", "ask": ""})
+            self.assertEqual(post.call_count, 0)  # nothing new
+            p.due = True
+            a.look_prints({"digest": "", "ask": ""})
+            sent = post.call_args[0][1]
+            self.assertEqual((sent["asked"], sent["deep"], sent["setuid"]), ("", "", None))
+            p.due = True
+            a.look_prints({"digest": sent["digest"], "ask": ""})
+            self.assertEqual(post.call_count, 1)
+            for _ in range(2):
+                a.look_prints({"digest": sent["digest"], "ask": "w"})
+            self.assertEqual((post.call_count, post.call_args[0][1]["asked"]), (2, "w"))
+            p.done, p.due = "w", True
+            a.look_prints({"digest": sent["digest"], "ask": "w"})
+            self.assertEqual(post.call_args[0][1]["deep"], "w")
+
+
 class NobodyHere(unittest.TestCase):
     """The message for a name without an account (owner, 0.9.37). Accounts that exist are never concerned."""
 
@@ -2298,7 +2384,7 @@ class SameAsPlugin(unittest.TestCase):
         self.assertEqual(eval(re.search(r"ACTIONS = (\(.*?\))", models, re.S).group(1)), nla.ACTIONS)
         # Changed the agent? Then VERSION = the version of the plugin of this release, and both here. Not changed = VERSION stays.
         raw = (ROOT / "agent_dist" / "netbox-linux-agent").read_bytes()
-        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.77", "05876f02ca71f6a11d19b53e8ac7de11e4f85be2c672fa29702fe08959820039"))
+        self.assertEqual((nla.VERSION, hashlib.sha256(raw).hexdigest()), ("0.9.78", "4733c4f02c72cd3aa13e92352e2c1831a47bac530de000eec9dda4b02db8105d"))
 
 
 class RequirementsFile(unittest.TestCase):

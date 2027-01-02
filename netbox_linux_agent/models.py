@@ -145,6 +145,9 @@ class Server(models.Model):
     accounts_on = models.BooleanField(default=False, editable=False)  # the switch in NetBox (AccountSwitchView)
     allow_accounts = models.BooleanField(default=False, editable=False)  # the agent can do it (0.7.1+, not FORBID_ACCOUNTS=yes)
     agent_shas = models.JSONField(default=list, blank=True, editable=False)  # fingerprints of the agents this server got from here (guard.py)
+    agent_sha = models.CharField(max_length=64, blank=True, default="", editable=False)  # the right one that was seen running there
+    agent_wrong = models.BooleanField(default=False, editable=False)  # another agent runs there: nothing is saved from it and nothing but the right agent is sent (guard.py)
+    changes_bad = models.PositiveIntegerField(default=0, editable=False)  # snapshot.py: so many things are other than before the wrong agent
     agent_alarm = models.JSONField(default=dict, blank=True, editable=False)  # somebody changed the file of the agent: {at, who, back}
     allow_self_update = models.BooleanField(default=True, editable=False)
     allow_updates = models.BooleanField(default=True, editable=False)
@@ -292,6 +295,22 @@ class Server(models.Model):
         return parse_datetime(self.agent_alarm["at"]) if self.agent_alarm else None
 
     @property
+    def agent_stuck(self):
+        """The wrong agent did not take the right one."""
+        return self.agent_wrong and bool(self.agent_alarm) and self.alarm_at < timezone.now() - timedelta(minutes=10)
+
+    @property
+    def alarm_data(self):
+        """The last good data, while a wrong agent runs there."""
+        return parse_datetime(self.agent_alarm.get("data") or "")
+
+    @cached_property
+    def compared(self):
+        from . import snapshot
+
+        return snapshot.page(self)
+
+    @property
     def online(self):
         limit = max(180, 3 * Settings.load().interval)
         return bool(self.last_seen and self.last_seen > timezone.now() - timedelta(seconds=limit))
@@ -340,6 +359,22 @@ class ServerPlans(models.Model):
     log = models.JSONField(default=list, blank=True)  # changes for the next mail
     waiting = models.JSONField(default=list, blank=True)  # changes on the server nobody has accepted
     since = models.DateTimeField(null=True, blank=True)  # the first change of the next mail
+
+    def __str__(self):
+        return f"{self.server}"
+
+
+class ServerSnapshot(models.Model):
+    """The fingerprints of a server, and while a wrong agent is being dealt with the state before it and what is different now (snapshot.py)."""
+    server = models.OneToOneField(Server, on_delete=models.CASCADE, related_name="snapshot")
+    digest = models.CharField(max_length=32, blank=True)
+    prints = models.JSONField(default=dict, blank=True)
+    old = models.JSONField(default=dict, blank=True)  # the last good state
+    since = models.DateTimeField(null=True, blank=True)  # something is to be compared or accepted
+    ask = models.CharField(max_length=32, blank=True)  # the agent sends new fingerprints with this word
+    waits = models.JSONField(default=list, blank=True)  # not compared yet: data, files, deep
+    failed = models.BooleanField(default=False)  # a part could not be looked through on the server
+    rows = models.JSONField(default=dict, blank=True)  # {key: {part, kind, name, what, plus, minus}}
 
     def __str__(self):
         return f"{self.server}"

@@ -12,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, plans, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, plans, restored, rootpw, snapshot
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Caretaker, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -91,6 +91,7 @@ def refusal(server, machine):
 @method_decorator([csrf_exempt, login_not_required], name="dispatch")  # no session: access = the key in Authorization: Token
 class AgentView(View):
     http_method_names = ["post"]
+    wrong_too = False  # also for an agent that is not the one NetBox gave (guard.py); the others save nothing from it and say nothing to it
 
     def dispatch(self, request, *args, **kwargs):
         self.server = Server.for_key(agent_key(request))
@@ -100,6 +101,8 @@ class AgentView(View):
             if reason == "pending":
                 self.seen()
             return JsonResponse({"error": "refused", "reason": reason}, status=403)
+        if self.server.agent_wrong and not self.wrong_too:
+            return JsonResponse({})
         try:
             return super().dispatch(request, *args, **kwargs)
         except BadRequest as e:
@@ -110,6 +113,8 @@ class AgentView(View):
 
 
 class IndexView(AgentView):
+    wrong_too = True
+
     def post(self, request):
         return JsonResponse({"server": self.server.name})
 
@@ -154,6 +159,8 @@ class EnrollView(View):
 
 
 class SelfView(AgentView):
+    wrong_too = True
+
     def post(self, request):
         raw, sha = agent_script()
         guard.given(self.server, sha)
@@ -161,9 +168,24 @@ class SelfView(AgentView):
 
 
 class CheckinView(AgentView):
+    wrong_too = True
+
+    def offer(self, srv, **only):
+        """The job for the agent: sent / running are offered again until the result is here; the agent never runs the same job twice."""
+        with transaction.atomic():
+            job = srv.jobs.select_for_update().filter(status__in=Job.ACTIVE, **only).order_by("pk").first()
+            if job and job.status == "queued":
+                job.status, job.started = "sent", timezone.now()
+                job.save(update_fields=["status", "started"])
+        return {"id": job.pk, "action": job.action, "packages": job.packages, "params": keylines.params(job), **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None
+
     def post(self, request):
         data = read_json(request)
         st, srv = Settings.load(), self.server
+        restore = restored.older(srv, data.get("stamp"))
+        if not guard.check(srv, data, restore):  # another agent: only the right one goes there
+            self.seen()
+            return JsonResponse({"interval": 15, "inventory": False, "guard": True, "job": self.offer(srv, action="update_agent"), **({"stamp": restored.check(srv, data.get("stamp"))} if restore else {})})
         if self.machine and not srv.machine:  # first contact: from now on the token works only on this machine
             Server.objects.filter(pk=srv.pk, machine="").update(machine=self.machine)
         version = str(data.get("version", ""))[:20]
@@ -173,31 +195,23 @@ class CheckinView(AgentView):
             audit.log("seen_accounts_on" if data.get("allow_accounts") else "seen_accounts_off", srv)
         self.seen(agent_version=str(data.get("version", ""))[:20], allow_updates=bool(data.get("allow_updates", True)),
                   allow_self_update=bool(data.get("allow_self_update", False)), allow_accounts=bool(data.get("allow_accounts", False)), ip=client_ip(request))
-        guard.check(srv, data)
         stamp = restored.check(srv, data.get("stamp"))
         plans.mail_later(srv)
-        # sent / running are offered again until the result is here; the agent never runs the same job twice
-        with transaction.atomic():
-            job = srv.jobs.select_for_update().filter(status__in=Job.ACTIVE).order_by("pk").first()
-            if job and job.status == "queued":
-                job.status, job.started = "sent", timezone.now()
-                job.save(update_fields=["status", "started"])
         age = (timezone.now() - srv.last_inventory).total_seconds() / 60 if srv.last_inventory else None
         return JsonResponse({
             "interval": st.interval,
             "stamp": stamp,
-            "inventory": age is None or age >= st.inventory_minutes,
+            "inventory": age is None or age >= st.inventory_minutes or snapshot.waiting(srv),
             "watch": events.watch(srv),
             "notice": st.notice(srv),
             "no_update": srv.no_update,  # a person with the right to update is refused too
             "ops": sorted(srv.frozen),  # for the command "menu" on the server
-            "plans": plans.want(srv), "us": st.time_format == "us",
+            "plans": plans.want(srv), "prints": snapshot.want(srv), "us": st.time_format == "us",
             "guard": True,  # the report about a changed file is saved
             "nobody": srv.testing and srv.accounts_on,  # the message for who has no account there; for now only test servers (owner)
             "own_pin": ownpin.on(srv), "pins": ownpin.exchange(srv, data.get("pins")),
             "token": srv.next_token or None,  # a new token made in NetBox: the agent saves it and uses it
-            "job": {"id": job.pk, "action": job.action, "packages": job.packages, "params": keylines.params(job),
-                    **({"sha256": agent_script()[1]} if job.action == "update_agent" else {})} if job else None,
+            "job": self.offer(srv),
         })
 
 
@@ -222,6 +236,7 @@ class InventoryView(AgentView):
         srv = Server.objects.get(pk=self.server.pk)
         if fields["cron_files"] and srv.cron_plan.get("digest") and srv.cron_plan.get("entries") != srv.cron_want() and not srv.active_job:  # the check is older than the wish or the plugin: only looks
             Job.objects.create(server=srv, action="cron_check", params={"entries": srv.cron_want()})
+        snapshot.inventory(srv)
         keylines.remember(before.users, fields["users"], raw.get("users"))
         audit.log_changes(before, before.users, fields["users"])
         logins.changed(before, before.users, fields["users"])
@@ -241,6 +256,14 @@ class PlansView(AgentView):
 
     def post(self, request):
         return JsonResponse({"ok": plans.save(self.server, read_json(request))})
+
+
+class PrintsView(AgentView):
+    """Fingerprints of the files root runs, of the settings of logins and of the programs of the system."""
+
+    def post(self, request):
+        snapshot.save(self.server, read_json(request))
+        return JsonResponse({})
 
 
 class OffersView(AgentView):
@@ -277,6 +300,8 @@ def source_state(job, on):
 
 
 class JobView(AgentView):
+    wrong_too = True  # only about the right agent for it
+
     def kernel(self, job, base):
         """Only the kernel package (KernelView). The agent sent the new list before this answer: is the package really there?"""
         from ..views import note_text
@@ -299,6 +324,8 @@ class JobView(AgentView):
         fields = {"status": status, "output": str(data.get("output", "")).replace("\x00", "")[-MAX_OUTPUT:]}
         if status != "running":
             fields["finished"] = timezone.now()
+        if self.server.agent_wrong and not self.server.jobs.filter(pk=pk, action="update_agent").exists():
+            return JsonResponse({"saved": False})
         removes = data.get("removes")
         if status == "ok" and isinstance(removes, list):
             check = self.server.jobs.filter(pk=pk, action="dist_check", status__in=("sent", "running"))

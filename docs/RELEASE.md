@@ -1,10 +1,7 @@
-# 0.9.77
+# 0.9.78
 
-- **Stráženie plánovaných úloh**: cron, `cron.daily` a podobné, crony účtov, časovače systemd a jednorazové úlohy `at`. Keď ich niekto zmení priamo na serveri, v NetBoxe svieti výkričník: čo pribudlo, čo ubudlo, kedy a kto bol prihlásený. Tlačidlá **Vrátiť späť** a **Akceptovať zmenu**, obe s PIN-om
-- **Jeden mail za server** s časovou osou zmien, predvolene 3 hodiny po prvej zmene (Nastavenia). Chodí iba ľuďom vybraným na stránke Mail
-- `sudo -i` si vypýta PIN v každej novej relácii. V tej istej si ho server pamätá ako doteraz
-- Po prihlásení na server je rámček, čo sa s účtom dialo od posledného prihlásenia
-- Keď sa PIN človeka zmení druhýkrát v ten istý deň, dostane mail
-- Dva čakajúce servery s rovnakým menom majú červené upozornenie
-- Dajú sa nainštalovať aj programy s veľkým písmenom v názve (Red Hat)
+- **Správny je iba posledný agent, ktorého dal NetBox.** Starší, zmenený alebo bez odtlačku spustí poplach: výkričník, audit a mail
+- Kým agent nesedí, NetBox z toho servera **nič neukladá a nič mu neposiela**, iba správneho agenta, sám a bez kliknutia. Vidno posledné dobré údaje s dátumom
+- Keď je správny agent späť, NetBox **porovná server s posledným dobrým stavom** a vypíše, čo pribudlo, ubudlo a zmenilo sa: účty, práva, kľúče, heslá, balíky, služby, porty, súbory, ktoré spúšťa root, nastavenia prihlásenia a systémové programy. Nič sa samo nemaže, tlačidlo **Akceptovať zmeny** chce PIN
+- Aktualizácia, ktorá sa nepodarí, poplach nespustí. Obnova zo starej zálohy sa napíše ako obnova
 - **Treba aktualizovať agenta**

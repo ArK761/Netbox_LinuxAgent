@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.77"
+VERSION = "0.9.78"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -4459,7 +4459,179 @@ class Here:
 HERE = Here()
 
 
+# ---------------------------------------------------------------- fingerprints of this server (owner, 0.9.78); only reading
+# When a wrong agent ran here, NetBox compares the server with what it knew before. Only fingerprints with a key of this server leave it, never a text.
+
+LOGIN_FILES = ("/etc/ssh/*", "/etc/ssh/*/*", "/etc/sudoers", "/etc/sudoers.d/*", "/etc/pam.conf", "/etc/pam.d/*", "/etc/security/*", "/etc/security/*/*", "/etc/profile", "/etc/profile.d/*",
+               "/etc/bash.bashrc", "/etc/bashrc", "/etc/environment", "/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/ld.so.conf.d/*", "/etc/nsswitch.conf", "/etc/rc.local", "/etc/rc.d/rc.local",
+               "/etc/init.d/*", "/etc/systemd/system/*", "/etc/systemd/system/*/*", "/etc/modules-load.d/*", "/etc/modprobe.d/*", "/etc/udev/rules.d/*", "/etc/shells",
+               "/root/.bashrc", "/root/.profile", "/root/.bash_profile", "/root/.bash_login", "/root/.ssh/rc", "/root/.ssh/environment")
+CORE_FILES = tuple(d + x for d in ("/usr/bin/", "/usr/sbin/") for x in ("sshd", "sudo", "su", "login", "passwd", "bash", "dash", "sh", "ls", "ps", "ss", "top", "find", "netstat", "crontab", "systemctl", "journalctl",
+                                                                       "cron", "crond", "dpkg", "rpm", "apt-get", "dnf", "python3", "sha256sum")) + (
+    "/usr/lib/systemd/systemd", "/usr/lib/openssh/sshd-session", "/usr/libexec/openssh/sshd-session", "/lib/*/security/*.so", "/usr/lib64/security/*.so", "/lib*/*/libpam.so.0", "/usr/lib64/libpam.so.0")
+OWN_FILES = ("/usr/local/sbin/netbox-linux-agent", "/usr/local/sbin/netbox-linux-agent.old", "/usr/local/sbin/netbox-linux-agent.new")
+PRINT_MAX = 128 << 20
+
+
+def nice(cmd, timeout):
+    return run(["nice", "-n", "19"] + cmd, timeout)
+
+
+def packages_of(paths):
+    """{path: package} of many files at once; /usr/bin/x may be written down as /bin/x."""
+    names, res = {}, {}
+    for x in paths:
+        for y in {x, os.path.realpath(x)}:
+            for z in {y, y[4:] if y.startswith(("/usr/bin/", "/usr/sbin/", "/usr/lib")) else y, "/usr" + y if y.startswith(("/bin/", "/sbin/", "/lib")) else y}:
+                names.setdefault(z, set()).add(x)
+    if manager() == "apt":
+        for path in glob.glob("/var/lib/dpkg/info/*.list"):
+            for line in set(read(path, 1 << 25).split("\n")) & set(names):
+                for x in names[line]:
+                    res[x] = os.path.basename(path)[:-5].split(":")[0]
+    elif manager() == "dnf":
+        for line in run(["rpm", "-qa", "--qf", "[%{FILENAMES}\t%{=NAME}\n]"], 300)[1].splitlines():
+            path, _, name = line.partition("\t")
+            for x in names.get(path, ()):
+                res[x] = name
+    return res
+
+
+class Prints:
+    """light = files, passwords and units, after every list for NetBox; deep = setuid files and the check of packages, once a day by a thread of its own, or when NetBox asks."""
+
+    def __init__(self):
+        self.cache, self.packages, self.setuid, self.verify = {}, ((), {}), None, None
+        self.began, self.deep_at, self.stamp = time.monotonic(), None, None
+        self.asked = self.done = ""
+        self.busy = self.due = False
+
+    @staticmethod
+    def key():
+        path = os.path.join(STATE_DIR, "prints.key")
+        key = read(path).strip()
+        if not re.match(r"^[0-9a-f]{64}\Z", key):
+            key = secrets.token_hex(32)
+            put(path, key.encode())
+        return bytes.fromhex(key)
+
+    def file(self, path, key):
+        """Fingerprint of a file, read only when the file system says it is another one."""
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                return ""
+            now = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            if self.cache.get(path, ("",))[0] != now:
+                mac = hmac.new(key, digestmod=hashlib.sha256)
+                with open(path, "rb") as f:
+                    left = PRINT_MAX
+                    while left > 0:
+                        part = f.read(1 << 20)
+                        if not part:
+                            break
+                        mac.update(part)
+                        left -= len(part)
+                mac.update(b"%d %d %o" % (st.st_size, st.st_uid, stat.S_IMODE(st.st_mode)))
+                self.cache[path] = (now, mac.hexdigest()[:32])
+            return self.cache[path][1]
+        except OSError:
+            return ""
+
+    def light(self):
+        key, kinds = self.key(), {}
+        for x in sorted({y for p in CORE_FILES for y in glob.glob(p)}):
+            kinds[x] = "core"
+        for _who, x in root_runs():
+            moves = x.startswith(("/var/lib/", "/var/cache/", "/var/spool/")) and not x.endswith((".sh", ".py", ".pl")) and not os.access(x, os.X_OK)  # data
+            if not moves and not x.startswith("/etc/cron") and not x.endswith(".timer"):  # cron and timers: plans_now
+                kinds.setdefault(x, "run")
+        for x in sorted({y for p in LOGIN_FILES for y in glob.glob(p)}):
+            if not x.endswith(".timer") and not os.path.islink(x):
+                kinds[x] = "login"
+        files = {x: self.file(x, key) for x in sorted(kinds)[:5000] if x not in OWN_FILES}
+        files = {x: h for x, h in files.items() if h}
+        self.cache = {x: v for x, v in self.cache.items() if x in files}
+        now = (package_db(), tuple(files))
+        if self.packages[0] != now:
+            self.packages = (now, packages_of(files))
+        secret = lambda text: hmac.new(key, text.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()[:32]  # noqa: E731
+        rows = [x.split(":") for x in read("/etc/shadow", 1 << 20).splitlines()]
+        units = {}
+        if os.path.isdir("/run/systemd/system"):
+            for line in run(["systemctl", "list-unit-files", "--state=enabled,enabled-runtime,linked", "--no-legend", "--plain", "--no-pager"])[1].splitlines():
+                p = line.split()
+                if len(p) > 1 and not p[0].endswith(".timer"):
+                    units[p[0]] = p[1]
+        clean = lambda x: x.encode("utf-8", "backslashreplace").decode()  # noqa: E731
+        return {"files": {clean(x): [h, kinds[x], self.packages[1].get(x, "")] for x, h in files.items()},
+                "pw": {p[0]: secret(p[1].lstrip("!")) for p in rows if len(p) > 1 and p[1].strip("!*")}, "units": dict(sorted(units.items())[:2000])}
+
+    def look(self, ask=""):
+        """Is it time for the deep part? ask = NetBox wants it new, now."""
+        now, stamp = time.monotonic(), package_db()
+        if self.busy:
+            return
+        if ask and ask != self.asked or not ask and now - self.began > 120 and (self.deep_at is None or now - self.deep_at > 86400 or stamp != self.stamp and now - self.deep_at > 3600):
+            self.busy, self.stamp = True, stamp
+            self.asked = ask or self.asked
+            threading.Thread(target=self.deep, args=(self.asked,), daemon=True).start()
+
+    def deep(self, ask):
+        try:
+            self.setuid, self.verify = self.find_setuid(), self.check_packages()
+        except Exception as e:  # noqa: BLE001 - NetBox is told that it was not done
+            log("fingerprints: %s: %s" % (type(e).__name__, e))
+            self.setuid = self.verify = None
+        self.deep_at, self.done, self.due, self.busy = time.monotonic(), ask, True, False
+
+    @staticmethod
+    def find_setuid():
+        """{path: rights and owner} of the files that run with the rights of somebody else, on the disks of this server."""
+        tops = ["/"]
+        for line in read("/proc/mounts", 1 << 20).splitlines():
+            p = line.split()
+            if len(p) > 3 and p[2] in DISK_TYPES and p[1] != "/" and "nosuid" not in p[3].split(","):
+                tops.append(p[1].replace("\\040", " "))
+        skip = [y for x in CONTAINER_DIRS for y in ("-o", "-path", x)][1:]
+        res = {}
+        for top in sorted(set(tops))[:50]:
+            if top.startswith(CONTAINER_DIRS):
+                continue
+            code, out = nice(["find", top, "-xdev", "("] + skip + [")", "-prune", "-o", "-type", "f", "-perm", "/6000", "-printf", "%m %u:%g %p\\n"], 1800)
+            if code == 127:
+                return None
+            for line in out.splitlines():
+                p = line.split(" ", 2)
+                if len(p) == 3 and p[2].startswith("/"):
+                    res[p[2]] = p[0] + " " + p[1]
+        return dict(sorted(res.items())[:2000])
+
+    @staticmethod
+    def check_packages():
+        """{path: "changed" or "missing"} of files that are other than their package brought them; files of settings are not counted."""
+        code, out = nice(["dpkg", "--verify"] if manager() == "apt" else ["rpm", "-Va", "--nodeps", "--noscripts"], 1800)
+        if code == 127:
+            return None
+        rows = re.findall(r"^(missing|[\w.?]{8,9})\s+(?:([a-z])\s+)?(/.*?)(?: \(.*\))?$", out, re.M)
+        res = {path: "missing" if what == "missing" else "changed" for what, mark, path in rows if mark not in ("c", "d", "g", "l", "r") and (what == "missing" and not path.startswith(("/usr/share/man", "/usr/share/doc", "/usr/share/locale", "/usr/share/info")) or what[2] == "5")}
+        return dict(sorted(res.items())[:2000])
+
+
+PRINTS = Prints()
+
+
 PACKAGE_DB = ("/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
+
+
+def package_db():
+    out = []
+    for p in PACKAGE_DB:
+        try:
+            out.append((p, os.stat(p).st_mtime))
+        except OSError:
+            pass
+    return out
 
 
 def package_stamp():
@@ -5472,6 +5644,7 @@ class Agent:
         inv = inventory(force)
         self.post("inventory/", inv)
         self.packages_at = stamp
+        PRINTS.due = True
         self.send_offers()
         log("inventory sent: %d packages, %d updates" % (len(inv["packages"]), sum(1 for p in inv["packages"] if p["new"])))
         return inv
@@ -5571,6 +5744,7 @@ class Agent:
         progress("")
         try:
             if job["action"] == "refresh":
+                PRINTS.deep_at, PRINTS.began = None, -1000  # everything again, the setuid files too
                 inv = self.send_inventory(force=True)
                 return ("failed" if inv["repo_error"] else "ok"), inv["repo_error"]
             if job["action"] == "update_agent":
@@ -5748,9 +5922,33 @@ class Agent:
                 self.events_error = str(e)
         if isinstance(ans.get("plans"), dict):  # not from an older NetBox
             self.look_plans(ans["plans"], ans.get("job"))
+        if isinstance(ans.get("prints"), dict):  # not from an older NetBox
+            self.look_prints(ans["prints"])
         if ans.get("job"):
             return self.handle(ans["job"]) or 1  # maybe another job waits
         return min(max(int(ans.get("interval", 60)), 10), 3600)
+
+    prints_asked = prints_error = ""
+
+    def look_prints(self, want):
+        """The fingerprints of this server, sent when NetBox has others or asks for new ones (somebody had changed the agent)."""
+        try:
+            ask = want["ask"] if isinstance(want.get("ask"), str) else ""
+            PRINTS.look(ask)
+            if not PRINTS.due and (not ask or ask == self.prints_asked):
+                return
+            PRINTS.due = False
+            done, data = PRINTS.done, PRINTS.light()
+            data.update(setuid=PRINTS.setuid, verify=PRINTS.verify)
+            digest = plan_digest(data)
+            if digest != want.get("digest") or ask:
+                self.post("prints/", dict(data, digest=digest, asked=ask, deep=done))
+            self.prints_asked, self.prints_error = ask, ""
+        except Exception as e:  # noqa: BLE001 - everything else must work without it
+            PRINTS.due = True
+            if str(e) != self.prints_error:
+                log("the fingerprints were not sent: %s: %s" % (type(e).__name__, e))
+            self.prints_error = str(e)
 
     plans, plans_error = None, ""
 
