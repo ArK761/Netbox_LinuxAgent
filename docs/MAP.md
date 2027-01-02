@@ -93,6 +93,24 @@ stránka → `queue()` vo views.py (jediný strážca: test. server, zamrazený 
 
 Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT_ACTIONS`, prípadne `TEST_ACTIONS`, text v `templatetags`, audit, test. Zmena agenta = nová `VERSION` a sha256 v `tests/test_agent.py`.
 
+### Základné akcie
+
+Ostatné (`cron_*`, `user_*`, `login_*`, `backup_*`, `prog_*`, `sys_fix`, `sudo_set`, `root_*`) sú pri svojej časti nižšie.
+
+| Akcia | Čo robí |
+|---|---|
+| `refresh` | načíta údaje zo servera znova |
+| `update_all`, `update_security`, `update_packages` | aktualizuje všetko, iba bezpečnostné opravy, iba vybrané balíky |
+| `dist_check` → `dist_upgrade` | zistí, čo by spravil dist-upgrade (nič nemení) → spustí ho |
+| `reboot` | reštartuje server |
+| `update_agent` | aktualizuje agenta |
+| `base_check` → `base_apply` | kontrola pri Inštalovať / Odinštalovať (nič nemení) → Použiť |
+| `source_set`, `source_off` | pridá alebo zmení zdroj balíkov, vypne ho |
+| `key_add`, `key_remove`, `key_pause`, `key_resume` | pridá, odoberie, pozastaví a obnoví SSH kľúč |
+| `user_lock`, `user_unlock` | zablokuje a odblokuje účet |
+| `login_root` | dá alebo zoberie človeku právo prejsť do roota |
+| `login_set` | ako dlho si server pamätá kód z mobilu a PIN (`login_hours`, `root_hours`) |
+
 ## Server: pridanie, stráženie, reštart (0.9.37)
 
 - **Kto:** servery pridáva a odoberá iba správca (UserPIN → Chránené oblasti → Linux Agent → profil **Administrator**). „Potvrdiť“, „Je to tento“ a zmazanie servera chcú PIN v riadku (`accounts.confirm_server`). Ostatní majú Read. Kto má v NetBoxe právo iba na niektoré servery, iné nevidí (`accounts.servers_of`).
@@ -112,7 +130,7 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
   - **Úloha ukazuje iba to, čo sa naozaj zmení** (majiteľ, 0.9.72): „Odinštaluje: …“, „Nainštaluje: …“ (`Job.changes`, `Job.plan` z poslednej kontroly), nie celé želanie
   - **Kontrola povie, čo sa malo odinštalovať a čo našla** (majiteľ, 0.9.75): čo na serveri nie je, je napísané aj s podobnými balíkmi, ktoré tam sú (`not_here`), nikdy nie zelené „Hotovo“. PIN sa pýta až pri Použiť, kontrola nič nemení
   - **Každý server sa môže líšiť** (majiteľ, 0.9.62): záložka **Inštalovať / Odinštalovať** pri serveri (majiteľ, 0.9.63: všetko pre jeden server je pri ňom), `servers/<pk>/base/`, `server_equipment.html` → `Server.base_own` (navyše nainštalovať, navyše odinštalovať, tu nerobiť, vlastný čas, čas neriešiť) a `Server.mirror`. Výsledné želanie počíta iba `Server.base_want`, vlastné má prednosť
-  - **Odinštalovať** hocičo (majiteľ, 0.9.62, **na všetkých serveroch od 0.9.70**): balík, službu aj binárku, agent nájde jej balík (`find_package`). Skontrolovať ukáže presný zoznam (`drop`), Použiť pýta **iba PIN** (majiteľ, 0.9.71; kód z mobilu bol návrh, nie požiadavka) raz za všetky označené servery a agent neodstráni nič, čo v zozname nebolo. Nastavenia programu ostanú (`apt remove`, nikdy purge), súbor bez balíka agent nemaže
+  - **Odinštalovať** hocičo (majiteľ, 0.9.62, **na všetkých serveroch od 0.9.70**): balík alebo službu zo zoznamu toho, čo na serveri je (majiteľ, 0.9.76; dovtedy aj napísanú binárku), agent nájde balík služby (`find_package`). Skontrolovať ukáže presný zoznam (`drop`), Použiť pýta **iba PIN** (majiteľ, 0.9.71; kód z mobilu bol návrh, nie požiadavka) raz za všetky označené servery a agent neodstráni nič, čo v zozname nebolo. Nastavenia programu ostanú (`apt remove`, nikdy purge), súbor bez balíka agent nemaže
   - nikdy: `KEEP_PACKAGES` (jadro, systemd, SSH, sudo, PAM, Python, cron, apt, sieť, disky), balíky, ktoré distribúcia volá essential alebo required, shelly účtov a to, čo sa má podľa výbavy nainštalovať; platí to aj pre balíky, ktoré by zmizli s nimi
 - **Pridanie:** príkaz dá na server iba malú inštalačku (bash v `agent/install.sh`) → `enroll/` ohlási meno a systém a čaká → Potvrdiť s PIN-om → odpoveď nesie token a odtlačok → stiahne sa celý agent (`self/`), overí sa a inštalačku nahradí. Keď sa to nepodarí, dôvod vidno na stránke servera (`system.problem`). Kým sa server k NetBoxu nedostane, dôvod napíše na obrazovku servera: prvý riadok `curl`, pri chybe 60 že neverí certifikátu (0.9.61). Najviac 5 čakajúcich z jednej adresy, čakajúci bez kontaktu zmizne po dni.
 - **Token** v databáze nie je: je tam iba náhodné číslo, token sa z neho vyrobí so `SECRET_KEY` (`Server.next_token`).
