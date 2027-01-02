@@ -1,5 +1,10 @@
-# 0.9.76
+# 0.9.77
 
-- Pri **Odinštalovať** je iba to, čo na serveri naozaj je. Vlastný názov sa nedá napísať a starý uložený názov, ktorý na serveri nie je, sa už neponúka
-- Účet, ktorý **ostal po odinštalovanom programe**, je v Prístupe označený a dá sa zmazať košom v riadku (PIN a kód z mobilu). Zatiaľ iba na testovacích serveroch. Agent pred tým overí, že ho nič nepotrebuje, a súbory nemaže
+- **Stráženie plánovaných úloh**: cron, `cron.daily` a podobné, crony účtov, časovače systemd a jednorazové úlohy `at`. Keď ich niekto zmení priamo na serveri, v NetBoxe svieti výkričník: čo pribudlo, čo ubudlo, kedy a kto bol prihlásený. Tlačidlá **Vrátiť späť** a **Akceptovať zmenu**, obe s PIN-om
+- **Jeden mail za server** s časovou osou zmien, predvolene 3 hodiny po prvej zmene (Nastavenia). Chodí iba ľuďom vybraným na stránke Mail
+- `sudo -i` si vypýta PIN v každej novej relácii. V tej istej si ho server pamätá ako doteraz
+- Po prihlásení na server je rámček, čo sa s účtom dialo od posledného prihlásenia
+- Keď sa PIN človeka zmení druhýkrát v ten istý deň, dostane mail
+- Dva čakajúce servery s rovnakým menom majú červené upozornenie
+- Dajú sa nainštalovať aj programy s veľkým písmenom v názve (Red Hat)
 - **Treba aktualizovať agenta**

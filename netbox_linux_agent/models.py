@@ -79,6 +79,7 @@ class Settings(models.Model):
     pin_text = models.TextField(blank=True, default="")  # "" = the text of the plugin (persons.py)
     key_text = models.TextField(blank=True, default="")
     pin_history = models.PositiveSmallIntegerField(default=PIN_MANY[2], validators=[MinValueValidator(PIN_MANY[0]), MaxValueValidator(PIN_MANY[1])])  # so many last own PINs must not come again (owner, 0.9.50)
+    plans_hours = models.PositiveSmallIntegerField(default=3, validators=[MinValueValidator(1), MaxValueValidator(168)])  # plans.py: so long after the first change the mail goes
     keep_days = models.PositiveIntegerField(default=365, validators=[MinValueValidator(1), MaxValueValidator(3650)])  # personal data of an ended person
 
     class Meta:
@@ -158,6 +159,7 @@ class Server(models.Model):
     cron_plan = models.JSONField(default=dict, blank=True, editable=False)  # what cron_check found + params + backup
     cron_files = models.JSONField(default=list, blank=True, editable=False)  # the files of cron as they are: [{file, text, lines: what may be deleted}]
     ports = models.JSONField(default=list, blank=True, editable=False)
+    plans_bad = models.PositiveIntegerField(default=0, editable=False)  # plans.py: so many things planned on the server are other than accepted
     stamp = models.PositiveBigIntegerField(default=0, editable=False)  # restored.py
     restored = models.JSONField(default=dict, blank=True, editable=False)
     reboot_required = models.BooleanField(default=False, editable=False)
@@ -229,6 +231,12 @@ class Server(models.Model):
         while (f"{base}-{n}" if n > 1 else base) in names:
             n += 1
         return f"{base}-{n}" if n > 1 else base
+
+    @property
+    def twins(self):
+        """For a waiting server: another one waits under the same host name, one of them may be false (owner, 0.9.77)."""
+        host = self.system.get("hostname", "").lower()
+        return bool(host) and Server.objects.filter(status="pending", system__hostname__iexact=host).exclude(pk=self.pk).exists()
 
     @property
     def same_host(self):
@@ -320,11 +328,28 @@ class Package(models.Model):
         return self.name
 
 
+class ServerPlans(models.Model):
+    """What starts by the clock on a server (plans.py). items = {name: {h: fingerprint, kind, text without passwords, ...}}"""
+    server = models.OneToOneField(Server, on_delete=models.CASCADE, related_name="plans")
+    salt = models.CharField(max_length=32)  # of the fingerprints
+    now_digest = models.CharField(max_length=32, blank=True)
+    ok_digest = models.CharField(max_length=32, blank=True)
+    now = models.JSONField(default=dict, blank=True)
+    ok = models.JSONField(default=dict, blank=True)  # what the administrator accepted
+    start = models.JSONField(default=dict, blank=True)  # before the first change of the next mail
+    log = models.JSONField(default=list, blank=True)  # changes for the next mail
+    waiting = models.JSONField(default=list, blank=True)  # changes on the server nobody has accepted
+    since = models.DateTimeField(null=True, blank=True)  # the first change of the next mail
+
+    def __str__(self):
+        return f"{self.server}"
+
+
 class Job(models.Model):
     objects = RestrictedQuerySet.as_manager()
     # THE ONLY actions; the agent has the same list (tests compare them)
     ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+               "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "plans_back", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
     ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")  # only through accounts.py: administrator + PIN
     BASE_ACTIONS = ("base_check", "base_apply")  # only from the page of the basic equipment
     CRON_ACTIONS = ("cron_check", "cron_apply", "cron_restore", "cron_drop")  # only from the page of cron; all but the check with the PIN
@@ -403,7 +428,7 @@ class Job(models.Model):
 
         if can_manage(user):
             return cls.objects.all()
-        return cls.objects.restrict(user, "view").filter(server__in=Server.objects.restrict(user, "view")).exclude(action__in=cls.ACCOUNT_ACTIONS + cls.CRON_ACTIONS)
+        return cls.objects.restrict(user, "view").filter(server__in=Server.objects.restrict(user, "view")).exclude(action__in=cls.ACCOUNT_ACTIONS + cls.CRON_ACTIONS + ("plans_back",))
 
 
 class AuditEvent(models.Model):

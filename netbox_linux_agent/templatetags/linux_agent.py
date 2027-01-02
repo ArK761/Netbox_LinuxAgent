@@ -183,7 +183,7 @@ def action(value):
             "backup_delete": _t("Zmazať zálohu účtu", "Delete the backup of an account"),
             "user_lock": _t("Zablokovať používateľa", "Lock a user"), "user_unlock": _t("Odblokovať používateľa", "Unlock a user"),
             "base_check": _t("Kontrola: inštalovať / odinštalovať", "Check: install / uninstall"), "base_apply": _t("Inštalovať / Odinštalovať", "Install / Uninstall"),
-            "cron_check": _t("Kontrola cronu", "Check of cron"), "cron_apply": _t("Zápis do cronu", "Writing to cron"), "cron_drop": _t("Zmazať riadok z cronu", "Delete a line of cron"), "cron_restore": _t("Cron vrátiť späť", "Cron back as it was"),
+            "plans_back": _t("Vrátiť plánované úlohy späť", "Put planned jobs back"), "cron_check": _t("Kontrola cronu", "Check of cron"), "cron_apply": _t("Zápis do cronu", "Writing to cron"), "cron_drop": _t("Zmazať riadok z cronu", "Delete a line of cron"), "cron_restore": _t("Cron vrátiť späť", "Cron back as it was"),
             "source_set": _t("Pridať zdroj balíkov", "Add a source of packages"), "source_off": _t("Vypnúť zdroj balíkov", "Switch off a source of packages"),
             "dist_check": _t("Kontrola dist-upgrade", "Check dist-upgrade"), "dist_upgrade": "dist-upgrade", "reboot": _t("Reštart servera", "Server reboot"), "refresh": _t("Načítať znova", "Refresh"), "update_all": _t("Aktualizovať všetko", "Update everything"),
             "update_security": _t("Bezpečnostné aktualizácie", "Security updates"),
@@ -240,7 +240,7 @@ def event(e):
         "person_call": _t("Telefonát: overenie prvej polovice aktivačného kódu", "Call: check of the first half of the activation code"), "person_verified": _t("Mail osoby je overený", "Mail of the person verified"),
         "person_own_key": _t("Osoba dodala vlastný kľúč", "The person gave an own key"), "person_end": _t("Osoba ukončená", "Person ended"), "person_reopen": _t("Osoba znova otvorená", "Person opened again"),
         "person_texts": _t("Zmenené maily osobám", "Mails for persons changed"),
-        "cron_saved": _t("Cron uložený v NetBoxe", "Cron saved in NetBox"), "cron_deleted": _t("Cron zmazaný z NetBoxu", "Cron deleted from NetBox"), "cron_refused": _t("Cron: zlý PIN alebo kód", "Cron: wrong PIN or code"),
+        "cron_saved": _t("Cron uložený v NetBoxe", "Cron saved in NetBox"), "cron_deleted": _t("Cron zmazaný z NetBoxu", "Cron deleted from NetBox"), "seen_plans": _t("Zmena v plánovaných úlohách", "Change of what is planned"), "plans_ok": _t("Zmena v plánovaných úlohách akceptovaná", "Change of what is planned accepted"), "cron_refused": _t("Cron: zlý PIN alebo kód", "Cron: wrong PIN or code"),
         "source_saved": _t("Zdroj balíkov uložený", "Source of packages saved"), "source_deleted": _t("Zdroj balíkov zmazaný z NetBoxu", "Source of packages deleted from NetBox"),
         "source_refused": _t("Pridanie zdroja odmietnuté (PIN alebo 2FA)", "Adding of a source refused (PIN or 2FA)"),
         "base_settings": _t("Zmenené, čo inštalovať / odinštalovať", "What to install / uninstall changed"),
@@ -275,7 +275,7 @@ def event(e):
         "seen_unlocked": _t("Na serveri je odblokovaný používateľ", "User unlocked on the server"),
         "seen_key_new": _t("Na serveri pribudol SSH kľúč", "New SSH key on the server"), "seen_key_gone": _t("Na serveri zmizol SSH kľúč", "SSH key gone from the server"),
         "seen_key_paused": _t("Na serveri je pozastavený SSH kľúč", "SSH key paused on the server"), "seen_key_resumed": _t("Na serveri je obnovený SSH kľúč", "SSH key resumed on the server"),
-        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_own_pin": _t("Človek si zvolil nový PIN", "The person chose a new PIN"), "own_pin_late": _t("Nepustený: najprv treba PuTTY (PIN alebo 2FA)", "Not let in: PuTTY first (PIN or 2FA)"), "own_pin_reset": _t("Reset PIN", "Reset PIN"), "own_pin_many": _t("Zmenené, koľko posledných PIN-ov sa nesmie opakovať", "Changed how many last PINs must not come again"), "seen_agent_changed": _t("Niekto zmenil súbor agenta", "Somebody changed the file of the agent"), "alarm_closed": _t("Zmena agenta vybavená", "Change of the agent closed"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
+        "seen_reboot": _t("Server sa reštartoval", "The server was rebooted"), "seen_own_pin": _t("Človek si zvolil nový PIN", "The person chose a new PIN"), "own_pin_again": _t("PIN zmenený druhýkrát v ten istý deň", "The PIN changed for the second time in one day"), "own_pin_late": _t("Nepustený: najprv treba PuTTY (PIN alebo 2FA)", "Not let in: PuTTY first (PIN or 2FA)"), "own_pin_reset": _t("Reset PIN", "Reset PIN"), "own_pin_many": _t("Zmenené, koľko posledných PIN-ov sa nesmie opakovať", "Changed how many last PINs must not come again"), "seen_agent_changed": _t("Niekto zmenil súbor agenta", "Somebody changed the file of the agent"), "alarm_closed": _t("Zmena agenta vybavená", "Change of the agent closed"), "seen_agent": _t("Zmenila sa verzia agenta", "Agent version changed"),
         "seen_restored": _t("Server bol obnovený zo starej zálohy", "The server was restored from an old copy"), "restored_closed": _t("Obnova servera vybavená", "Restore of the server closed"),
         "accounts_on": _t("Zapnutá správa účtov na serveri", "Managing of accounts switched on"),
         "accounts_off": _t("Vypnutá správa účtov na serveri", "Managing of accounts switched off"),
@@ -429,7 +429,7 @@ def cron_why(value):
 def missing_program(value):
     """The program that is not on the server; its package is said by the filter package."""
     code, _, x = value.partition(" ")
-    return x if code == "missing" and re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x) else "cron" if code == "no_cron" else ""
+    return x if code == "missing" and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}", x) else "cron" if code == "no_cron" else ""
 
 
 @register.filter

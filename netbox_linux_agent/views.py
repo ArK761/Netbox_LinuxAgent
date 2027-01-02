@@ -22,7 +22,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 
-from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, offers, ops, ownpin, persons, restored, rootpw, times
+from . import access, accounts, audit, backups, companies, envelope, keylines, logins, mailer, offers, ops, ownpin, persons, plans, restored, rootpw, times
 from .agent_file import FetchError, fetch_latest
 from .forms import (BaseEquipmentForm, BaseOwnForm, CalendarForm, CaretakerForm, CronForm, EnvelopeForm, HoursForm, MailForm, OwnerForm, PersonForm, PersonKeyForm, PersonMailForm, PersonTextsForm, ServerForm, SettingsForm, SourceForm, RootPasswordForm,
                     mirror_url, mirrors)
@@ -143,7 +143,7 @@ def queue(server, action, packages, request, params=None, line=False, confirmed=
             return None, t("Zatiaľ to ide iba na testovacích serveroch.", "For now it works only on test servers.")
         if action in Job.ACCOUNT_ACTIONS and action not in ops.FREE and (params or {}).get("user") in now.frozen and not (ended and action == "key_pause" or confirmed and action in ("prog_inner", "prog_who")):
             return None, t("Prevádzkový účet je zamrazený. Najprv ho odomkni na záložke s kladivkom.", "The operational account is frozen. Unlock it first in the tab with the hammer.")
-        if action in ("user_delete", "user_leftover", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore", "cron_drop") and not confirmed:
+        if action in ("user_delete", "user_leftover", "backup_open", "backup_restore", "backup_delete", "prog_add", "prog_inner", "prog_who", "sudo_set", "cron_apply", "cron_restore", "cron_drop", "plans_back") and not confirmed:
             return None, t("Treba PIN a 2FA.", "PIN and 2FA are needed.")
         if action == "base_apply" and (params or {}).get("remove") and now.base.get("drop") and not confirmed:  # uninstalling (owner, 0.9.62; on all servers since 0.9.70)
             return None, t("Treba PIN.", "The PIN is needed.")
@@ -2006,7 +2006,7 @@ class BaseEquipmentView(PluginView):
         for srv in servers:
             for x in srv.services:
                 names.setdefault(x["name"].removesuffix(".service"), x["name"].removesuffix(".service") + " – " + t("služba", "a service"))
-        return [(k, v) for k, v in names.items() if re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", k)]
+        return [(k, v) for k, v in names.items() if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}", k)]
 
     @staticmethod
     def one(pk):
@@ -2095,7 +2095,7 @@ class CronView(PluginView):
             r, entries = self.row(srv), srv.cron_entries_here()
             if r["b"]:  # one line for one name
                 r["b"] = {**r["b"], "rows": [{**x, "entry": next((y for y in entries if y.name == x["name"]), None)} for x in r["b"]["rows"]]}
-            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": r, "problems": [x for x in srv.crons if x["problem"] and x["file"] not in {f["file"] for f in srv.cron_files if f.get("lines")}],
+            return render(request, TPL + "server_cron.html", {"server": srv, "tab": "cron", "job": srv.active_job, "admin": True, "r": r, "plans": plans.page(srv), "problems": [x for x in srv.crons if x["problem"] and x["file"] not in {f["file"] for f in srv.cron_files if f.get("lines")}],
                                                               "files": [{"file": f["file"], "lines": self.lines(srv, f, entries)} for f in sorted(srv.cron_files, key=lambda x: x["file"] != "/etc/crontab")], "entries": entries})
         rows = [self.row(x) for x in Server.objects.filter(status="approved", enabled=True).order_by("-testing", "name")]
         entries = CronEntry.objects.filter(only=None).prefetch_related("servers")  # here only the common ones, the own ones are at their servers (owner, 0.9.68)
@@ -2134,6 +2134,22 @@ class CronView(PluginView):
             entry.delete()
         return why
 
+    def planned(self, request, srv, do, seen):
+        """The red mark (plans.py): accept what was changed on the server, or put everything back. Only the PIN (owner, 0.9.77)."""
+        if why := accounts.confirm(request, second=False):
+            audit.log("cron_refused", srv, request, do, ok=False)
+            return messages.error(request, why)
+        if do == "plans_ok":
+            rows = plans.accept(srv, seen)
+            if isinstance(rows, str):
+                return messages.error(request, rows)
+            for x in rows[:50]:
+                audit.log("plans_ok", srv, request, plans.short(x))
+            return messages.success(request, t("Zmena je akceptovaná. Na serveri sa nič nemenilo.", "The change is accepted. Nothing was changed on the server."))
+        params = plans.back_params(srv, seen)
+        why = t("Medzitým sa to zmenilo znova, pozri si to ešte raz.", "It has changed again meanwhile, look at it once more.") if not params else queue(srv, "plans_back", [], request, params, confirmed=True)[1]
+        messages.error(request, why) if why else messages.success(request, t("Vracia sa späť. Výsledok sa tu ukáže sám.", "Being put back. The result is shown here by itself."))
+
     @classmethod
     def check(cls, request, servers):
         """Looking changes nothing, so it starts by itself after saving."""
@@ -2144,7 +2160,7 @@ class CronView(PluginView):
         if name := request.POST.get("install"):  # one click: the missing program is installed, then cron is looked at again (JobView)
             number, _, name = name.partition(":")
             srv = get_object_or_404(Server.objects.filter(pk=pk) if pk else Server, pk=int(number) if number.isdecimal() else 0, status="approved")
-            if not re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", name):
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}", name):
                 raise Http404
             why = t("Najprv aktualizuj agenta.", "Update the agent first.") if version_of(srv.agent_version) < (0, 9, 65) else queue(srv, "base_apply", [], request, {"packages": [name], "time": "", "minutes": 5, "mirrors": {}, "must": True})[1]
             if why:
@@ -2157,6 +2173,9 @@ class CronView(PluginView):
                 messages.error(request, why)
             else:
                 messages.success(request, t("Maže sa. Výsledok sa tu ukáže sám.", "Being deleted. The result is shown here by itself."))
+            return redirect(request.get_full_path())
+        if pk and do in ("plans_ok", "plans_back"):
+            self.planned(request, get_object_or_404(Server, pk=pk, status="approved"), do, request.POST.get("now", ""))
             return redirect(request.get_full_path())
         if do not in ("check", "apply", "restore"):
             raise Http404

@@ -11,7 +11,7 @@ Schémy, závislosti súborov a všetky funkcie: [STRUCTURE.md](STRUCTURE.md).
 | Servery, detail so záložkami | `servers/`, `servers/<pk>/<tab>/` | ServersView, ServerView | servers, server_* | models |
 | **Prístup** (jediná záložka o ľuďoch a účtoch, 0.9.30) | `servers/<pk>/access/#acc-<účet>`, stará `…/users/` presmeruje | AccessView | server_access → `_accounts`, `_account_row`, `_account_more` | access (`everybody`, `root`), logins, persons |
 | Inštalovať / Odinštalovať jedného servera (záložka, 0.9.63) | `servers/<pk>/base/` | BaseEquipmentView | server_equipment → `_base_plan`, `_base_js` (spoločné s base_equipment) | catalog |
-| **Cron**: spoločný v menu, záložka jedného servera, jeden príkaz | `cron/`, `servers/<pk>/cron/`, `cron/add/`, `cron/<pk>/` | CronView, CronEntryView | cron, server_cron, cron_entry → `_cron_plan`, `_cron_name` | models (`cron_want`, `beaten`), services (`clean_cron`) |
+| **Cron**: spoločný v menu, záložka jedného servera, jeden príkaz | `cron/`, `servers/<pk>/cron/`, `cron/add/`, `cron/<pk>/` | CronView, CronEntryView | cron, server_cron, cron_entry → `_cron_plan`, `_cron_name` | models (`cron_want`, `beaten`), services (`clean_cron`), plans |
 | Ponuka balíkov pri písaní | `base/offers/`, `servers/<pk>/offers/` | OffersView | `_base_js` | offers |
 | Obálka (záložka) | `servers/<pk>/envelope/` | EnvelopeView | server_envelope | envelope, rootpw |
 | Obálka pre vybraného človeka, ktorý nie je správca; zobraziť heslo | `servers/<pk>/envelope/`, `…/envelope/show/` | EnvelopeMineView, RootPasswordShowView | server_envelope, root_password_show | envelope, rootpw |
@@ -74,7 +74,7 @@ Vpravo hore na každej stránke je verzia (`plugin_version`). Pod ňou rámček 
 
 Spoločný základ stránok o účtoch vo `views.py`: `AccountBase` (správca + PIN), `AccountOnServer` (jeden účet jedného servera).
 
-Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
+Hlavné tabuľky: `Server` → `Job`, `Package`, `RootPassword`, `AccountOwner` (čí je účet), `AccountBackup`, `CronEntry`, `SourceOnServer` (zdroj balíkov na serveri), `CompanyAccount` (účet firmy), `KeyLine` (šifrovaný riadok kľúča), `ServerPlans` (plánované úlohy servera: schválený a terajší stav). `Person` (jeden login) → `KeyOwner` (čí je kľúč), `AccountOwner`. Ten istý človek = rovnaký mail (`Person.twins`).
 
 ## Kde sa pýta kód z mobilu (2FA) a kto to chcel
 
@@ -88,6 +88,7 @@ Zapísané po 0.9.70: kód pri crone a odinštalovaní bol v mape omylom ako že
 | nový účet programu, Kto smie dnu, Iba zvnútra, Práva sudo | návrh |
 | vypnúť hlášku pre root, iný zdroj balíkov | návrh |
 | cron, odinštalovanie | iba PIN (majiteľ, 0.9.68 a 0.9.71) |
+| plánované úlohy: Vrátiť späť, Akceptovať zmenu | iba PIN (majiteľ, 0.9.77) |
 
 ## Cesta úlohy
 
@@ -97,7 +98,7 @@ Nová akcia = `ACTIONS` v agentovi a v `models.Job` (rovnaké poradie), `ACCOUNT
 
 ### Základné akcie
 
-Ostatné (`cron_*`, `user_*`, `login_*`, `backup_*`, `prog_*`, `sys_fix`, `sudo_set`, `root_*`) sú pri svojej časti nižšie.
+Ostatné (`cron_*`, `plans_back`, `user_*`, `login_*`, `backup_*`, `prog_*`, `sys_fix`, `sudo_set`, `root_*`) sú pri svojej časti nižšie.
 
 | Akcia | Čo robí |
 |---|---|
@@ -124,6 +125,15 @@ Ostatné (`cron_*`, `user_*`, `login_*`, `backup_*`, `prog_*`, `sys_fix`, `sudo_
   - V menu Cron sú pred Použiť vopred označené iba testovacie servery, prevádzkový označí správca sám
   - Poistky v agentovi: jeden program a jednoduché parametre, žiadny shell ani program, ktorý spúšťa iný, maže alebo mení práva (`CRON_BLOCKED`, aj cez odkaz), pod rootom iba súbor, ktorý smie meniť iba root (`root_only`). Nie je to úplná ochrana: aj bežný program vie ako root narobiť škodu, preto aspoň PIN
   - Chýbajúci program má tlačidlo **Nainštalovať** (majiteľ, 0.9.65: jeden klik; dovtedy iba vyplnilo políčko a nenainštalovalo nič): `base_apply` s `must` (čo sa nepodarí, je chyba), nič sa nedá odinštalovať, po úspechu sa cron sám znova skontroluje. Na tlačidle je **skutočný balík zo zoznamu toho servera** (`offers.package`, majiteľ, 0.9.66: `ntpsec-ntpdate`, nie príkaz `ntpdate`); bez zoznamu alebo bez zhody tlačidlo nie je. Pri ntpdate upozorní na iný časový démon; odinštalovanie je vecou Inštalovať / Odinštalovať
+- **Stráženie plánovaných úloh** (majiteľ, 0.9.77, všetky servery): `/etc/crontab`, `/etc/cron.d`, crony účtov, `/etc/anacrontab`, skripty v `cron.hourly` až `cron.monthly`, časovače systemd (zapnuté alebo bežiace) a úlohy `at`. Zoznam zakázaných programov v crone sa nemenil
+  - Cesta: agent `plans_now` pri každom kontakte → keď má NetBox iné odtlačky (`plans` v odpovedi na checkin), pošle `plans/` (`PlansView`) → `plans.save` → `ServerPlans` (`now` terajší, `ok` schválený) a `Server.plans_bad`. Prvý raz sa za správny berie stav, ktorý na serveri je
+  - Zmena na serveri = **červený výkričník** v zozname serverov a na záložke Cron, tam čo pribudlo a ubudlo, kedy a kto bol vtedy prihlásený cez SSH (`Here`, 2 minúty dozadu; viacerí = všetci). Keď to niekto na serveri vráti, výkričník zhasne sám, audit (`seen_plans`) ostane
+  - **Vrátiť späť** (iba PIN) → úloha `plans_back`: agent má celý schválený stav u seba (`/var/lib/netbox-linux-agent/plans.json`), overí ho odtlačkom z NetBoxu a urobí iba to, čo správca videl. Nový časovač vypne, nový súbor cronu vyprázdni, novému skriptu vezme právo spustiť, nový odkaz premenuje (bodka na začiatku), úlohu `at` zruší. Nič nemaže, kópia toho, čo tam bolo, je v `/var/backups/netbox-linux-agent/cron/plans-*.json`. Čo sa vrátiť nedá (súbor z balíka sa zmenil), to napíše a výkričník ostane
+  - **Akceptovať zmenu** (iba PIN): na serveri nič, terajší stav je správny
+  - Zmena úlohou z NetBoxu je správna hneď, výkričník nerobí, v maile a audite je s menom (`plans_after_job`; ručná zmena v tom istom súbore čaká ďalej, `plan_merge`)
+  - **Jeden mail za server** ľuďom zo stránky Mail, `Settings.plans_hours` (3) hodín po prvej zmene: časová os a výsledok (`mail_text`). Posiela sa pri kontakte, tichý server hodinová úloha; keď mail nejde, o hodinu znova
+  - NetBox nevidí: heslá (`no_secrets`), text skriptov (iba „zmenil sa obsah“), obsah jednotiek systemd. Odtlačok je so soľou z NetBoxu
+  - Nestráži: časovače `systemctl --user`, slučku vo vlastnej službe, zmenu, ktorú niekto do minúty vráti
 - **Cron, záložka pri serveri** (majiteľ, 0.9.63, iba správca): **hore čo sa zmení, kolízia s časovým démonom a tlačidlá** (to isté ako v menu Cron; majiteľ, 0.9.69), pod tým **presne text ako `cat /etc/crontab`** (majiteľ, 0.9.68), pod ním ostatné neprázdne súbory (`/etc/cron.d/`, crontaby účtov, `/etc/anacrontab`): agent `cron_texts` → `Server.cron_files`, `server_cron.html`. Časovače systemd sa neukazujú (boli pridané bez opýtania). Agent ďalej číta aj `cron.hourly` až `cron.monthly` (`crons` → `Server.crons`) a overí, či program na serveri je (`cron_problem`, hneď pri riadku; pri `cron.hourly` a podobných dole). Heslá skryje už agent (`no_secrets`); heslo napísané ako obyčajné slovo bez mena nespozná a nič zložitejšie sa na to nerobí (majiteľ). Zmenu cronu si všimne pri najbližšom kontakte (`package_stamp`)
 - **Inštalovať / Odinštalovať** (do 0.9.72 „Základná výbava“, majiteľ: strašný názov; v kóde ostáva `base`) (`base/`, `BaseEquipmentView`, `Settings.base_*`): čo má mať každý server. Ponuka pri písaní je zo serverov (nižšie), výber je `forms.Pick` + skript v `base_equipment.html`. **Pri Odinštalovať je iba to, čo na serveri naozaj je** (majiteľ, 0.9.76): vlastný názov sa nedá napísať ani poslať (`only_here`), skôr uložený názov, ktorý tam nie je, sa dá iba odobrať (`data-gone`). Binárka sa dá odinštalovať cez svoj balík
   - **Ponúka sa iba to, čo servery naozaj vedia nainštalovať** (majiteľ, 0.9.65; dovtedy ručne písaný zoznam ponúkal aj `ntpdate`, ktorý na Debiane 13 nie je). Agent (`can_install`, `send_offers`) pošle všetky názvy s krátkym popisom zo zoznamov, ktoré server už má, nič nesťahuje; iba keď sa zmenili a rovnaký systém iba raz (`Offers`, `Server.offers`, odtlačok). Hľadá `offers.find` podľa názvu, popisu aj programu vnútri (dig → `bind9-dnsutils`), adresy `base/offers/`, `servers/<pk>/offers/`. `catalog.py` dáva iba slovenské popisy. **Nikdy neponúkať názov, ktorý neprišiel zo servera**
@@ -188,13 +198,14 @@ Stavy kódu na serveri: `setup` čaká na telefonát, `open` povolené, `ready` 
 - **Šípka Späť** (0.9.36): každá stránka otvorená z účtu ju má vľavo hore nad nadpisom (`base.html`, premenná `back`) a vráti sa na ten istý rozbalený účet (`at_account`). Nová podstránka vždy pošle `back`. Osoba vie, odkiaľ prišla, z `?at=číslo servera`; bez neho sa vráti do Prístupov.
 - **NAJMENEJ KLIKNUTÍ** (po 0.9.29, platí pre každú stránku): čo sa robí s vecou, robí sa priamo pri nej. Zapnúť a vypnúť = prepínač v riadku, nie ďalšia stránka. Hľadať sa nemá nič, hlavné tlačidlo je jedno a vidno ho hneď. Žiadne vyskakovacie okná. PIN a 2FA ostávajú tam, kde sú, pýtajú sa v tom istom riadku.
 - **Aktivačný kód** (do 0.9.38 sa volal PIN) je na jedno použitie (0.9.23), 16 znakov, polovica mailom a polovica telefonátom. Pýta ho iba okno prvého nastavenia, raz pri každom nastavení kódu (nový účet, ďalší server, Reset 2FA, Reset konta). NetBox posiela serveru iba jeho pomalý odtlačok (`logins.pin_params`), nový bez nového kľúča robí `persons.one_pin`. V kóde sa polia volajú ďalej `pin_*`.
-- **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prihlásenie = kľúč + kód z mobilu + PIN, `sudo -i` = iba PIN. Z toho istého miesta si to server pamätá `Server.login_hours` (12), do roota `root_hours` (4), 0 = vždy.
+- **Vlastný PIN** je niečo iné, pozri „Vlastný PIN človeka“. Prvé prihlásenie z novej IP adresy = kľúč + kód z mobilu + PIN; z tej istej adresy potom `Server.login_hours` (12), najviac do nového PIN-u, stačí kľúč (rozhodnutie majiteľa: 2FA iba raz za čas). Miesto = IP adresa, nie počítač. `sudo -i` = iba PIN, **v každej novej relácii znova** (majiteľ, 0.9.77, `timestamp_type=tty`), v tej istej relácii si ho server pamätá `root_hours` (4). 0 = vždy. Bez terminálu (`ssh server sudo …`) sa nepamätá nič.
 - **Tlačidlá pri účte** (majiteľ, 0.9.39). Účet **človeka**: Kalendár, Reset 2FA, Reset PIN, **Poslať návod na PPK**, **Nový kľúč** (0.9.42), Reset konta, Komu patrí, Zablokovať účet, Zmazať účet. Pridať kľúč iba keď kľúč nemá. Prevádzkový a „Kto zodpovedá“ pri človeku nie sú, za svoj účet zodpovedá sám; správcovia, ktorí tam už boli, ostávajú. **Služby**: Pridať kľúč, **Prevádzkový** (0.9.51) a **Kto zodpovedá** (do 0.9.38 „Správcovia“, v kóde `caretakers`).
 - **Patrí pod** (0.9.39): pod menom človeka je Firma / Úsek / Oddelenie zo skupín kontaktov NetBoxu, všetky úrovne (`companies.under`). Nič sa neukladá: kto sa presunie v kontaktoch, presunie sa aj tu. Kto v kontaktoch nie je, má to napísané, nič sa neháda.
 - **Každý odoslaný mail je v audite** (majiteľ, 0.9.43): „Odišiel mail“, predmet, komu a kto to spustil. Text mailu, kód ani kľúč tam nikdy nie sú. Zapisuje to `mailer.send` samo, nový mail musí poslať `server=` alebo `person=`. Neodoslaný je „Mail neodišiel“ aj s dôvodom. Malý audit servera (`audit_of`) ukáže aj to, čo nepatrí jednému serveru, ale človeku, ktorý tam má účet: maily, nový kľúč, Reset PIN.
 - **Dva audity:** veľký pre všetko (menu Audit) a malý pri každom serveri (záložka Audit, 0.9.26). Oba čítajú tú istú tabuľku `AuditEvent`, filter je `audit_filter`.
 - **Päť zlých pokusov pri `sudo`** (PIN, aj po troch na jeden príkaz) = účet zablokovaný na 15 minút **a odpojený zo servera** (`kick_out` v agentovi, 0.9.26). Pri prihlasovaní cez ssh sa iba zablokuje, otvorené spojenia ostanú: kto má ukradnutý kľúč, nesmie odpájať majiteľa.
 - **Zablokovaný sa na kód vôbec nepýta** (0.9.31): kľúč otvorí iba okno (`blocked_text`, `time_hold`, ten istý stav `held` ako kalendár) s dôvodom, za koľko minút sa odblokuje a že má požiadať správcu. Otvorí ho `time_tick` sám alebo hneď `login_unblock`. Kým okno nie je nastavené, odmietne ho už PAM („gate“ vráti 1).
+- **Rámček „Od vášho posledného prihlásenia“** (majiteľ, 0.9.77): prihlásenia (čas, IP, s kódom alebo iba kľúč), zlý PIN a zlý kód, najviac 5 riadkov, rovnaké sú spočítané (`login_note`, `login_said`, `log` v `login.json`). Terajšie prihlásenie v ňom nie je, ukáže sa až pri ďalšom. Kto sa prihlási prvý, ten ho vidí; v audite ostane všetko. Iba okno s konzolou, WinSCP ho neukáže. Mail pri zlom PIN-e nie je, iba po piatich
 - **Každá hláška agenta pre človeka má rámček** (majiteľ, 0.9.61, stráži to test `PlainFrame`): pred prihlásením, v oknách, v ponuke, pri sudo aj pri odpájaní (`plain_frame`, bez farieb, iba ASCII, dlhý riadok sa zalomí). Bez rámčeka sú iba otázky (PIN, kód, áno/nie), zoznamy na výber, QR kód a výpis logu alebo aktualizácie
 - **Farby rámčekov** (`notice_frame`): odmietnuté prihlásenie = červený okraj, zelené vnútro; uvítanie po prihlásení = zelené; hláška pre root pred prihlásením bez farieb, ssh ich tam nepustí. Hláška po Reset PIN pred kódom z mobilu: rám bez farieb a iba zo znakov ASCII (`plain_frame`, 0.9.58), lebo `ssh` bez UTF-8 by ozdobné znaky vypísal ako čísla.
 - Päť zlých kódov zablokuje účet na 15 minút, nie adresu. Správca ho odblokuje hneď: záložka Prístup → Odblokovať (`login_unblock`, 0.9.25), kód, kľúč aj PIN ostávajú.
@@ -280,7 +291,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 | Kedy | Čo sa pýta |
 |---|---|
 | prihlásenie | najprv kód z mobilu, **potom zvlášť PIN**, nikdy nie naraz (majiteľ, 0.9.40). Zlý PIN: v tom istom spojení sa pýta už iba PIN. Kým si server miesto pamätá (12 h, najviac do nového PIN-u), nič |
-| `sudo -i` | iba PIN; pamätá sa 4 h, aj cez dennú zmenu PIN-u. Hneď sa zabudne po Reset PIN, Reset 2FA, Reset konta a pri novom kľúči (`forget_sudo`) |
+| `sudo -i` | iba PIN; v každej novej relácii znova, v tej istej sa pamätá 4 h, aj cez dennú zmenu PIN-u. Hneď sa zabudne po Reset PIN, Reset 2FA, Reset konta a pri novom kľúči (`forget_sudo`) |
 | prvé prihlásenie dňa | nový PIN dvakrát (`own_window`, spúšťa ho `/etc/profile.d`). Keď si server prihlásenie pamätal, najprv doterajší PIN. **Iba cez PuTTY alebo ssh**, WinSCP dovtedy nepustí (0.9.45) |
 | prvé prihlásenie vôbec | po QR kóde alebo po kóde z mobilu si ho zvolí |
 
@@ -292,6 +303,7 @@ Tretia poistka popri kľúči a kóde z mobilu, pre prípad ukradnutého mobilu 
 - Päť zlých pokusov dokopy (kód aj PIN) = 15 minút.
 - Slovo `Password:` pod výzvou na PIN píše systém (`pam_exec`), zmeniť sa nedá. Preto je nad ním naša veta.
 - **Reset PIN**: PIN správcu, mail človeku, servery do minúty zahodia PIN aj pamäť prihlásenia, takže sa server najprv opýta na kód z mobilu a potom si človek zvolí nový PIN. Reset 2FA PIN nechá. Reset konta, ukončenie človeka a zmazanie posledného účtu ho zrušia.
+- **PIN zmenený druhýkrát v ten istý deň** (majiteľ, 0.9.77): mail človeku (`ownpin.again`, kedy, krycie meno servera) a audit `own_pin_again`. Denná zmena a Reset PIN ho neposielajú
 - **Reset PIN odpojí otvorené spojenia účtu** (majiteľ, 0.9.49; dovtedy ostávali): PuTTY, WinSCP aj root vnútri, na každom serveri pri najbližšom kontakte, teda do minúty. V PuTTY najprv vidno dôvod (`own_cut` v agentovi). Služby, cron a procesy na pozadí idú ďalej. Kto sa práve prihlasuje a server sa o Resete dozvie vtedy, toho nechá dôjsť po okno na nový PIN. Reset konta odpája tiež (`login_reset`). Ukončenému človeku sa PIN na servery už neposiela, odpojí ho pozastavenie kľúča.
 - Zapína sa samo: checkin `own_pin` (testovací server so zmenami účtov) → `own_switch` prepíše PAM a sudoers rovnako ako pri prvom človeku. Vypnutie označenia TESTOVACÍ vráti pôvodný stav.
 - **PAM v sshd:** za našimi krokmi (okrem Google) nesmie byť `pam_deny`. sshd nastavuje prihlásenie v inom procese, `pam_exec` tam odpovie „ignore“, preskočenie sa nestane a deny odpojí správneho človeka. Stráži `OwnPin.test_pam`.

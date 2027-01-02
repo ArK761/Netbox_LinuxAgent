@@ -12,12 +12,14 @@ class Envelopes(JobRunner):
         from .backups import rekey
         from .envelope import remind
         from .models import Server
+        from .plans import mail_due
         from .times import renew
 
         rekey()  # a new key of NetBox_UserPIN
         remind()
         renew()  # calendars of the accounts
         Server.forget_waiting()
+        mail_due()  # a server that is silent now
 
 
 @system_job(interval=1440)

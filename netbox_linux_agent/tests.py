@@ -913,6 +913,95 @@ class BaseEquipment(Base):
         with mock.patch("netbox_linux_agent.accounts.can_manage", return_value=False):
             self.assertNotEqual(self.client.get(url).status_code, 200)
 
+    def test_twins_wait(self):
+        """Two waiting servers under one name: one of them may be false (owner, 0.9.77)."""
+        self.client.force_login(self.admin)
+        for n in (1, 2):
+            Server.objects.create(name=f"db-{n}", status="pending", ip=f"192.0.2.{n}", last_seen=timezone.now(), system={"hostname": "DB" if n == 1 else "db"})
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "Rovnaké meno hlási viac serverov", count=2)
+        Server.objects.filter(name="db-2").update(system={"hostname": "db2"})
+        self.assertNotContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "Rovnaké meno hlási viac serverov")
+
+    def test_guarded_plans(self):
+        """Cron and the rest that starts by the clock: a change on the server = the red mark and one mail, put back or accepted with the PIN (owner, 0.9.77)."""
+        from .models import ServerPlans
+        from . import plans
+        self.client.force_login(self.admin)
+        tab, go = reverse("plugins:netbox_linux_agent:server_cron", args=[self.srv.pk]), lambda *rows, **more: self.agent("plans/", {"items": list(rows), "who": ["eva 192.0.2.7"], **more})["ok"]
+        item = lambda name, h, text="", kind="file", **more: {"name": name, "h": h, "kind": kind, "text": text, **more}  # noqa: E731
+        ask = lambda: self.agent("checkin/", {"version": __version__})  # noqa: E731
+        first = ask()["plans"]
+        self.assertEqual((len(first["salt"]), first["now"]), (32, ""))
+        table, script, soon = item("/etc/crontab", "a", "1 1 * * * root /opt/a"), item("/etc/cron.daily/x", "s", kind="script"), item("at 5", "t", "/opt/once", "at", t=5, user="root")
+        self.assertEqual(go(table, script, soon, "bad", {"name": "x"}, item("x", "1", kind="bad")), {"/etc/crontab": "a", "/etc/cron.daily/x": "s", "at 5": "t"})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.plans_bad, AuditEvent.objects.filter(code="seen_plans").count(), ask()["plans"]["salt"]), (0, 0, first["salt"]))
+        self.assertEqual(ask()["plans"]["now"], plans.digest({"/etc/crontab": "a", "/etc/cron.daily/x": "s", "at 5": "t"}))
+        # by hand: the line with <b>, the script, a timer; the job of "at" has run, that is no change
+        timer = item("timer bad.timer", "q", "OnCalendar=daily\nExecStart=/opt/<b>", "timer", package="bad")
+        now = [item("/etc/crontab", "b", "1 1 * * * root /opt/a\n2 2 * * * root /opt/<b>"), item("/etc/cron.daily/x", "s2", kind="script"), timer]
+        self.assertEqual(go(*now), {"/etc/crontab": "a", "/etc/cron.daily/x": "s"})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.plans_bad, AuditEvent.objects.filter(code="seen_plans", ok=False).count()), (3, 3))
+        html = self.client.get(tab).content.decode()
+        for x in ("+ 2 2 * * * root /opt/&lt;b&gt;", "zmenil sa obsah skriptu", "časovač bad.timer", "súbor programu bad", "eva 192.0.2.7", "Akceptovať zmenu"):
+            self.assertIn(x, html)
+        self.assertNotIn("/opt/<b>", html)
+        self.assertContains(self.client.get(reverse("plugins:netbox_linux_agent:servers")), "Niekto na serveri zmenil cron")
+        confirm = lambda why: mock.patch("netbox_linux_agent.accounts.confirm", return_value=why)  # noqa: E731
+        seen = ServerPlans.objects.get().now_digest
+        with confirm("Wrong PIN.") as asked:
+            for do in ("plans_ok", "plans_back"):
+                self.client.post(tab, {"do": do, "now": seen})
+        self.assertEqual(asked.call_args.kwargs, {"second": False})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.plans_bad, Job.objects.count()), (3, 0))
+        self.assertIsNone(views.queue(self.srv, "plans_back", [], None, {})[0])  # never without the PIN
+        with confirm(""):
+            for do in ("plans_ok", "plans_back"):
+                self.client.post(tab, {"do": do, "now": "other"})  # it changed while she was looking
+            self.assertEqual((ServerPlans.objects.get().ok_digest == seen, Job.objects.count()), (False, 0))
+            self.client.post(tab, {"do": "plans_back", "now": seen})
+        job = ask()["job"]
+        self.assertEqual((job["action"], job["params"]), ("plans_back", {"salt": first["salt"], "ok": {"/etc/crontab": "a", "/etc/cron.daily/x": "s"}, "now": seen}))
+        go(table, script, job=job["id"])
+        self.agent(f"job/{job['id']}/", {"status": "ok"})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.plans_bad, AuditEvent.objects.filter(code="seen_plans", ok=None).count()), (0, 3))
+        self.assertNotContains(self.client.get(tab), "Akceptovať zmenu")
+        # a job from NetBox is right at once, what somebody changed by hand before still waits; a finished job says nothing
+        go(table, item("/etc/cron.daily/x", "s9", kind="script"))
+        work = Job.objects.create(server=self.srv, action="cron_apply", status="running", user=self.admin)
+        go(item("/etc/crontab", "c", "1 1 * * * root /opt/a\n3 3 * * * root /opt/c"), item("/etc/cron.daily/x", "s9", kind="script"), job=work.pk, ok=[item("/etc/crontab", "c", "1 1 * * * root /opt/a\n3 3 * * * root /opt/c"), script])
+        self.srv.refresh_from_db()
+        self.assertEqual(self.srv.plans_bad, 1)
+        Job.objects.update(status="ok")
+        go(table, item("/etc/cron.daily/x", "s9", kind="script"), job=work.pk, ok=[table, item("/etc/cron.daily/x", "s9", kind="script")])
+        self.srv.refresh_from_db()
+        self.assertEqual(self.srv.plans_bad, 2)
+        with confirm(""):
+            self.client.post(tab, {"do": "plans_ok", "now": ServerPlans.objects.get().now_digest})
+        self.srv.refresh_from_db()
+        self.assertEqual((self.srv.plans_bad, AuditEvent.objects.filter(code="plans_ok", user=self.admin).count()), (0, 2))
+        # one mail, three hours after the first change, only to the chosen ones; when it fails, in an hour again with everything
+        sent = []
+        with mock.patch("netbox_linux_agent.mailer.send", side_effect=lambda *a, **k: sent.append(a)), mock.patch("netbox_linux_agent.backups.mail_people", return_value=[self.admin]):
+            plans.mail_due()
+            self.assertEqual(sent, [])
+            ServerPlans.objects.update(since=timezone.now() - timedelta(hours=3, minutes=1))
+            with mock.patch("netbox_linux_agent.mailer.send", side_effect=mailer.MailError("no")):
+                plans.mail_due()
+            self.assertGreater(len(ServerPlans.objects.get().log), 5)
+            plans.mail_due()
+            self.assertEqual(sent, [])
+            ServerPlans.objects.update(since=timezone.now() - timedelta(hours=3, minutes=1))
+            plans.mail_due()
+            plans.mail_due()
+        self.assertEqual(len(sent), 1)
+        for x in ("+ 2 2 * * * root /opt/<b>", "eva 192.0.2.7", f"{self.admin.username} (cez NetBox)", "VÝSLEDOK", "V NetBoxe netreba nič robiť"):
+            self.assertIn(x, sent[0][2])
+        self.assertEqual((ServerPlans.objects.get().since, ServerPlans.objects.get().log), (None, []))
+
     def test_old_line_of_cron_goes_away(self):
         """The bin at an old command: the PIN, one line, never of a frozen account (owner, 0.9.73)."""
         self.client.force_login(self.admin)
@@ -3125,7 +3214,7 @@ class Persons(Base):
         self.assertLessEqual(ask({p.login: 0}, {p.login: {"hash": one, "at": now + 99999}})["pins"][p.login]["at"], int(timezone.now().timestamp()))
         p.refresh_from_db()
         self.assertEqual((len(self.sent), self.sent[-1][0]), (1, p.email))  # the first one: where and how often (owner, 0.9.40)
-        for word in ("sudo -i: once in 4 h", "login: once in 12 h", "first the code from the phone", "every day"):
+        for word in ("sudo -i: in every new login to the server, in the same one once in 4 h", "login: once in 12 h", "first the code from the phone", "every day"):
             self.assertIn(word, self.sent[-1][2])
         self.assertNotIn(one[:32], self.sent[-1][2])
         self.assertNotIn(one, p.own_pin)
@@ -3140,8 +3229,13 @@ class Persons(Base):
         self.assertLessEqual(r["pins"]["since"], now)
         for text in [str(e.detail) for e in AuditEvent.objects.all()] + [str(j.params) for j in Job.objects.all()]:
             self.assertNotIn("1" * 64, text)
-        ask({p.login: p.own_pin_at}, {p.login: {"hash": two, "at": p.own_pin_at + 1}})  # the change of every day sends nothing
+        Person.objects.filter(pk=p.pk).update(own_pin_at=now - 86400)
+        ask({p.login: now - 86400}, {p.login: {"hash": two, "at": now - 5}})  # the change of every day sends nothing
         self.assertEqual(len(self.sent), 1)
+        p.refresh_from_db()
+        ask({p.login: p.own_pin_at}, {p.login: {"hash": one, "at": now}})  # the second one in a day does (owner, 0.9.77)
+        self.assertIn("second time today", self.sent.pop()[1])
+        self.assertTrue(AuditEvent.objects.filter(code="own_pin_again", person=p, ok=False).exists())
         p.refresh_from_db()
         # WinSCP: one mail in a quarter of an hour, only when the PIN is not of today
         late = lambda: self.agent("pins/", {"have": {p.login: p.own_pin_at}, "new": {}, "late": [p.login, "root"]})  # noqa: E731

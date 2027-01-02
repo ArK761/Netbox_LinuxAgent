@@ -9,6 +9,7 @@ import argparse
 import base64
 import collections
 import concurrent.futures
+import difflib
 import fcntl
 import getpass
 import glob
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.request
 from email.utils import mktime_tz, parsedate_tz
 
-VERSION = "0.9.76"
+VERSION = "0.9.77"
 MIN_PLUGIN = "0.5.0"  # the oldest plugin this agent works with; the plugin reads it before it offers this file to the servers
 CONF_FILE = os.environ.get("NLA_CONF", "/etc/netbox-linux-agent.conf")
 STATE_DIR = os.environ.get("NLA_STATE", "/var/lib/netbox-linux-agent")
@@ -55,7 +56,7 @@ DEFAULTS = {
 }
 # THE ONLY actions NetBox can request (the same list is in the plugin, a test checks it)
 ACTIONS = ("refresh", "update_all", "update_security", "update_packages", "update_agent", "dist_check", "dist_upgrade", "reboot",
-           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
+           "key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "base_check", "base_apply", "cron_check", "cron_apply", "cron_restore", "cron_drop", "plans_back", "source_set", "source_off", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 ACCOUNT_ACTIONS = ("key_add", "key_remove", "key_pause", "key_resume", "user_lock", "user_unlock", "user_add", "root_password", "root_ssh", "login_on", "login_pin", "login_reset", "login_unblock", "login_root", "login_set", "login_time", "user_check", "user_delete", "user_leftover", "backup_list", "backup_open", "backup_restore", "backup_delete", "sys_fix", "prog_add", "prog_inner", "prog_who", "sudo_set")
 OUTPUT_MAX = 200000          # characters of a job output kept for NetBox (its end)
 JOB_TIMEOUT = 2 * 3600
@@ -2191,6 +2192,8 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_head": "PRIHLASENIE ODMIETNUTE", "t_closed": "Ucet %s ma teraz podla kalendara ZATVORENE.", "t_now": "Teraz je", "t_why": "Dovod", "t_rule": "Pristup mate", "t_next": "Najblizsie",
            "t_hours": "mimo nastavenych hodin", "t_day": "dnes nie je pracovny den", "t_since": "pristup sa este nezacal", "t_until": "pristup sa skoncil", "t_none": "nie je naplanovane",
            "t_call": "Potrebujete to skor? Volajte spravcu", "t_again": "Uz mate otvorene. Prihlaste sa este raz.", "t_enter": "Stlacte Enter: ",
+           "s_head": "Od vasho posledneho prihlasenia:", "s_code": "prihlasenie z %s, kod z mobilu a PIN", "s_key": "prihlasenie z %s, iba kluc", "s_pin": "ZLY PIN pri prihlaseni z %s", "s_phone": "ZLY kod z mobilu z %s", "s_sudo": "ZLY PIN pri sudo",
+           "s_more": "... a este %d", "s_not": "Neboli ste to vy? Hned volajte spravcu.",
            "t_bound": "Ucet %s je viazany na kalendar:", "t_till": "Teraz mate otvorene do %s, potom je 30 minut na ulozenie prace a server vas odpoji.",
            "t_end": "CAS PODLA KALENDARA SKONCIL. Ulozte si pracu, server vas odpoji o %s. Potrebujete dlhsie? Volajte spravcu%s.", "t_cut": "Cas podla kalendara skoncil, server vas odpaja.", "t_more": "Pristup je predlzeny do %s.",
            "m_start": "zapnut sluzbu %s", "m_stop": "vypnut sluzbu %s", "m_update": "aktualizovat balicky", "m_reboot": "restartovat server", "m_sure_stop": "Sluzba %s prestane ist. Vypnut? (a = ano): ", "m_sure_update": "Aktualizacia moze trvat niekolko minut. Zacat? (a = ano): ", "m_sure_reboot": "Cely server sa restartuje a vsetkych odpoji. Restartovat? (a = ano): ",
@@ -2221,6 +2224,8 @@ WORDS = {  # what the person reads in the window, without diacritics
            "t_head": "LOGIN REFUSED", "t_closed": "The account %s is CLOSED now by the calendar.", "t_now": "It is now", "t_why": "Reason", "t_rule": "Your access", "t_next": "Next time",
            "t_hours": "outside the hours set", "t_day": "today is not a working day", "t_since": "the access has not started yet", "t_until": "the access has ended", "t_none": "nothing is planned",
            "t_call": "Do you need it sooner? Call the administrator", "t_again": "It is open now. Log in once more.", "t_enter": "Press Enter: ",
+           "s_head": "Since your last login:", "s_code": "login from %s, code from the phone and PIN", "s_key": "login from %s, only the key", "s_pin": "WRONG PIN at the login from %s", "s_phone": "WRONG code from the phone from %s", "s_sudo": "WRONG PIN at sudo",
+           "s_more": "... and %d more", "s_not": "Was it not you? Call the administrator at once.",
            "t_bound": "The account %s is bound to a calendar:", "t_till": "It is open until %s, then you have 30 minutes to save your work and the server disconnects you.",
            "t_end": "THE TIME BY THE CALENDAR IS OVER. Save your work, the server disconnects you at %s. Do you need longer? Call the administrator%s.", "t_cut": "The time by the calendar is over, the server disconnects you.", "t_more": "The access is longer now, until %s.",
            "m_start": "start the service %s", "m_stop": "stop the service %s", "m_update": "update the packages", "m_reboot": "restart the server", "m_sure_stop": "The service %s stops working. Stop it? (y = yes): ", "m_sure_update": "The update may take several minutes. Start it? (y = yes): ", "m_sure_reboot": "The whole server restarts and everybody is disconnected. Restart it? (y = yes): ",
@@ -2428,8 +2433,8 @@ def login_server(cover, lang, login_hours, root_hours, may_install, progress, ow
     os.makedirs(login_dir(), mode=0o700, exist_ok=True)
     for d in (STATE_DIR, login_dir()):  # whatever the umask was when it was made
         os.chmod(d, 0o700)
-    rule = ("# netbox-linux-agent: the window of the first login; how long sudo remembers a code, in all windows of the person\n"
-            "%%%s ALL=(root) NOPASSWD: %s --login-window\nDefaults:%%%s timestamp_timeout=%d, timestamp_type=global\n") % (
+    rule = ("# netbox-linux-agent: the window of the first login; how long sudo remembers a code, only in the same window\n"
+            "%%%s ALL=(root) NOPASSWD: %s --login-window\nDefaults:%%%s timestamp_timeout=%d, timestamp_type=tty\n") % (
         SETUP_GROUP, os.path.realpath(__file__), LOGIN_GROUP, root_hours * 60)
     rule += "%%%s ALL=(root) NOPASSWD: %s --login-menu\n" % (MENU_GROUP, os.path.realpath(__file__))
     if own:
@@ -2703,10 +2708,14 @@ def login_check(what):
 
     def change(data):
         x = data["users"][name]
+        sudo = os.environ.get("PAM_SERVICE", "").startswith("sudo")
+        if what != "good" or not sudo:
+            proved = x.get("proved") or []
+            login_note(data, name, ("code" if proved and proved[:2] == my_sshd(name) else "key") if what == "good" else "sudo" if sudo else "pin" if what == "miss" else "phone")
         x["tries"], x["last"] = (0, 0) if what == "good" else (x.get("tries", 0) + 1, int(now))
         if x["tries"] >= LOGIN_TRIES:
             x.update(tries=0, last=0, blocked=int(now) + LOGIN_BLOCK)
-    st = login_state(change if what != "good" or u.get("tries") else None)
+    st = login_state(change if what != "good" or u.get("tries") or not os.environ.get("PAM_SERVICE", "").startswith("sudo") else None)
     if what == "good" and st["users"][name].get("blocked", 0) > now:  # blocked meanwhile by other connections opened at once
         return 1
     if what == "good" and st.get("own_pin") and not os.environ.get("PAM_SERVICE", "").startswith("sudo") and own_stale(u):
@@ -2806,6 +2815,32 @@ def login_coded(name, u):
     return bool(here and here == (u.get("coded") or [])[:2] and time.time() - u["coded"][2] < 120)
 
 
+LOG_MOST = 200
+
+
+def login_note(data, name, kind):
+    """What happened with the account, for the frame after the login (owner, 0.9.77). kind: code, key = logged in with the code and PIN or only with the key
+    from a remembered address, pin, phone = a wrong PIN or code at the login, sudo = a wrong PIN for root."""
+    data["users"][name]["log"] = (data["users"][name].get("log") or [])[1 - LOG_MOST:] + [[int(time.time()), kind, re.sub(r"[^\w.:%-]", "", os.environ.get("PAM_RHOST", ""))[:60] if kind != "sudo" else "", my_sshd(name)]]
+
+
+def login_said(name, w):
+    """The frame: what happened since the last login, five lines at most. This very connection is not in it and stays for the next login."""
+    here, rows = my_sshd(name), {}
+    log_ = login_state()["users"].get(name, {}).get("log") or []
+    other = [x for x in log_ if not here or x[3] != here]
+    if not other:
+        return
+    for at, kind, ip, _conn in other:
+        row = rows.setdefault((kind, ip), [0, 0])
+        row[0], row[1] = max(row[0], at), row[1] + 1
+    last = sorted(rows.items(), key=lambda x: -x[1][0])
+    lines = ["  %s  %s%s" % (time.strftime("%m/%d %I:%M %p" if login_state().get("us") else "%d.%m. %H:%M", time.localtime(at)), w["s_" + kind] % ip if ip else w["s_" + kind].replace(" %s", ""), "  %dx" % n if n > 1 else "") for (kind, ip), (at, n) in last[:5]]
+    print(plain_frame("\n".join([w["s_head"]] + lines + (["  " + w["s_more"] % (len(last) - 5)] if len(last) > 5 else []) + [w["s_not"]]), True))
+    told = [x[:3] for x in other]
+    login_state(lambda data: data["users"][name].update(log=[x for x in data["users"][name].get("log") or [] if x[:3] not in told or here and x[3] == here]))
+
+
 def own_check(name, u, st, typed, sudo):
     """The PIN after the right code (sshd) or alone (sudo)."""
     if not st.get("own_pin"):  # the server is just changing over
@@ -2890,6 +2925,7 @@ def own_window():
     if not st.get("own_pin") or not u or not u.get("ready") or u.get("held") or name not in members(LOGIN_GROUP) or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return 0
     login_state(lambda data: data["users"][name].pop("late", None))
+    login_said(name, w)
     if own_stale(u):
         u = own_sync().get(name) or u
     if not own_stale(u):
@@ -3125,7 +3161,7 @@ def time_keeper():
             time_tick()
         except Exception as e:  # noqa: BLE001 - the time must be kept whatever happens
             log("calendar: %s: %s" % (type(e).__name__, e))
-        for what in (GUARD, NOBODY):
+        for what in (GUARD, NOBODY, HERE):
             try:
                 what.look()
             except Exception as e:  # noqa: BLE001
@@ -3559,6 +3595,7 @@ def login_menu():
         print(plain_frame(w["m_tty"]), file=sys.stderr)
         return 1
     print("\n".join(x for x in read(NOTICE_FILE).split("\n") if w["o_row"] not in x))  # sshd does not show it before a command of its own; the menu is just here
+    login_said(name, w)
     while True:
         items = menu_items(name)
         print("\n" + w["m_head"] % st.get("cover", "") + "\n")
@@ -4163,6 +4200,265 @@ def cron_restore(params):
     return "ok", "cron is as it was before %s" % name[5:20], ""
 
 
+# ---------------------------------------------------------------- guarding of what is planned (owner, 0.9.77)
+# Cron, the directories cron.daily and so on, timers of systemd and jobs of "at". NetBox holds which state is the right one (only fingerprints and texts
+# without passwords), the whole right state with its files stays here, so it can be put back. Nothing is changed by itself and nothing is ever deleted.
+
+PLANS_FILE = os.path.join(STATE_DIR, "plans.json")
+PLAN_MAX = 1 << 20
+AT_DIRS = ("/var/spool/cron/atjobs", "/var/spool/at")
+
+
+def plan_file(path, kind):
+    info = os.lstat(path)
+    item = {"kind": "link" if stat.S_ISLNK(info.st_mode) else kind, "mode": stat.S_IMODE(info.st_mode), "uid": info.st_uid, "gid": info.st_gid}
+    if item["kind"] == "link":
+        item["to"] = os.readlink(path)
+    with open(path, "rb") as f:
+        raw = f.read(PLAN_MAX + 1)
+    item["text"] = raw.decode("utf-8", "surrogateescape") if len(raw) <= PLAN_MAX else ""
+    if len(raw) > PLAN_MAX:  # only watched, too big to be put back
+        item["big"] = "%d %d" % (os.stat(path).st_size, os.stat(path).st_mtime)
+    return item
+
+
+def unit_shows(names, what):
+    """[{property: [values]}] of units of systemd"""
+    rows = []
+    for block in run(["systemctl", "show", "--no-pager", "-p", what, "--"] + names, 60)[1].split("\n\n") if names else ():
+        row = {}
+        for line in block.strip().split("\n"):
+            k, _, v = line.partition("=")
+            row.setdefault(k, []).append(v)
+        rows.append({k: [x for x in v if x] for k, v in row.items()})
+    return [x for x in rows if x.get("Id")]
+
+
+def plan_timers():
+    """{"timer NAME": item} of the timers that are on. What a program brought (/usr/lib) is only described, the files somebody made are kept whole."""
+    if not os.path.isdir("/run/systemd/system"):
+        return {}
+    ask = ["--type=timer", "--no-legend", "--plain", "--no-pager"]
+    names = set(re.findall(r"^\W*([\w@:.\\-]+\.timer)\s", run(["systemctl", "list-units", "--all"] + ask)[1] + "\n" + run(["systemctl", "list-unit-files", "--state=enabled,enabled-runtime"] + ask)[1], re.M))
+    names = sorted(x for x in names if not x.startswith("-") and "@." not in x)[:300]
+    rows = [x for x in unit_shows(names, "Id,ActiveState,UnitFileState,Unit,TimersCalendar,TimersMonotonic,FragmentPath,DropInPaths") if x.get("ActiveState") == ["active"] or (x.get("UnitFileState") or [""])[0].startswith("enabled")]
+    units = {x["Id"][0]: x for x in unit_shows(sorted({u for x in rows for u in x.get("Unit", [])}), "Id,User,ExecStart,ExecStartPre,ExecStartPost,FragmentPath,DropInPaths")}
+    res = {}
+    for x in rows:
+        unit = units.get((x.get("Unit") or [""])[0], {})
+        lines = ["%s=%s" % m for v in x.get("TimersCalendar", []) + x.get("TimersMonotonic", []) for m in re.findall(r"^\{ (\w+)=(.*?) ; next_elapse", v)]
+        lines += ["User=" + (unit.get("User") or ["root"])[0]] + ["%s=%s" % (k, m) for k in ("ExecStartPre", "ExecStart", "ExecStartPost") for v in unit.get(k, []) for m in re.findall(r"argv\[\]=(.*?)(?: \[\])? ; ignore_errors", v)]
+        files = {}
+        for path in [y for z in (x, unit) for k in ("FragmentPath", "DropInPaths") for v in z.get(k, []) for y in v.split()]:
+            if path.startswith(("/etc/", "/run/")) and os.path.isfile(path):
+                files[path] = read(path, PLAN_MAX)
+        res["timer " + x["Id"][0]] = {"kind": "timer", "text": "\n".join(lines), "files": files, "path": (x.get("FragmentPath") or [""])[0]}
+    return res
+
+
+def plan_at():
+    """{"at NUMBER": item}: what starts once. The name of the file = queue, number, minutes; the text begins with the environment, it is left out."""
+    res = {}
+    for top in AT_DIRS:
+        try:
+            names = sorted(os.listdir(top))[:200]
+        except OSError:
+            continue
+        for name in names:
+            m = re.match(r"^[a-zA-Z=]([0-9a-f]{5})([0-9a-f]{8})\Z", name)
+            path = os.path.join(top, name)
+            if m and os.path.isfile(path) and not os.path.islink(path):
+                text = read(path, PLAN_MAX)
+                rows = [x for x in text.partition("\n}\n")[2].split("\n") if x.strip() and "DELIMITER" not in x]
+                res["at %d" % int(m.group(1), 16)] = {"kind": "at", "text": "\n".join(rows), "t": int(m.group(2), 16) * 60, "user": owner_name(os.stat(path).st_uid)}
+    return res
+
+
+def plans_now():
+    """{name: item} of everything that starts by the clock. What cannot start (an empty file, a script that is not executable, a name with a dot in front) is left out."""
+    res = {}
+    for path, kind in [(x, "file") for x, _user in cron_places()] + [("/etc/anacrontab", "file")] + [(x, "script") for name in CRON_PARTS for x in sorted(glob.glob("/etc/cron.%s/*" % name))]:
+        try:
+            if os.path.isfile(path) and not os.path.basename(path).startswith(".") and (kind == "file" or os.stat(path).st_mode & 0o111):
+                item = plan_file(path, kind)
+                if item["text"].strip() or "big" in item:
+                    name = path.encode("utf-8", "backslashreplace").decode()
+                    res[name] = item if name == path else dict(item, real=path)  # a broken name must not stop the whole report
+        except OSError:  # it went away meanwhile
+            pass
+    return dict(res, **plan_timers(), **plan_at())
+
+
+CRONTAB_HEAD = r"^# (DO NOT EDIT THIS FILE - edit the master and reinstall\.|\(.* installed on .*\)|\(Cron version .*\))\n"  # crontab -e writes it new every time
+
+
+def plan_hash(item, salt):
+    """NetBox compares only this; salt comes from NetBox, without it a password in a line could be guessed from it."""
+    item = dict(item, text=re.sub(CRONTAB_HEAD, "", item["text"], flags=re.M) if item["kind"] == "file" else item["text"])
+    return hashlib.sha256((salt + json.dumps({k: v for k, v in item.items() if k != "path"}, sort_keys=True)).encode()).hexdigest()[:32]
+
+
+def plan_digest(hashes):
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def plan_public(name, item, salt):
+    """What NetBox sees: never the text of a script, and lines without passwords."""
+    kind, text = item["kind"], re.sub(CRONTAB_HEAD, "", item["text"], flags=re.M)
+    if kind in ("script", "link") and "/cron.d/" not in name:
+        text = ""
+    row = {"name": name[:300], "h": plan_hash(item, salt), "kind": kind, "text": "\n".join(no_secrets(x) for x in text.encode("utf-8", "replace").decode().split("\n")[:2000])[:30000]}
+    if "mode" in item:
+        row["rights"] = "%s %o" % (owner_name(item["uid"]), item["mode"])
+    if "to" in item:
+        row["to"] = item["to"].encode("utf-8", "backslashreplace").decode()[:300]
+    if "t" in item:
+        row.update(t=item["t"], user=item["user"])
+    return row
+
+
+def plan_merge(good, before, after):
+    """A job from NetBox changed a file somebody had changed by hand before: only the lines of the job go to the right state, the change by hand still waits."""
+    a, b, res = before.split("\n"), after.split("\n"), good.split("\n")
+    where = {i + k: j + k for i, j, n in difflib.SequenceMatcher(None, a, res, False).get_matching_blocks() for k in range(n)}
+    gone, added = set(), {}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, False).get_opcodes():
+        if tag != "equal":
+            gone |= {where[i] for i in range(i1, i2) if i in where}
+            above = [where[i] for i in range(i1) if i in where]
+            added.setdefault(max(above) if above else -1, []).extend(b[j1:j2])
+    out = list(added.get(-1, []))
+    for n, line in enumerate(res):
+        out += ([] if n in gone else [line]) + added.get(n, [])
+    return "\n".join(out)
+
+
+def plans_load():
+    try:
+        data = json.loads(read(PLANS_FILE, 1 << 26) or "{}")
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def plans_after_job(good, before, after):
+    """The right state after a job from NetBox: what the job changed is right, too."""
+    res = dict(good)
+    for name in set(before) | set(after):
+        old, new, was = before.get(name), after.get(name), good.get(name)
+        if old == new:
+            continue
+        if was == old:
+            res.update({name: new}) if new else res.pop(name, None)
+        elif was and new and old and was["kind"] == new["kind"] == "file":
+            res[name] = dict(new, text=plan_merge(was["text"], old["text"], new["text"]))
+    return res
+
+
+def plan_put(name, have, want):
+    """One thing as it was. have = now, want = the right state; None = it is not there. Nothing is deleted: a new timer is switched off, a new file of
+    cron is emptied, a new script loses the right to run, a new link gets a dot in front."""
+    kind, name = (have or want)["kind"], (have or want).get("real", name)
+    aside = lambda path: os.rename(path, os.path.join(os.path.dirname(path), ".%s.%d.off" % (os.path.basename(path), time.time())))  # noqa: E731
+    if kind == "at":
+        if have and run(["atrm", name[3:]])[0]:
+            raise ValueError("atrm failed")
+        return
+    if kind == "timer":
+        unit = name[6:]
+        if not want:
+            run(["systemctl", "disable", "--now", "--", unit], 60)
+            run(["systemctl", "stop", "--", unit], 60)
+            return
+        for path, text in want["files"].items():
+            if not (have or {}).get("files", {}).get(path) == text:
+                cron_write(path, text)
+        for path in set((have or {}).get("files", {})) - set(want["files"]):
+            aside(path)
+        run(["systemctl", "daemon-reload"], 60)
+        if not have:
+            run(["systemctl", "enable", "--", unit], 60)
+        if run(["systemctl", "restart", "--", unit], 60)[0]:
+            raise ValueError("the timer does not start")
+        return
+    if have and have["kind"] == "link":
+        if want and want["kind"] == "link" and want["to"] == have["to"]:
+            raise ValueError("the file behind the link was changed")
+        aside(name)
+        have = None
+        if not want:
+            return
+    if not want:
+        if kind == "script":
+            os.chmod(name, have["mode"] & 0o666)
+        else:
+            cron_write(name, "")
+        return
+    if want["kind"] == "link":
+        if have:
+            raise ValueError("there was a link before")
+        os.symlink(want["to"], name)
+        return
+    if "big" in want:
+        raise ValueError("the file is too big, there is no copy")
+    if name.startswith("/var/spool/cron/"):
+        pwd.getpwuid(want["uid"])  # KeyError: the account is gone
+    cron_write(name, want["text"])
+    os.chown(name, want["uid"], want["gid"])
+    os.chmod(name, want["mode"])
+
+
+def plans_back(params):
+    """(status, text). Everything planned as it was when the administrator said it is right; only what NetBox has shown, otherwise nothing."""
+    good, salt = params.get("ok"), params.get("salt")
+    if not isinstance(good, dict) or not isinstance(salt, str) or not salt or not all(isinstance(x, str) for x in good.values()):
+        raise ValueError("bad request, nothing done")
+    now, kept = plans_now(), plans_load().get("ok") or {}
+    hashes = {k: plan_hash(x, salt) for k, x in now.items()}
+    if plan_digest(hashes) != params.get("now"):
+        return "failed", "something was changed meanwhile, nothing done. Look at it again."
+    names = sorted(k for k in set(now) | set(good) if hashes.get(k) != good.get(k) and not (k not in now and k.startswith("at ")))
+    copy = os.path.join(backup_dir(CRON_BACKUPS, True), "plans-%s.json" % time.strftime("%Y%m%d-%H%M%S"))
+    put(copy, json.dumps({k: now.get(k) for k in names}, indent=1).encode())
+    out, bad = [], 0
+    for name in names:
+        want = kept.get(name) if name in good else None
+        try:
+            if name in good and (not want or plan_hash(want, salt) != good[name]):
+                raise ValueError("the right state is not kept on this server")
+            plan_put(name, now.get(name), want)
+            out.append("%s: as before" % name)
+        except (OSError, ValueError, KeyError) as e:
+            bad += 1
+            out.append("%s: NOT PUT BACK, %s" % (name, e))
+    left = {k: plan_hash(x, salt) for k, x in plans_now().items()}
+    for name in names:
+        if left.get(name) != good.get(name) and "%s: as before" % name in out:
+            bad += 1
+            out.append("%s: it is still different" % name)
+    return "failed" if bad else "ok", "\n".join(out + ["", "copy of what was there: " + copy]) if names else "nothing to do"
+
+
+class Here:
+    """Who was connected in the last two minutes, for "who did it"."""
+    seen = {}
+
+    def look(self):
+        now = time.time()
+        self.seen = dict({k: t for k, t in self.seen.items() if 0 <= now - t < 120}, **{x: now for x in who_is_here()})
+
+    def names(self):
+        self.look()
+        return sorted(self.seen)[:20]
+
+    @staticmethod
+    def trouble(text):
+        log("who is here: " + text)
+
+
+HERE = Here()
+
+
 PACKAGE_DB = ("/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
 
 
@@ -4661,13 +4957,13 @@ def drop_plan(names, have_now, wanted, notes):
 def base_params(params):
     """The wish from NetBox, everything checked again here."""
     names = params.get("packages") or []
-    if not isinstance(names, list) or len(names) > 100 or not all(isinstance(x, str) and re.match(r"^[a-z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in names):
+    if not isinstance(names, list) or len(names) > 100 or not all(isinstance(x, str) and re.match(r"^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in names):
         raise ValueError("bad name of a package")
     server, minutes = params.get("time") or "", params.get("minutes")
     if server and (not isinstance(server, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z", server) or minutes not in CRON_TIMES):
         raise ValueError("bad time server")
     drop = params.get("remove") or []
-    if not isinstance(drop, list) or len(drop) > 100 or not all(isinstance(x, str) and re.match(r"^[a-z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in drop) or set(drop) & set(names):
+    if not isinstance(drop, list) or len(drop) > 100 or not all(isinstance(x, str) and re.match(r"^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}\Z", x) for x in drop) or set(drop) & set(names):
         raise ValueError("bad name of a package to remove")
     return list(dict.fromkeys(names)), server, minutes
 
@@ -5127,7 +5423,7 @@ class Agent:
     def own_switch(self, on):
         """NetBox says whether this server asks for own PINs; the files of sshd and sudo are changed like at the first person."""
         st = login_state()
-        if bool(st.get("own_pin")) == on and (not on or not st["users"] or "--login-ask" in read(LOGIN_PAM) and "--login-door" in read(LOGIN_SSHD)) or time.time() - self.own_tried < 3600:
+        if bool(st.get("own_pin")) == on and (not on or not st["users"] or "--login-ask" in read(LOGIN_PAM) and "--login-door" in read(LOGIN_SSHD)) and (not st["users"] or "timestamp_type=global" not in read(LOGIN_SUDO)) or time.time() - self.own_tried < 3600:
             return
         self.own_tried = time.time()
         if st["users"] and "root_hours" in st:
@@ -5200,6 +5496,8 @@ class Agent:
             self.removes, self.base = [], None
             saved["status"], saved["output"] = self.execute(job)
             saved["removes"], saved["base"] = self.removes, self.base
+            if self.plans and not self.restart and job["action"] != "reboot":
+                self.look_plans(self.plans, job, True)
             if saved["status"] == "rebooting":
                 self.save(path, {"id": job["id"], "boot": boot_id(), "time": time.time()})
                 try:  # NetBox sees at once that it is being done, then the server goes down
@@ -5354,6 +5652,13 @@ class Agent:
                 except (OSError, ValueError) as e:
                     log("inventory after the job failed: %s" % e)
                 return status, text
+            if job["action"] == "plans_back":
+                status, text = plans_back(job.get("params") or {})
+                try:
+                    self.send_inventory()
+                except (OSError, ValueError) as e:
+                    log("inventory after the job failed: %s" % e)
+                return status, text
             err = refresh_metadata(force=True)
             if job["action"] in ("base_check", "base_apply"):
                 if not manager():
@@ -5414,6 +5719,8 @@ class Agent:
         if isinstance(ans.get("nobody"), bool):  # not from an older NetBox
             NOBODY.want = ans["nobody"] and not yes(self.conf["FORBID_ACCOUNTS"])
             NOBODY.look()
+        if isinstance(ans.get("us"), bool) and ans["us"] != bool(login_state().get("us")) and login_state().get("cover"):  # how a date is written
+            login_state(lambda data: data.update(us=ans["us"]))
         if isinstance(ans.get("own_pin"), bool):  # not from an older NetBox
             self.own_switch(ans["own_pin"] and not yes(self.conf["FORBID_ACCOUNTS"]))
         codes = login_states()  # somebody has just finished the first login, or is blocked: NetBox knows it in a minute
@@ -5439,9 +5746,50 @@ class Agent:
                 if str(e) != self.events_error:
                     log("the events were not sent: %s: %s" % (type(e).__name__, e))
                 self.events_error = str(e)
+        if isinstance(ans.get("plans"), dict):  # not from an older NetBox
+            self.look_plans(ans["plans"], ans.get("job"))
         if ans.get("job"):
             return self.handle(ans["job"]) or 1  # maybe another job waits
         return min(max(int(ans.get("interval", 60)), 10), 3600)
+
+    plans, plans_error = None, ""
+
+    def look_plans(self, want, job=None, done=False):
+        """What is planned on this server: sent only when NetBox knows something else. done = after the job, so its changes are right."""
+        if not done:
+            self.plans = want
+            if not job and float((read("/proc/uptime") or "999").split()[0]) < 180:  # timers are only starting after a boot
+                return
+        try:
+            salt = want["salt"]
+            saved, now = plans_load(), plans_now()
+            before, good = saved.get("now") or {}, saved.get("ok") or {}
+            hashes = {k: plan_hash(x, salt) for k, x in now.items()}
+            if plan_digest(hashes) == want["now"] and plan_digest(saved.get("hashes") or {}) == want["ok"] and not (done and before != now):
+                return
+            old = {k: plan_hash(x, salt) for k, x in before.items()}
+            data = {"items": [plan_public(k, x, salt) for k, x in sorted(now.items())][:500], "who": HERE.names()}
+            for x in data["items"] if before else ():
+                path = now[x["name"]].get("path", x["name"])
+                if x["h"] != old.get(x["name"]) and path.startswith("/"):
+                    x["package"] = package_of(path)
+            merged = {}
+            if done:
+                data["job"] = job["id"]
+                if job["action"] != "plans_back" and saved.get("hashes"):
+                    merged = plans_after_job(good, before, now)
+                    data["ok"] = [plan_public(k, x, salt) for k, x in sorted(merged.items())][:500]
+            answer = self.post("plans/", data).get("ok")
+            if not isinstance(answer, dict):
+                return
+            pool = {plan_hash(x, salt): x for x in [*good.values(), *before.values(), *now.values(), *merged.values()]}
+            put(PLANS_FILE, json.dumps({"now": now, "ok": {k: pool[h] for k, h in answer.items() if h in pool}, "hashes": answer}).encode())
+            self.plans = dict(want, now=plan_digest(hashes), ok=plan_digest(answer))
+            self.plans_error = ""
+        except Exception as e:  # noqa: BLE001 - everything else must work without it, it is tried again in a minute
+            if str(e) != self.plans_error:
+                log("what is planned was not sent: %s: %s" % (type(e).__name__, e))
+            self.plans_error = str(e)
 
     nobody = ""
     codes = {}  # the logins with a code NetBox knows about

@@ -71,7 +71,7 @@ class ServerForm(forms.ModelForm):
 class SettingsForm(forms.ModelForm):
     class Meta:
         model = Settings
-        fields = ("language", "time_format", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "pin_history", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
+        fields = ("language", "time_format", "interval", "inventory_minutes", "pin_integration", "accounts_enabled", "people_from", "pin_history", "plans_hours", "envelope_hours", "envelope_stored_mail", "notice_text", "notice_text_en")
         widgets = {x: forms.Textarea(attrs={"rows": 6, "class": "font-monospace"}) for x in ("notice_text", "notice_text_en")}
 
     def __init__(self, *args, user, **kwargs):
@@ -101,6 +101,11 @@ class SettingsForm(forms.ModelForm):
         many.help_text = t("Toľko posledných PIN-ov si človek nesmie zvoliť znova. Pri účte (server → Prístup, rozbalený riadok) sa dá určiť iné číslo.",
                            "So many last PINs cannot be chosen again. An account may have another number (server, Access, the unfolded row).")
         many.required = False
+        plans = self.fields["plans_hours"]
+        plans.label = t("Zmeny v crone a plánovaných úlohách: mail raz za toľko hodín (1 – 168)", "Changes of cron and planned jobs: a mail once in so many hours (1 – 168)")
+        plans.help_text = t("Čas beží od prvej zmeny na serveri, potom príde jeden mail so všetkým, čo sa zmenilo. Komu, určíš na stránke Mail.",
+                            "The time runs from the first change on the server, then one mail comes with everything that changed. To whom is set on the page Mail.")
+        plans.required = False
         hours = self.fields["envelope_hours"]
         hours.label = t("Obálka: ako často pripomínať", "Envelope: how often to remind")
         hours.choices = [(1, t("každú hodinu", "every hour")), (6, t("každých 6 hodín", "every 6 hours")), (12, t("každých 12 hodín", "every 12 hours")),
@@ -150,7 +155,7 @@ def mirror_url(value):
 
 def package_names(value):
     names = value.replace(",", " ").split()
-    bad = [x for x in names if not re.fullmatch(r"[a-z0-9][a-zA-Z0-9+._-]{0,99}", x)]
+    bad = [x for x in names if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._-]{0,99}", x)]
     if bad or len(names) > 100:
         raise forms.ValidationError(t("Toto nie je názov balíka: ", "Not a name of a package: ") + ", ".join(bad[:5]))
     return " ".join(dict.fromkeys(names))

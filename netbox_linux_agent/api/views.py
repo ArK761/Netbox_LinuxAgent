@@ -12,7 +12,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, restored, rootpw
+from .. import audit, backups, events, guard, keylines, logins, offers, ops, ownpin, plans, restored, rootpw
 from ..agent_file import agent_script
 from ..i18n import t
 from ..models import AccountOwner, Caretaker, Job, Package, Person, Server, Settings, hash_key, Source, SourceOnServer
@@ -175,6 +175,7 @@ class CheckinView(AgentView):
                   allow_self_update=bool(data.get("allow_self_update", False)), allow_accounts=bool(data.get("allow_accounts", False)), ip=client_ip(request))
         guard.check(srv, data)
         stamp = restored.check(srv, data.get("stamp"))
+        plans.mail_later(srv)
         # sent / running are offered again until the result is here; the agent never runs the same job twice
         with transaction.atomic():
             job = srv.jobs.select_for_update().filter(status__in=Job.ACTIVE).order_by("pk").first()
@@ -190,6 +191,7 @@ class CheckinView(AgentView):
             "notice": st.notice(srv),
             "no_update": srv.no_update,  # a person with the right to update is refused too
             "ops": sorted(srv.frozen),  # for the command "menu" on the server
+            "plans": plans.want(srv), "us": st.time_format == "us",
             "guard": True,  # the report about a changed file is saved
             "nobody": srv.testing and srv.accounts_on,  # the message for who has no account there; for now only test servers (owner)
             "own_pin": ownpin.on(srv), "pins": ownpin.exchange(srv, data.get("pins")),
@@ -234,6 +236,13 @@ class InventoryView(AgentView):
         return JsonResponse({})
 
 
+class PlansView(AgentView):
+    """What is planned on the server: it is other than NetBox knows."""
+
+    def post(self, request):
+        return JsonResponse({"ok": plans.save(self.server, read_json(request))})
+
+
 class OffersView(AgentView):
     """What the server can install."""
 
@@ -252,6 +261,10 @@ class EventsView(AgentView):
             n = events.save_events(self.server, data)
             events.save_programs(self.server, data)
         return JsonResponse({"saved": n})
+
+
+def srv_busy(job):
+    return job.server.jobs.filter(status__in=Job.ACTIVE).exists()
 
 
 def source_state(job, on):
@@ -310,6 +323,8 @@ class JobView(AgentView):
                 copy = str(said.get("backup") or "")[:60] if isinstance(said, dict) and "backup" in said else None  # without a new one the last copy stays
                 keep = "" if job.action == "cron_restore" and copy == "" else copy or srv.cron_plan.get("backup", "")
                 Server.objects.filter(pk=srv.pk).update(cron_plan={**clean_cron(said, job.params), "backup": keep})
+            if job.action == "plans_back" and not srv_busy(job) and job.server.cron_plan.get("digest"):  # cron is other than at its last check
+                Job.objects.create(server=job.server, action="cron_check", params={"entries": job.server.cron_want()})
             logins.finished(job)
             if job.action != "user_delete":  # there it is known only to backups whose account it was
                 logins.tell_owner(job)

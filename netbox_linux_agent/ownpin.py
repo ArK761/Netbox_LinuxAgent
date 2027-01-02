@@ -11,7 +11,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from . import audit, mailer, persons
-from .i18n import t
+from .i18n import stamp, t
 from .models import AccountOwner, AuditEvent, Person, Settings
 
 HASH = re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}")
@@ -46,6 +46,9 @@ def exchange(server, data):
                 audit.log("seen_own_pin", server, detail=a.username)
                 if p.own_first:
                     _later(told, p, server)
+                elif p.own_again:
+                    audit.log("own_pin_again", server, detail=a.username, ok=False, person=p)
+                    _later(again, p, server)
             if p.own_pin_at and (p.own_pin_at != mine or sent):
                 pins[a.username] = {"hash": crypto.decrypt(p.own_pin, persons.AAD) if p.own_pin else "", "at": p.own_pin_at}
         except crypto.DecryptionError:  # the key of UserPIN is gone: the servers keep what they have
@@ -73,10 +76,24 @@ def _save(pk, digest, at):
     with transaction.atomic():
         p = Person.objects.select_for_update().get(pk=pk)
         p.own_first = not p.own_pin
+        p.own_again = bool(p.own_pin) and p.own_pin_at >= timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         if at > p.own_pin_at:  # a clock of a server that goes ahead must not win for ever
             p.own_pin, p.own_pin_at = crypto.encrypt(digest, persons.AAD), max(min(at, int(time.time())), p.own_pin_at + 1)
             p.save(update_fields=["own_pin", "own_pin_at"])
     return p
+
+
+def again(person, server):
+    """A second PIN in one day: nobody is asked for it twice, so it may be somebody else (owner, 0.9.77)."""
+    contact = Settings.load().admin_contact or "—"
+    try:
+        mailer.send(person.email, t(f"PIN sa dnes zmenil druhýkrát, účet {person.login}", f"The PIN was changed for the second time today, account {person.login}"), t(
+            f"Dobrý deň, {person.name},\n\nPIN k účtu {person.login} sa dnes zmenil ešte raz.\n\nKedy: {stamp(timezone.now())}\nServer, krycie meno: {server.cover or '—'}\n\n"
+            f"Nový PIN si volíte iba raz za deň. AK STE HO TERAZ NEZMENILI VY, ihneď volajte správcu: {contact}\n",
+            f"Hello {person.name},\n\nthe PIN of the account {person.login} was changed once more today.\n\nWhen: {stamp(timezone.now())}\nServer, cover name: {server.cover or '—'}\n\n"
+            f"You choose a new PIN only once a day. IF IT WAS NOT YOU WHO CHANGED IT NOW, call the administrator at once: {contact}\n"), server=server, person=person)
+    except mailer.MailError as e:
+        audit.log("code_mail_failed", server, detail=f"{person.login}: {e}", ok=False)
 
 
 def _later(f, *args):
@@ -97,7 +114,7 @@ def told(person, server):
 
     root, contact = person.kind != "lu", Settings.load().admin_contact or "—"
     sk_root, en_root = ("2. Pri príkaze sudo -i: iba PIN.\n", "2. At the command sudo -i: only the PIN.\n") if root else ("", "")
-    login, sudo = often(server.login_hours)[0], f"- sudo -i: {often(server.root_hours)[1]}\n" if root else ""
+    login, sudo = often(server.login_hours)[0], f"- sudo -i: {t('v každom novom prihlásení na server, v tom istom ', 'in every new login to the server, in the same one ')}{often(server.root_hours)[1]}\n" if root else ""
     try:
         mailer.send(person.email, t(f"PIN je nastavený, účet {person.login}: kde a ako často ho zadávate", f"The PIN is set, account {person.login}: where and how often you type it"), t(
             f"Dobrý deň, {person.name},\n\nk účtu {person.login} máte nastavený vlastný PIN, 6 číslic. Nepozná ho nikto, ani správca, preto v tomto maile nie je.\n\n"
